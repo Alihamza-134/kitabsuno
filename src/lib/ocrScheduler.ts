@@ -10,7 +10,11 @@ import {
   renderPdfPageToDataUrl,
   stripWatermarksAndUrls,
 } from "./documentExtractor";
-import { loadBookFileBlob, updateBookPagesPatch } from "./storage";
+import {
+  isStrictLocalPrivacyEnabled,
+  loadBookFileBlob,
+  updateBookPagesPatch,
+} from "./storage";
 import { detectLanguage } from "./textProcessor";
 
 export interface OcrSchedulerCallbacks {
@@ -94,6 +98,14 @@ export class PdfOcrScheduler {
       return;
     }
 
+    if (isStrictLocalPrivacyEnabled()) {
+      this.paused = true;
+      this.errorMessage =
+        "Local-Only Privacy Mode active — Cloud OCR paused.";
+      this.emitStatus();
+      return;
+    }
+
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       this.paused = true;
       this.errorMessage =
@@ -146,6 +158,13 @@ export class PdfOcrScheduler {
     const target = this.pages.find((p) => p.pageNumber === pageNumber);
     if (!target || target.ocrStatus === "done") return;
     if (this.inFlightPages.has(pageNumber)) return;
+    if (isStrictLocalPrivacyEnabled()) {
+      this.paused = true;
+      this.errorMessage =
+        "Local-Only Privacy Mode active — Cloud OCR paused.";
+      this.emitStatus();
+      return;
+    }
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       this.errorMessage =
         "Offline — connect to the internet once to extract unread scanned pages.";
@@ -326,6 +345,12 @@ export class PdfOcrScheduler {
 
     const worker = async () => {
       while (!this.paused && !this.destroyed) {
+        if (isStrictLocalPrivacyEnabled()) {
+          this.paused = true;
+          this.errorMessage =
+            "Local-Only Privacy Mode active — Cloud OCR paused.";
+          break;
+        }
         if (typeof navigator !== "undefined" && !navigator.onLine) {
           this.paused = true;
           this.errorMessage =

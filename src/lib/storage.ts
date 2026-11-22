@@ -16,7 +16,14 @@ const SEEDED_KEY = "kitabsuno_seeded_v1";
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: "light",
+  readingSurface: "standard",
   fontSize: 20,
+  lineSpacing: "comfortable",
+  pageWidth: "standard",
+  dyslexiaFriendly: false,
+  focusRuler: false,
+  reduceMotion: false,
+  strictLocalPrivacy: false,
   urduFont: "nastaliq",
   playbackRate: 1.0,
   voiceMode: "studio",
@@ -26,8 +33,21 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   ocrSpeedMode: "fast",
   preferredViewMode: "original",
   autoScroll: true,
+  keepScreenAwake: true,
+  notifyOcrComplete: false,
   preferredVoices: {},
 };
+
+export function isStrictLocalPrivacyEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
+    return Boolean(parsed.strictLocalPrivacy);
+  } catch {
+    return false;
+  }
+}
 
 export function loadSettings(): ReaderSettings {
   try {
@@ -440,5 +460,227 @@ export async function clearOfflineAudioCache(): Promise<void> {
     });
   } catch {
     // Ignore
+  }
+}
+
+export interface StorageUsageSummary {
+  usedBytes: number;
+  quotaBytes: number;
+  bookCount: number;
+  audioClipCount: number;
+}
+
+async function getStoredBookCountRaw(): Promise<number> {
+  try {
+    const db = await openDB();
+    return await new Promise<number>((resolve) => {
+      const tx = db.transaction(STORE_BOOKS, "readonly");
+      const req = tx.objectStore(STORE_BOOKS).count();
+      req.onsuccess = () => resolve(req.result || 0);
+      req.onerror = () => resolve(0);
+    });
+  } catch {
+    return 0;
+  }
+}
+
+export async function getStorageUsageEstimate(): Promise<StorageUsageSummary> {
+  let usedBytes = 0;
+  let quotaBytes = 0;
+  try {
+    if (typeof navigator !== "undefined" && navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      usedBytes = est.usage || 0;
+      quotaBytes = est.quota || 0;
+    }
+  } catch {
+    // Optional browser API
+  }
+  const [bookCount, audioClipCount] = await Promise.all([
+    getStoredBookCountRaw(),
+    getOfflineAudioCacheCount().catch(() => 0),
+  ]);
+  return {
+    usedBytes,
+    quotaBytes,
+    bookCount,
+    audioClipCount,
+  };
+}
+
+function triggerFileDownload(
+  filename: string,
+  content: string,
+  mimeType: string,
+  includeUtf8Bom = true
+): void {
+  const parts: BlobPart[] = includeUtf8Bom ? ["\uFEFF", content] : [content];
+  const blob = new Blob(parts, { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportBookDocument(
+  book: Book,
+  format: "txt" | "md" = "txt"
+): void {
+  const safeName =
+    book.title
+      .replace(/[\\/:*?"<>|]+/g, "")
+      .trim()
+      .slice(0, 64) || "kitabsuno-document";
+
+  if (format === "md") {
+    const lines: string[] = [
+      `# ${book.title}`,
+      "",
+      `- Language: ${book.primaryLanguage.toUpperCase()}`,
+      `- Source: ${book.sourceType.toUpperCase()}`,
+      `- Pages: ${book.pages.length}`,
+      `- Exported from KitabSuno (by Ali Hamza)`,
+      "",
+      "---",
+      "",
+    ];
+    for (const pg of book.pages) {
+      lines.push(`## Page ${pg.pageNumber}`);
+      lines.push("");
+      lines.push((pg.text || "").trim() || "[No extracted text]");
+      lines.push("");
+    }
+    triggerFileDownload(
+      `${safeName}.md`,
+      lines.join("\n"),
+      "text/markdown;charset=utf-8",
+      true
+    );
+    return;
+  }
+
+  const txtBody = book.pages
+    .map(
+      (pg) =>
+        `=== Page ${pg.pageNumber} ===\n\n${(pg.text || "").trim() || "[No extracted text]"}`
+    )
+    .join("\n\n----------------------------------------\n\n");
+  triggerFileDownload(
+    `${safeName}.txt`,
+    txtBody,
+    "text/plain;charset=utf-8",
+    true
+  );
+}
+
+export async function exportAllUserDataJson(): Promise<void> {
+  const books = await getAllBooks();
+  const payload = {
+    schema: "kitabsuno.gdpr.export.v1",
+    exportedAt: new Date().toISOString(),
+    application: "KitabSuno",
+    author: "Ali Hamza",
+    settings: loadSettings(),
+    adaptiveLearning: (() => {
+      try {
+        const raw = localStorage.getItem("kitabsuno_adaptive_ai_v1");
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    })(),
+    books: books.map((b) => ({
+      id: b.id,
+      title: b.title,
+      sourceType: b.sourceType,
+      primaryLanguage: b.primaryLanguage,
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
+      lastRead: b.lastRead,
+      bookmarks: b.bookmarks || [],
+      pages: b.pages.map((p) => ({
+        pageNumber: p.pageNumber,
+        text: p.text,
+        isScanned: p.isScanned,
+        ocrStatus: p.ocrStatus,
+      })),
+    })),
+  };
+
+  triggerFileDownload(
+    `kitabsuno-data-export-${new Date().toISOString().slice(0, 10)}.json`,
+    JSON.stringify(payload, null, 2),
+    "application/json;charset=utf-8",
+    false
+  );
+}
+
+export async function eraseAllUserData(): Promise<void> {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("kitabsuno")) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+    // Keep sample seeding suppressed after explicit user erasure so wiped library stays empty
+    localStorage.setItem(SEEDED_KEY, "1");
+  } catch {
+    // Ignore storage error
+  }
+
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(
+        [STORE_BOOKS, STORE_BOOK_FILES, STORE_AUDIO_CACHE],
+        "readwrite"
+      );
+      tx.objectStore(STORE_BOOKS).clear();
+      tx.objectStore(STORE_BOOK_FILES).clear();
+      tx.objectStore(STORE_AUDIO_CACHE).clear();
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore store clear error
+  }
+
+  try {
+    await new Promise<void>((resolve) => {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+    });
+  } catch {
+    // Ignore IndexedDB deletion error
+  }
+
+  try {
+    if (typeof caches !== "undefined") {
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter((n) => n.includes("kitabsuno") || n.includes("workbox"))
+          .map((n) => caches.delete(n))
+      );
+    }
+  } catch {
+    // Ignore cache wipe failure
   }
 }

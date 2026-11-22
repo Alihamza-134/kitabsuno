@@ -83,16 +83,27 @@ export interface Book {
   pages: BookPage[];
   rawText: string;
   lastRead: ReadingProgress;
+  bookmarks?: number[];
   isSample?: boolean;
   hasStoredPdfBlob?: boolean;
   coverDataUrl?: string;
 }
 
 export type CloudTtsProvider = "auto" | "google_cloud" | "gemini" | "neural";
+export type ReadingSurfaceMode = "standard" | "sepia" | "high-contrast";
+export type LineSpacingMode = "compact" | "comfortable" | "relaxed";
+export type PageWidthMode = "narrow" | "standard" | "wide";
 
 export interface ReaderSettings {
   theme: "light" | "dark";
+  readingSurface?: ReadingSurfaceMode;
   fontSize: number;
+  lineSpacing?: LineSpacingMode;
+  pageWidth?: PageWidthMode;
+  dyslexiaFriendly?: boolean;
+  focusRuler?: boolean;
+  reduceMotion?: boolean;
+  strictLocalPrivacy?: boolean;
   urduFont: "nastaliq" | "naskh";
   playbackRate: number;
   voiceMode: "device" | "studio";
@@ -106,6 +117,8 @@ export interface ReaderSettings {
   ocrSpeedMode: "fast" | "accurate";
   preferredViewMode: "original" | "text" | "split";
   autoScroll: boolean;
+  keepScreenAwake?: boolean;
+  notifyOcrComplete?: boolean;
   preferredVoices: {
     ur?: string;
     ar?: string;

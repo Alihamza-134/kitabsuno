@@ -9,6 +9,7 @@ export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
+  const [justInstalled, setJustInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
@@ -28,6 +29,7 @@ export function usePWAInstall() {
 
     const handleAppInstalled = () => {
       setIsInstalled(true);
+      setJustInstalled(true);
       setDeferredPrompt(null);
     };
 
@@ -49,6 +51,7 @@ export function usePWAInstall() {
     const { outcome } = await deferredPrompt.userChoice;
     if (outcome === "accepted") {
       setIsInstalled(true);
+      setJustInstalled(true);
       setDeferredPrompt(null);
       return true;
     }
@@ -58,6 +61,7 @@ export function usePWAInstall() {
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
+    justInstalled,
     isIOS,
     install,
   };

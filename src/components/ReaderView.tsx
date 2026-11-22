@@ -3,14 +3,17 @@ import {
   AlertCircle,
   ArrowLeft,
   BookOpen,
+  Bookmark,
   Brain,
   Check,
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
   Edit3,
   Eye,
   FileText,
+  Languages,
   Loader2,
   Minus,
   Moon,
@@ -23,7 +26,9 @@ import {
   RotateCcw,
   RotateCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Stethoscope,
   Sun,
   Volume2,
@@ -34,13 +39,21 @@ import { OriginalPageViewer } from "./OriginalPageViewer";
 import { BackgroundPageCanvas } from "./BackgroundPageCanvas";
 import { VoiceDiagnosticView } from "./VoiceDiagnosticView";
 import { SelfLearningPanel } from "./SelfLearningPanel";
+import {
+  ComplianceCenterModal,
+  type ComplianceTab,
+} from "./ComplianceCenterModal";
 import type {
   Book,
   BookPage,
   CloudTtsProvider,
   DeviceVoiceStatus,
+  LineSpacingMode,
+  MonolingualCode,
+  PageWidthMode,
   ReaderSettings,
   ReadingProgress,
+  ReadingSurfaceMode,
 } from "../types/book";
 import {
   detectLanguage,
@@ -58,6 +71,8 @@ import { rescanPageWithGemini } from "../lib/documentExtractor";
 import { PdfOcrScheduler } from "../lib/ocrScheduler";
 import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
 import { useOnlineStatus } from "../lib/usePwa";
+import { exportBookDocument } from "../lib/storage";
+import { dismissVoiceHint, isVoiceHintDismissed } from "../lib/deviceReadiness";
 
 interface ReaderViewProps {
   book: Book;
@@ -66,6 +81,7 @@ interface ReaderViewProps {
   onBackToLibrary: () => void;
   onSaveProgress: (bookId: string, progress: ReadingProgress) => void;
   onUpdateBook: (updatedBook: Book) => Promise<void>;
+  onOpenDeviceSetup?: (focus?: "permissions" | "voices") => void;
 }
 
 const SPEED_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -77,6 +93,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onBackToLibrary,
   onSaveProgress,
   onUpdateBook,
+  onOpenDeviceSetup,
 }) => {
   const [localPages, setLocalPages] = useState<BookPage[]>(book.pages);
   const [currentPageIndex, setCurrentPageIndex] = useState(
@@ -135,11 +152,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       : false
   );
   const [leftPaneTab, setLeftPaneTab] = useState<"pages" | "find">("pages");
+  const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [showInspector, setShowInspector] = useState(false);
   const [inspectorSubPage, setInspectorSubPage] = useState<
     "main" | "diagnostic" | "learning"
   >("main");
+  const [complianceTab, setComplianceTab] = useState<ComplianceTab | null>(
+    null
+  );
+  const [srAnnouncement, setSrAnnouncement] = useState("");
+  const [voiceHintDismissedTick, setVoiceHintDismissedTick] = useState(0);
   const [showEditModal, setShowEditModal] = useState(false);
   const [jumpInput, setJumpInput] = useState(String(currentPageIndex + 1));
 
@@ -261,6 +284,126 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     schedulerRef.current?.setSpeedMode(settings.ocrSpeedMode);
   }, [settings.ocrSpeedMode]);
+
+  // Screen Wake Lock during active playback (mobile-friendly reading)
+  useEffect(() => {
+    if (
+      !isPlaying ||
+      settings.keepScreenAwake === false ||
+      typeof navigator === "undefined" ||
+      !("wakeLock" in navigator)
+    ) {
+      return;
+    }
+
+    let sentinel: WakeLockSentinel | null = null;
+    let cancelled = false;
+
+    const acquireLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: "screen") => Promise<WakeLockSentinel> };
+        };
+        if (!nav.wakeLock || cancelled) return;
+        sentinel = await nav.wakeLock.request("screen");
+      } catch {
+        // Ignore if battery saver / browser denies wakeLock
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && !cancelled) {
+        void acquireLock();
+      }
+    };
+
+    void acquireLock();
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (sentinel) {
+        sentinel.release().catch(() => {});
+        sentinel = null;
+      }
+    };
+  }, [isPlaying, settings.keepScreenAwake]);
+
+  // Optional native notification when multi-page OCR completes
+  const prevOcrCompletedRef = useRef<number>(ocrStatus.completedCount);
+  useEffect(() => {
+    const prev = prevOcrCompletedRef.current;
+    prevOcrCompletedRef.current = ocrStatus.completedCount;
+    if (
+      ocrStatus.totalCount > 1 &&
+      prev < ocrStatus.totalCount &&
+      ocrStatus.completedCount === ocrStatus.totalCount &&
+      settings.notifyOcrComplete &&
+      typeof window !== "undefined" &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
+      try {
+        new Notification("KitabSuno OCR Complete", {
+          body: `${book.title} — all ${ocrStatus.totalCount} pages are ready to read offline.`,
+          icon: "/pwa-192x192.png",
+        });
+      } catch {
+        // Ignore browser notification restrictions
+      }
+    }
+  }, [
+    ocrStatus.completedCount,
+    ocrStatus.totalCount,
+    settings.notifyOcrComplete,
+    book.title,
+  ]);
+
+  const missingBookVoiceLang = useMemo<MonolingualCode | null>(() => {
+    void voiceHintDismissedTick;
+    const candidates: MonolingualCode[] = [];
+    const seenLangs = new Set<MonolingualCode>();
+    for (const s of parsed.sentences) {
+      seenLangs.add(s.language);
+    }
+    if (
+      book.primaryLanguage === "ur" ||
+      seenLangs.has("ur")
+    ) {
+      candidates.push("ur");
+    }
+    if (
+      book.primaryLanguage === "ar" ||
+      seenLangs.has("ar")
+    ) {
+      candidates.push("ar");
+    }
+    if (
+      book.primaryLanguage === "en" ||
+      seenLangs.has("en")
+    ) {
+      candidates.push("en");
+    }
+
+    for (const code of candidates) {
+      const hasVoice =
+        code === "ur"
+          ? voiceStatus.hasUrduVoice
+          : code === "ar"
+            ? voiceStatus.hasArabicVoice
+            : voiceStatus.hasEnglishVoice;
+      if (!hasVoice && !isVoiceHintDismissed(code)) {
+        return code;
+      }
+    }
+    return null;
+  }, [
+    parsed.sentences,
+    book.primaryLanguage,
+    voiceStatus,
+    voiceHintDismissedTick,
+  ]);
 
   const computeBookProgressPct = (
     pIdx: number,
@@ -387,16 +530,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Debounced progress saving
   useEffect(() => {
+    const targetBookId = book.id;
     if (progressTimerRef.current !== null) {
       window.clearTimeout(progressTimerRef.current);
     }
     progressTimerRef.current = window.setTimeout(() => {
+      progressTimerRef.current = null;
       const pct = computeBookProgressPct(
         currentPageIndex,
         activeSentenceIdx,
         activeWordIdx
       );
-      onSaveProgress(book.id, {
+      onSaveProgress(targetBookId, {
         pageIndex: currentPageIndex,
         sentenceIndex: activeSentenceIdx,
         wordIndexInSentence: activeWordIdx,
@@ -404,6 +549,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         updatedAt: Date.now(),
       });
     }, 700);
+    return () => {
+      if (progressTimerRef.current !== null) {
+        window.clearTimeout(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPageIndex, activeSentenceIdx, activeWordIdx, book.id]);
 
@@ -497,7 +648,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     deskScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  // Keyboard shortcuts for desktop PDF reading (ArrowLeft/Right, PageUp/Down, Space)
+  const currentPageNum = currentPage?.pageNumber || currentPageIndex + 1;
+  const bookmarksSet = useMemo(
+    () => new Set(book.bookmarks || []),
+    [book.bookmarks]
+  );
+  const isCurrentPageBookmarked = bookmarksSet.has(currentPageNum);
+
+  const handleToggleBookmark = async () => {
+    const existing = book.bookmarks || [];
+    const next = existing.includes(currentPageNum)
+      ? existing.filter((n) => n !== currentPageNum)
+      : [...existing, currentPageNum].sort((a, b) => a - b);
+    await onUpdateBook({
+      ...book,
+      pages: localPagesRef.current,
+      bookmarks: next,
+      updatedAt: Date.now(),
+    });
+    setSrAnnouncement(
+      next.includes(currentPageNum)
+        ? `Bookmarked page ${currentPageNum}`
+        : `Removed bookmark from page ${currentPageNum}`
+    );
+  };
+
+  // Keyboard shortcuts for desktop PDF reading & WCAG accessibility
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -507,7 +683,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         tag === "TEXTAREA" ||
         tag === "SELECT" ||
         target?.isContentEditable ||
-        showEditModal
+        showEditModal ||
+        Boolean(complianceTab) ||
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
       ) {
         return;
       }
@@ -524,12 +702,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       } else if (e.key === " ") {
         e.preventDefault();
         ttsRef.current?.togglePlayPause();
+      } else if (e.key.toLowerCase() === "b" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        void handleToggleBookmark();
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setComplianceTab("accessibility");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showEditModal]);
+  }, [showEditModal, complianceTab, currentPageNum, book.bookmarks]);
 
   const handleCycleSpeed = () => {
     const idx = SPEED_STEPS.indexOf(settings.playbackRate);
@@ -825,6 +1009,121 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 }`}
               >
                 نسخ · Naskh
+              </button>
+            </div>
+          </div>
+
+          {/* Accessibility Surface, Line Spacing & Page Width */}
+          <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Accessibility &amp; Reading Surface
+            </span>
+
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+              {(
+                [
+                  { id: "standard", label: "Paper" },
+                  { id: "sepia", label: "Sepia" },
+                  { id: "high-contrast", label: "AAA" },
+                ] as Array<{ id: ReadingSurfaceMode; label: string }>
+              ).map((surf) => (
+                <button
+                  key={surf.id}
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ ...settings, readingSurface: surf.id })
+                  }
+                  className={`min-h-[34px] rounded-md text-xs font-medium transition-colors ${
+                    (settings.readingSurface || "standard") === surf.id
+                      ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                      : "text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  {surf.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                  Line Spacing
+                </label>
+                <select
+                  value={settings.lineSpacing || "comfortable"}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      lineSpacing: e.target.value as LineSpacingMode,
+                    })
+                  }
+                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+                >
+                  <option value="compact">Compact</option>
+                  <option value="comfortable">Comfortable</option>
+                  <option value="relaxed">Relaxed (WCAG)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                  Page Width
+                </label>
+                <select
+                  value={settings.pageWidth || "standard"}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      pageWidth: e.target.value as PageWidthMode,
+                    })
+                  }
+                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+                >
+                  <option value="narrow">Narrow (60ch)</option>
+                  <option value="standard">Standard</option>
+                  <option value="wide">Wide</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.dyslexiaFriendly)}
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    dyslexiaFriendly: !settings.dyslexiaFriendly,
+                  })
+                }
+                className={`min-h-[38px] px-2.5 rounded-lg border flex items-center justify-between text-xs font-medium ${
+                  settings.dyslexiaFriendly
+                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
+                    : "border-slate-200 dark:border-slate-700"
+                }`}
+              >
+                <span>Dyslexia Space</span>
+                {settings.dyslexiaFriendly && <Check className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.focusRuler)}
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    focusRuler: !settings.focusRuler,
+                  })
+                }
+                className={`min-h-[38px] px-2.5 rounded-lg border flex items-center justify-between text-xs font-medium ${
+                  settings.focusRuler
+                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
+                    : "border-slate-200 dark:border-slate-700"
+                }`}
+              >
+                <span>Focus Guide</span>
+                {settings.focusRuler && <Check className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
@@ -1239,6 +1538,64 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </span>
                 <ChevronRight className="w-4 h-4 text-slate-400" />
               </button>
+
+              <button
+                type="button"
+                onClick={() => setComplianceTab("privacy")}
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                  <span>Compliance, Privacy &amp; Shortcuts</span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </button>
+
+              {onOpenDeviceSetup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInspector(false);
+                    onOpenDeviceSetup("permissions");
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                    <span>Device Setup &amp; Voice Packs</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </button>
+              )}
+            </div>
+
+            {/* Export Clean UTF-8 Book Text */}
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Export Extracted Text (UTF-8)
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportBookDocument({ ...book, pages: localPages }, "txt")
+                  }
+                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export .TXT</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportBookDocument({ ...book, pages: localPages }, "md")
+                  }
+                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export .MD</span>
+                </button>
+              </div>
             </div>
           </div>
         </>
@@ -1286,8 +1643,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {leftPaneTab === "pages" ? (
         <div className="flex-1 overflow-y-auto desk-scroll p-2.5 space-y-2">
+          {(book.bookmarks?.length || 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowBookmarkedOnly((v) => !v)}
+              className={`w-full min-h-[32px] px-2.5 rounded-md border text-xs font-medium flex items-center justify-between transition-colors ${
+                showBookmarkedOnly
+                  ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300"
+                  : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
+              }`}
+            >
+              <span>Bookmarked Pages</span>
+              <span className="font-mono-tabular">
+                {book.bookmarks?.length || 0}
+              </span>
+            </button>
+          )}
           {localPages.map((pg, idx) => {
+            if (showBookmarkedOnly && !bookmarksSet.has(pg.pageNumber)) {
+              return null;
+            }
             const isActive = idx === currentPageIndex;
+            const isBookmarked = bookmarksSet.has(pg.pageNumber);
             const thumbImg =
               pg.imageDataUrl || (idx === 0 ? book.coverDataUrl : undefined);
             const isOcrPending =
@@ -1332,13 +1709,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                 <div className="flex items-center justify-between text-[11px] px-0.5">
                   <span
-                    className={`font-mono-tabular font-semibold ${
+                    className={`font-mono-tabular font-semibold flex items-center gap-1 ${
                       isActive
                         ? "text-teal-800 dark:text-teal-300"
                         : "text-slate-700 dark:text-slate-300"
                     }`}
                   >
-                    Page {pg.pageNumber}
+                    <span>Page {pg.pageNumber}</span>
+                    {isBookmarked && (
+                      <Bookmark className="w-3 h-3 fill-current text-teal-700 dark:text-teal-400" />
+                    )}
                   </span>
                   <span className="text-slate-500 dark:text-slate-400">
                     {isOcrPending ? "OCR..." : pg.isScanned ? "Scan" : "Text"}
@@ -1496,6 +1876,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             <button
               type="button"
+              onClick={() => void handleToggleBookmark()}
+              aria-pressed={isCurrentPageBookmarked}
+              aria-label={
+                isCurrentPageBookmarked
+                  ? "Remove page bookmark"
+                  : "Bookmark current page"
+              }
+              title="Bookmark Page (B)"
+              className={`min-h-[38px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                isCurrentPageBookmarked
+                  ? "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
+                  : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              <Bookmark
+                className={`w-4 h-4 ${
+                  isCurrentPageBookmarked ? "fill-current" : ""
+                }`}
+              />
+              <span className="hidden md:inline">
+                {isCurrentPageBookmarked ? "Saved" : "Bookmark"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setEditingPageIdx(currentPageIndex);
                 setShowEditModal(true);
@@ -1506,6 +1912,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               <Edit3 className="w-4 h-4" />
               <span className="hidden sm:inline">Edit / OCR</span>
+            </button>
+
+            {onOpenDeviceSetup && (
+              <button
+                type="button"
+                onClick={() => onOpenDeviceSetup("permissions")}
+                aria-label="Device Setup and Voice Packs"
+                title="Device Permissions & Language Voices"
+                className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Smartphone className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setComplianceTab("accessibility")}
+              aria-label="Accessibility and Compliance"
+              title="Accessibility, Privacy & Shortcuts (?)"
+              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4" />
             </button>
 
             <button
@@ -1772,8 +2200,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
+        {/* Screen Reader Polite Live Region */}
+        <div role="status" aria-live="polite" className="sr-only">
+          {srAnnouncement}
+        </div>
+
         {/* Center Document Desk */}
         <main
+          id="main-content"
           ref={deskScrollRef}
           onWheel={handleUserScrollIntent}
           onTouchMove={handleUserScrollIntent}
@@ -1781,7 +2215,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         >
           <div
             className={`mx-auto space-y-5 ${
-              effectiveViewMode === "split" ? "max-w-6xl" : "max-w-3xl"
+              effectiveViewMode === "split"
+                ? "max-w-6xl"
+                : settings.pageWidth === "narrow"
+                  ? "max-w-xl"
+                  : settings.pageWidth === "wide"
+                    ? "max-w-5xl"
+                    : "max-w-3xl"
             }`}
           >
             {/* Mobile Page & Background OCR Bar (non-sticky inside scroll container) */}
@@ -1855,6 +2295,79 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             {hasPendingBackgroundOcr && ocrStatus.errorMessage && (
               <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
                 {ocrStatus.errorMessage}
+              </div>
+            )}
+
+            {/* Missing Device Language Voice Suggestion */}
+            {missingBookVoiceLang && (
+              <div
+                role="status"
+                className="rounded-lg border border-teal-300/70 dark:border-teal-800/70 bg-teal-50/75 dark:bg-teal-950/30 p-3.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 flex items-start justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <Languages className="w-4 h-4 mt-0.5 shrink-0 text-teal-700 dark:text-teal-400" />
+                  <div className="space-y-2">
+                    <p>
+                      <strong>
+                        {missingBookVoiceLang === "ur"
+                          ? "Urdu"
+                          : missingBookVoiceLang === "ar"
+                            ? "Arabic"
+                            : "English"}{" "}
+                        device voice is not downloaded.
+                      </strong>{" "}
+                      Install the{" "}
+                      {missingBookVoiceLang === "ur"
+                        ? "Urdu"
+                        : missingBookVoiceLang === "ar"
+                          ? "Arabic"
+                          : "English"}{" "}
+                      voice pack on your device for offline read-aloud
+                      {isOnline && !settings.strictLocalPrivacy
+                        ? ", or use Built-in Cloud AI Voice while online."
+                        : "."}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onOpenDeviceSetup && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDeviceSetup("voices")}
+                          className="min-h-[34px] px-3 py-1 rounded-md bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download Voice Guide</span>
+                        </button>
+                      )}
+                      {isOnline &&
+                        !settings.strictLocalPrivacy &&
+                        settings.voiceMode !== "studio" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                ...settings,
+                                voiceMode: "studio",
+                              })
+                            }
+                            className="min-h-[34px] px-3 py-1 rounded-md border border-teal-600/60 dark:border-teal-700 text-xs font-semibold"
+                          >
+                            Use Cloud Natural Voice
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissVoiceHint(missingBookVoiceLang);
+                    setVoiceHintDismissedTick((t) => t + 1);
+                  }}
+                  aria-label="Dismiss language voice suggestion"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-teal-200/40 dark:hover:bg-teal-900/40 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             )}
 
@@ -2074,7 +2587,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
               {(effectiveViewMode === "text" ||
                 effectiveViewMode === "split") && (
-                <div className="relative rounded-md overflow-clip border border-slate-300/90 dark:border-slate-700/80 bg-white dark:bg-[#141922] shadow-[0_2px_16px_rgba(15,23,42,0.08)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)] px-6 sm:px-11 py-7 sm:py-10 min-h-[560px]">
+                <div
+                  className={`relative rounded-md overflow-clip border px-6 sm:px-11 py-7 sm:py-10 min-h-[560px] ${
+                    settings.readingSurface === "sepia"
+                      ? "border-[#D9CCB4] dark:border-[#3A3124] bg-[#F8F1E3] dark:bg-[#1E1912] text-[#2D2418] dark:text-[#EDE2D0]"
+                      : settings.readingSurface === "high-contrast"
+                        ? "border-slate-900 dark:border-white bg-white dark:bg-black text-black dark:text-white"
+                        : "border-slate-300/90 dark:border-slate-700/80 bg-white dark:bg-[#141922] text-slate-900 dark:text-slate-100"
+                  } shadow-[0_2px_16px_rgba(15,23,42,0.08)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)]`}
+                >
                   {hasOriginalVisual && (
                     <BackgroundPageCanvas
                       bookId={book.id}
@@ -2144,25 +2665,65 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             para.language,
                             para.dir
                           );
+                          const spacingDelta =
+                            settings.lineSpacing === "compact"
+                              ? -0.22
+                              : settings.lineSpacing === "relaxed"
+                                ? 0.35
+                                : 0;
+                          const baseLineHeight =
+                            para.language === "ur" ||
+                            (para.language === "mixed" &&
+                              para.dir === "rtl" &&
+                              book.primaryLanguage === "ur")
+                              ? settings.urduFont === "nastaliq"
+                                ? 2.45
+                                : 2.05
+                              : para.dir === "rtl"
+                                ? 2.05
+                                : 1.75;
+                          const computedLineHeight = Math.max(
+                            1.5,
+                            baseLineHeight +
+                              spacingDelta +
+                              (settings.dyslexiaFriendly ? 0.2 : 0)
+                          );
 
                           return (
                             <p
                               key={para.id}
+                              lang={
+                                para.language === "mixed"
+                                  ? undefined
+                                  : para.language
+                              }
                               dir={para.dir}
-                              style={{ fontSize: `${settings.fontSize}px` }}
-                              className={`${fontClass} text-slate-900 dark:text-slate-100 transition-all`}
+                              style={{
+                                fontSize: `${settings.fontSize}px`,
+                                lineHeight: computedLineHeight,
+                              }}
+                              className={`${fontClass} ${
+                                settings.dyslexiaFriendly
+                                  ? "dyslexia-spacing"
+                                  : ""
+                              } transition-all`}
                             >
                               {para.sentences.map((sentence) => {
                                 const isSentenceActive =
                                   sentence.sentenceIndex === activeSentenceIdx;
+                                const dimByFocusRuler =
+                                  Boolean(settings.focusRuler) &&
+                                  !isSentenceActive;
 
                                 return (
                                   <span
                                     key={sentence.id}
-                                    className={`rounded-md px-0.5 py-0.5 transition-colors ${
+                                    className={`rounded-md px-0.5 py-0.5 transition-opacity ${
                                       isSentenceActive
                                         ? "bg-teal-600/[0.06] dark:bg-teal-400/[0.08]"
-                                        : ""
+                                        : dimByFocusRuler
+                                          ? "opacity-45"
+                                          : ""
                                     }`}
                                   >
                                     {sentence.words.map((word) => {
@@ -2175,6 +2736,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                         <React.Fragment key={word.id}>
                                           <span
                                             data-word-id={word.id}
+                                            lang={word.scriptTag}
                                             role="button"
                                             tabIndex={0}
                                             dir={
@@ -2536,6 +3098,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* International Standards & Privacy Compliance Center */}
+      {complianceTab && (
+        <ComplianceCenterModal
+          initialTab={complianceTab}
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+          onClose={() => setComplianceTab(null)}
+        />
       )}
     </div>
   );

@@ -2,10 +2,12 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Book, ReaderSettings, ReadingProgress } from "./types/book";
 import {
+  DEFAULT_SETTINGS,
   deleteBook,
+  eraseAllUserData,
   getAllBooks,
   loadSettings,
   saveBook,
@@ -19,6 +21,12 @@ import {
 } from "./lib/documentExtractor";
 import { LibraryView } from "./components/LibraryView";
 import { ReaderView } from "./components/ReaderView";
+import { DeviceSetupModal } from "./components/DeviceSetupModal";
+import {
+  getDeviceReadinessSnapshot,
+  shouldAutoOpenDeviceSetup,
+} from "./lib/deviceReadiness";
+import { usePWAInstall } from "./lib/usePwa";
 
 export default function App() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -30,14 +38,30 @@ export default function App() {
     useState<ExtractionProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(true);
+  const [setupModal, setSetupModal] = useState<{
+    open: boolean;
+    focus: "permissions" | "voices";
+    justInstalled: boolean;
+  }>({ open: false, focus: "permissions", justInstalled: false });
+  const [setupAttentionCount, setSetupAttentionCount] = useState(0);
+  const autoCheckedRef = useRef(false);
+  const handledInstallRef = useRef(false);
+  const booksRef = useRef<Book[]>(books);
+  booksRef.current = books;
+  const { justInstalled } = usePWAInstall();
 
-  // Sync Tailwind dark class on <html>
+  // Sync Tailwind dark class and WCAG reduce-motion class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === "dark") {
       root.classList.add("dark");
     } else {
       root.classList.remove("dark");
+    }
+    if (settings.reduceMotion) {
+      root.classList.add("reduce-motion");
+    } else {
+      root.classList.remove("reduce-motion");
     }
     saveSettings(settings);
   }, [settings]);
@@ -59,6 +83,77 @@ export default function App() {
       mounted = false;
     };
   }, []);
+
+  // One-shot startup check for device permissions & language voice packs
+  useEffect(() => {
+    if (isLoadingLibrary || autoCheckedRef.current) return;
+    let active = true;
+
+    const timer = window.setTimeout(() => {
+      if (!active || autoCheckedRef.current) return;
+      autoCheckedRef.current = true;
+      void getDeviceReadinessSnapshot(booksRef.current).then((snapshot) => {
+        if (!active) return;
+        setSetupAttentionCount(snapshot.attentionCount);
+        if (shouldAutoOpenDeviceSetup(snapshot)) {
+          setSetupModal({
+            open: true,
+            focus:
+              snapshot.neededMissingCodes.length > 0 &&
+              snapshot.storagePersisted !== false
+                ? "voices"
+                : "permissions",
+            justInstalled: snapshot.isStandalone,
+          });
+        }
+      });
+    }, 850);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isLoadingLibrary]);
+
+  // One-shot prompt when PWA installation completes
+  useEffect(() => {
+    if (!justInstalled || handledInstallRef.current) return;
+    handledInstallRef.current = true;
+    autoCheckedRef.current = true;
+    setSetupModal({
+      open: true,
+      focus: "permissions",
+      justInstalled: true,
+    });
+  }, [justInstalled]);
+
+  // Passively keep attention badge count updated on book count / modal close / voice changes
+  useEffect(() => {
+    if (isLoadingLibrary) return;
+    let active = true;
+
+    const updateAttention = () => {
+      void getDeviceReadinessSnapshot(booksRef.current).then((snap) => {
+        if (active) setSetupAttentionCount(snap.attentionCount);
+      });
+    };
+
+    updateAttention();
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.addEventListener("voiceschanged", updateAttention);
+    }
+
+    return () => {
+      active = false;
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.removeEventListener(
+          "voiceschanged",
+          updateAttention
+        );
+      }
+    };
+  }, [isLoadingLibrary, books.length, setupModal.open]);
 
   const handleUpdateSettings = useCallback((next: ReaderSettings) => {
     setSettings(next);
@@ -150,6 +245,21 @@ export default function App() {
     );
   }, []);
 
+  const handleEraseAllData = useCallback(async () => {
+    await eraseAllUserData();
+    setSettings(DEFAULT_SETTINGS);
+    setActiveBookId(null);
+    const reloaded = await getAllBooks();
+    setBooks(reloaded);
+  }, []);
+
+  const openDeviceSetup = useCallback(
+    (focus: "permissions" | "voices" = "permissions") => {
+      setSetupModal({ open: true, focus, justInstalled: false });
+    },
+    []
+  );
+
   const activeBook = books.find((b) => b.id === activeBookId) || null;
 
   if (isLoadingLibrary) {
@@ -160,33 +270,59 @@ export default function App() {
     );
   }
 
-  if (activeBook) {
-    return (
-      <ReaderView
-        book={activeBook}
+  return (
+    <>
+      {activeBook ? (
+        <>
+          <a href="#main-content" className="skip-to-content">
+            Skip to reading content
+          </a>
+          <ReaderView
+            book={activeBook}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onBackToLibrary={handleBackToLibrary}
+            onSaveProgress={handleSaveProgress}
+            onUpdateBook={handleUpdateBook}
+            onOpenDeviceSetup={openDeviceSetup}
+          />
+        </>
+      ) : (
+        <>
+          <a href="#main-content" className="skip-to-content">
+            Skip to document library
+          </a>
+          <LibraryView
+            books={books}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            theme={settings.theme}
+            onToggleTheme={handleToggleTheme}
+            onOpenBook={(book) => setActiveBookId(book.id)}
+            onUploadFile={handleUploadFile}
+            onCreateTextBook={handleCreateTextBook}
+            onDeleteBook={handleDeleteBook}
+            onEraseAllData={handleEraseAllData}
+            onOpenDeviceSetup={openDeviceSetup}
+            setupAttentionCount={setupAttentionCount}
+            extractionProgress={extractionProgress}
+            uploadError={uploadError}
+            onClearError={() => setUploadError(null)}
+          />
+        </>
+      )}
+
+      <DeviceSetupModal
+        isOpen={setupModal.open}
+        initialFocus={setupModal.focus}
+        justInstalled={setupModal.justInstalled}
+        books={books}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
-        onBackToLibrary={handleBackToLibrary}
-        onSaveProgress={handleSaveProgress}
-        onUpdateBook={handleUpdateBook}
+        onClose={() =>
+          setSetupModal((prev) => ({ ...prev, open: false, justInstalled: false }))
+        }
       />
-    );
-  }
-
-  return (
-    <LibraryView
-      books={books}
-      settings={settings}
-      onUpdateSettings={handleUpdateSettings}
-      theme={settings.theme}
-      onToggleTheme={handleToggleTheme}
-      onOpenBook={(book) => setActiveBookId(book.id)}
-      onUploadFile={handleUploadFile}
-      onCreateTextBook={handleCreateTextBook}
-      onDeleteBook={handleDeleteBook}
-      extractionProgress={extractionProgress}
-      uploadError={uploadError}
-      onClearError={() => setUploadError(null)}
-    />
+    </>
   );
 }

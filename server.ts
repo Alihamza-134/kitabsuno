@@ -119,6 +119,7 @@ const OCR_SYSTEM_INSTRUCTION = [
   "5. Omit decorative borders, isolated running page numbers, and website watermark headers/footers or URLs (e.g. www.KitaboSunnat.com, archive.org) so they do not interrupt reading.",
   "6. Never stop after reading a top header or watermark — always transcribe the full page body including titles, Bismillah, author lines, and all paragraphs.",
   "7. Never summarize, translate, or invent words.",
+  "8. If the page or image is blank, decorative only, or contains no readable text, return an empty paragraphs array ([]) and do not guess or invent text.",
 ].join("\n");
 
 function getOcrModelConfig(speedMode: "fast" | "accurate" = "fast") {
@@ -635,23 +636,42 @@ async function synthesizeWithBuiltinFallbackTts(
   text: string,
   lang: "ur" | "ar" | "en"
 ): Promise<{ audioBase64: string; mimeType: string }> {
-  const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
-    text.slice(0, 200)
-  )}&tl=${lang}&client=tw-ob`;
-  const resp = await fetch(url, {
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-    },
-  });
-  if (!resp.ok) {
-    throw new Error(`Built-in fallback TTS returned ${resp.status}`);
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let buf = "";
+  for (const w of words) {
+    if (buf && buf.length + 1 + w.length > 190) {
+      chunks.push(buf);
+      buf = w;
+    } else {
+      buf = buf ? `${buf} ${w}` : w;
+    }
   }
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.length === 0) {
+  if (buf) chunks.push(buf);
+  if (chunks.length === 0) chunks.push(text.slice(0, 190));
+
+  const audioParts: Buffer[] = [];
+  for (const part of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+      part
+    )}&tl=${lang}&client=tw-ob`;
+    const resp = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0",
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`Built-in fallback TTS returned ${resp.status}`);
+    }
+    const bufPart = Buffer.from(await resp.arrayBuffer());
+    if (bufPart.length > 0) audioParts.push(bufPart);
+  }
+  const combined = Buffer.concat(audioParts);
+  if (combined.length === 0) {
     throw new Error("Empty built-in fallback audio.");
   }
   return {
-    audioBase64: buf.toString("base64"),
+    audioBase64: combined.toString("base64"),
     mimeType: "audio/mpeg",
   };
 }
@@ -711,6 +731,14 @@ async function startServer() {
       const cleanBase64 = imageBase64.includes(",")
         ? imageBase64.split(",")[1]
         : imageBase64;
+      if (Buffer.from(cleanBase64, "base64").length < 150) {
+        res.json({
+          paragraphs: [],
+          detectedPrimaryLanguage: "mixed",
+          notes: "Blank or tiny non-text image skipped.",
+        });
+        return;
+      }
       const safeMime =
         mimeType && mimeType.startsWith("image/") ? mimeType : "image/jpeg";
 
@@ -719,7 +747,7 @@ async function startServer() {
         speedMode || (focusMode === "nastaliq_strict" ? "accurate" : "fast");
       const { model, thinkingConfig } = getOcrModelConfig(effectiveMode);
 
-      const promptText = `Transcribe all text from this page${pageHint ? ` (${pageHint})` : ""} into ordered paragraphs with language labels.`;
+      const promptText = `Transcribe only the text visibly printed in this image${pageHint ? ` (${pageHint})` : ""} into ordered paragraphs with language labels. If the page is blank or has no legible text, return an empty paragraphs array [].`;
 
       const response = await withRetry(() =>
         ai.models.generateContent({
@@ -825,11 +853,30 @@ async function startServer() {
       > = [];
 
       const pageNums: number[] = [];
+      const skippedBlankResults: Array<{
+        pageNumber: number;
+        detectedPrimaryLanguage: string;
+        paragraphs: OcrParagraph[];
+      }> = [];
       for (const p of pages.slice(0, 5)) {
-        pageNums.push(p.pageNumber);
+        if (!p || typeof p.imageBase64 !== "string" || !p.imageBase64.trim()) {
+          res.status(400).json({
+            error: `imageBase64 is required for page ${p?.pageNumber ?? "unknown"}.`,
+          });
+          return;
+        }
         const cleanBase64 = p.imageBase64.includes(",")
           ? p.imageBase64.split(",")[1]
           : p.imageBase64;
+        if (Buffer.from(cleanBase64, "base64").length < 150) {
+          skippedBlankResults.push({
+            pageNumber: Number(p.pageNumber),
+            detectedPrimaryLanguage: "mixed",
+            paragraphs: [],
+          });
+          continue;
+        }
+        pageNums.push(p.pageNumber);
         const safeMime =
           p.mimeType && p.mimeType.startsWith("image/")
             ? p.mimeType
@@ -838,8 +885,13 @@ async function startServer() {
         parts.push({ inlineData: { mimeType: safeMime, data: cleanBase64 } });
       }
 
+      if (pageNums.length === 0) {
+        res.json({ results: skippedBlankResults });
+        return;
+      }
+
       parts.push({
-        text: `Transcribe each page (${pageNums.join(", ")}) separately in order. Return one entry per pageNumber in the results array.`,
+        text: `Transcribe each page (${pageNums.join(", ")}) separately in order using only visibly printed text. If any page is blank or illegible, return paragraphs: [] for that pageNumber.`,
       });
 
       const response = await withRetry(() =>
@@ -900,22 +952,27 @@ async function startServer() {
         parsed = { results: [] };
       }
 
-      const results = Array.isArray(parsed.results)
-        ? parsed.results.map((r) => ({
-            pageNumber: Number(r.pageNumber),
-            detectedPrimaryLanguage: r.detectedPrimaryLanguage || "mixed",
-            paragraphs: Array.isArray(r.paragraphs)
-              ? r.paragraphs
-                  .map((p) => ({
-                    text: String(p?.text || "").trim(),
-                    language: (["ur", "ar", "en", "mixed"].includes(p?.language)
-                      ? p.language
-                      : "mixed") as OcrParagraph["language"],
-                  }))
-                  .filter((p) => p.text.length > 0)
-              : [],
-          }))
-        : [];
+      const results = [
+        ...skippedBlankResults,
+        ...(Array.isArray(parsed.results)
+          ? parsed.results.map((r) => ({
+              pageNumber: Number(r.pageNumber),
+              detectedPrimaryLanguage: r.detectedPrimaryLanguage || "mixed",
+              paragraphs: Array.isArray(r.paragraphs)
+                ? r.paragraphs
+                    .map((p) => ({
+                      text: String(p?.text || "").trim(),
+                      language: (["ur", "ar", "en", "mixed"].includes(
+                        p?.language
+                      )
+                        ? p.language
+                        : "mixed") as OcrParagraph["language"],
+                    }))
+                    .filter((p) => p.text.length > 0)
+                : [],
+            }))
+          : []),
+      ].sort((a, b) => a.pageNumber - b.pageNumber);
 
       res.json({ results });
     } catch (err) {

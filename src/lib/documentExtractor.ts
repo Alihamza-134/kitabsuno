@@ -2,7 +2,7 @@ import { pdfjsLib, getPdfDocumentParams } from "./pdfConfig";
 import mammoth from "mammoth";
 import type { Book, BookPage, BookSourceType, LanguageCode } from "../types/book";
 import { detectLanguage } from "./textProcessor";
-import { saveBookFileBlob } from "./storage";
+import { isStrictLocalPrivacyEnabled, saveBookFileBlob } from "./storage";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
 
 export interface ExtractionProgress {
@@ -31,6 +31,12 @@ export async function callGeminiOcr(
   pageHint?: string,
   speedMode: "fast" | "accurate" = "fast"
 ): Promise<OcrApiResponse> {
+  if (isStrictLocalPrivacyEnabled()) {
+    throw new Error(
+      "Local-Only Privacy Mode is enabled. Disable Strict Local Privacy in Compliance & Privacy settings to scan images with Cloud Vision OCR."
+    );
+  }
+
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     throw new Error(
       "You are offline. Scanned page OCR needs an internet connection once; already-opened PDFs and text documents work fully offline."
@@ -73,6 +79,12 @@ export async function callGeminiOcrBatch(
   pages: Array<{ pageNumber: number; imageDataUrl: string }>,
   speedMode: "fast" | "accurate" = "fast"
 ): Promise<BatchOcrApiResponse> {
+  if (isStrictLocalPrivacyEnabled()) {
+    throw new Error(
+      "Local-Only Privacy Mode is enabled. Disable Strict Local Privacy in Compliance & Privacy settings to run Cloud Vision OCR."
+    );
+  }
+
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     throw new Error(
       "You are offline. Scanned page OCR requires internet once; previously extracted pages and digital PDFs work offline."

@@ -21,16 +21,26 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
+          lang: 'en',
+          dir: 'ltr',
           name: 'KitabSuno — Multilingual Book & PDF Reader',
           short_name: 'KitabSuno',
           description:
             'Offline-ready Urdu Nastaliq, Arabic & English PDF/book reader with OCR, synchronized word highlighting, and self-learning read-aloud audio.',
+          categories: ['books', 'education', 'productivity', 'utilities'],
           theme_color: '#0F766E',
           background_color: '#EEF1F5',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',
           scope: '/',
+          shortcuts: [
+            {
+              name: 'Open Document Library',
+              short_name: 'Library',
+              url: '/',
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -118,8 +128,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -129,7 +139,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
