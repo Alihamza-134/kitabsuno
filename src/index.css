@@ -1,0 +1,60 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-serif-en: "Lora", Georgia, serif;
+    --font-urdu-nastaliq: "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif;
+    --font-arabic-naskh: "Noto Naskh Arabic", serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  html {
+    font-family: var(--font-ui);
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-ui {
+  font-family: var(--font-ui);
+}
+
+.font-prose-en {
+  font-family: var(--font-serif-en);
+  line-height: 1.75;
+}
+
+.font-urdu-nastaliq {
+  font-family: var(--font-urdu-nastaliq);
+  line-height: 2.45;
+  word-spacing: 0.14em;
+}
+
+.font-arabic-naskh {
+  font-family: var(--font-arabic-naskh);
+  line-height: 2.05;
+  word-spacing: 0.08em;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe area padding helpers for mobile bottom bars */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Smooth highlight transitions without layout shift */
+.word-token {
+  transition: background-color 120ms cubic-bezier(0.16, 1, 0.3, 1), color 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: 0.375rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .word-token {
+    transition: none;
+  }
+}

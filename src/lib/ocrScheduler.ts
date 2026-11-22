@@ -1,0 +1,335 @@
+import { pdfjsLib, getPdfDocumentParams } from "./pdfConfig";
+import type { Book, BookPage } from "../types/book";
+import {
+  callGeminiOcr,
+  callGeminiOcrBatch,
+  renderPdfPageToDataUrl,
+} from "./documentExtractor";
+import { loadBookFileBlob, updateBookPagesPatch } from "./storage";
+import { detectLanguage } from "./textProcessor";
+
+export interface OcrSchedulerCallbacks {
+  onPagesUpdated: (updatedMap: Map<number, BookPage>) => void;
+  onStatusChange: (status: {
+    isRunning: boolean;
+    isPaused: boolean;
+    completedCount: number;
+    totalCount: number;
+    errorMessage: string | null;
+  }) => void;
+}
+
+/**
+ * Priority + Parallel Batched Background OCR Scheduler.
+ * - Immediately prioritizes whatever page the user jumps to / reads next.
+ * - Processes remaining pending pages in parallel batches (3 concurrent requests x 4 pages = 12 pages in flight).
+ * - Automatically throttles down if API rate limits (429) occur.
+ */
+export class PdfOcrScheduler {
+  private bookId: string;
+  private pages: BookPage[];
+  private speedMode: "fast" | "accurate";
+  private callbacks: OcrSchedulerCallbacks;
+
+  private pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
+  private destroyed = false;
+  private paused = false;
+  private running = false;
+  private currentAnchorPage = 1;
+  private concurrency = 3;
+  private inFlightPages = new Set<number>();
+  private errorMessage: string | null = null;
+
+  constructor(
+    book: Book,
+    speedMode: "fast" | "accurate",
+    callbacks: OcrSchedulerCallbacks
+  ) {
+    this.bookId = book.id;
+    this.pages = [...book.pages];
+    this.speedMode = speedMode;
+    this.callbacks = callbacks;
+  }
+
+  public setSpeedMode(mode: "fast" | "accurate"): void {
+    this.speedMode = mode;
+  }
+
+  public syncPages(pages: BookPage[]): void {
+    this.pages = [...pages];
+    this.emitStatus();
+  }
+
+  public async initAndStart(anchorPageNumber: number): Promise<void> {
+    this.currentAnchorPage = anchorPageNumber;
+    const pendingCount = this.pages.filter(
+      (p) => p.ocrStatus === "pending" || p.ocrStatus === "error"
+    ).length;
+
+    if (pendingCount === 0) {
+      this.emitStatus();
+      return;
+    }
+
+    try {
+      await this.ensurePdfLoaded();
+      if (this.destroyed) return;
+      await this.prioritizePage(anchorPageNumber);
+      if (!this.paused && !this.destroyed) {
+        void this.runBackgroundLoop();
+      }
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error ? err.message : "Could not load PDF for OCR.";
+      this.emitStatus();
+    }
+  }
+
+  public pause(): void {
+    this.paused = true;
+    this.running = false;
+    this.emitStatus();
+  }
+
+  public resume(): void {
+    if (this.destroyed) return;
+    this.paused = false;
+    this.errorMessage = null;
+    this.emitStatus();
+    void this.runBackgroundLoop();
+  }
+
+  public async renderPagePreview(pageNumber: number): Promise<string | null> {
+    try {
+      const pdf = await this.ensurePdfLoaded();
+      if (!pdf || this.destroyed) return null;
+      const pdfPage = await pdf.getPage(pageNumber);
+      return await renderPdfPageToDataUrl(pdfPage);
+    } catch {
+      return null;
+    }
+  }
+
+  public async prioritizePage(pageNumber: number): Promise<void> {
+    this.currentAnchorPage = pageNumber;
+    const target = this.pages.find((p) => p.pageNumber === pageNumber);
+    if (!target || target.ocrStatus === "done") return;
+    if (this.inFlightPages.has(pageNumber)) return;
+
+    const pdf = await this.ensurePdfLoaded();
+    if (!pdf || this.destroyed) return;
+
+    this.inFlightPages.add(pageNumber);
+    const processingPatch = new Map<number, BookPage>([
+      [pageNumber, { ...target, ocrStatus: "processing" }],
+    ]);
+    this.applyLocalPatch(processingPatch);
+
+    try {
+      const pdfPage = await pdf.getPage(pageNumber);
+      const imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
+      if (this.destroyed) return;
+
+      const ocr = await callGeminiOcr(
+        imageDataUrl,
+        `Priority page ${pageNumber}`,
+        this.speedMode
+      );
+      if (this.destroyed) return;
+
+      const text =
+        ocr.paragraphs.map((p) => p.text).join("\n\n") ||
+        "[No readable text detected on this page]";
+      const donePage: BookPage = {
+        ...target,
+        text,
+        ocrStatus: "done",
+        ocrNotes: ocr.notes,
+      };
+      const donePatch = new Map<number, BookPage>([[pageNumber, donePage]]);
+      this.applyLocalPatch(donePatch);
+      await updateBookPagesPatch(
+        this.bookId,
+        donePatch,
+        detectLanguage(text)
+      );
+      this.errorMessage = null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "OCR error";
+      this.errorMessage = msg;
+      const errPatch = new Map<number, BookPage>([
+        [pageNumber, { ...target, ocrStatus: "error" }],
+      ]);
+      this.applyLocalPatch(errPatch);
+    } finally {
+      this.inFlightPages.delete(pageNumber);
+      this.emitStatus();
+    }
+  }
+
+  public dispose(): void {
+    this.destroyed = true;
+    this.paused = true;
+    this.running = false;
+    if (this.pdfDoc) {
+      this.pdfDoc.cleanup().catch(() => {});
+      this.pdfDoc = null;
+    }
+  }
+
+  private async ensurePdfLoaded(): Promise<pdfjsLib.PDFDocumentProxy | null> {
+    if (this.pdfDoc) return this.pdfDoc;
+    const blob = await loadBookFileBlob(this.bookId);
+    if (!blob || this.destroyed) return null;
+    const buffer = await blob.arrayBuffer();
+    if (this.destroyed) return null;
+    this.pdfDoc = await pdfjsLib.getDocument(
+      getPdfDocumentParams(buffer)
+    ).promise;
+    return this.pdfDoc;
+  }
+
+  private pickNextBatch(batchSize = 4): BookPage[] {
+    // Sort pending pages by distance forward from currentAnchorPage first, then earlier pages
+    const candidates = this.pages.filter(
+      (p) =>
+        (p.ocrStatus === "pending" || p.ocrStatus === "error") &&
+        !this.inFlightPages.has(p.pageNumber)
+    );
+    if (candidates.length === 0) return [];
+
+    candidates.sort((a, b) => {
+      const aAhead = a.pageNumber >= this.currentAnchorPage;
+      const bAhead = b.pageNumber >= this.currentAnchorPage;
+      if (aAhead && !bAhead) return -1;
+      if (!aAhead && bAhead) return 1;
+      if (aAhead && bAhead) return a.pageNumber - b.pageNumber;
+      return b.pageNumber - a.pageNumber;
+    });
+
+    return candidates.slice(0, batchSize);
+  }
+
+  private async runBackgroundLoop(): Promise<void> {
+    if (this.running || this.paused || this.destroyed) return;
+    this.running = true;
+    this.emitStatus();
+
+    const pdf = await this.ensurePdfLoaded();
+    if (!pdf || this.destroyed) {
+      this.running = false;
+      this.emitStatus();
+      return;
+    }
+
+    const worker = async () => {
+      while (!this.paused && !this.destroyed) {
+        const batch = this.pickNextBatch(4);
+        if (batch.length === 0) break;
+
+        for (const p of batch) {
+          this.inFlightPages.add(p.pageNumber);
+        }
+
+        const processingPatch = new Map<number, BookPage>();
+        for (const p of batch) {
+          processingPatch.set(p.pageNumber, { ...p, ocrStatus: "processing" });
+        }
+        this.applyLocalPatch(processingPatch);
+
+        try {
+          const rendered = await Promise.all(
+            batch.map(async (p) => {
+              const pdfPage = await pdf.getPage(p.pageNumber);
+              const imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
+              return { pageNumber: p.pageNumber, imageDataUrl };
+            })
+          );
+
+          if (this.destroyed || this.paused) {
+            const revertPatch = new Map<number, BookPage>();
+            for (const p of batch) {
+              revertPatch.set(p.pageNumber, { ...p, ocrStatus: "pending" });
+            }
+            this.applyLocalPatch(revertPatch);
+            break;
+          }
+
+          const resp = await callGeminiOcrBatch(rendered, this.speedMode);
+          if (this.destroyed) break;
+
+          const donePatch = new Map<number, BookPage>();
+          for (const p of batch) {
+            const found = resp.results.find(
+              (r) => r.pageNumber === p.pageNumber
+            );
+            const text =
+              found?.paragraphs.map((para) => para.text).join("\n\n") ||
+              "[No readable text detected on this page]";
+            donePatch.set(p.pageNumber, {
+              ...p,
+              text,
+              ocrStatus: "done",
+            });
+          }
+
+          this.applyLocalPatch(donePatch);
+          await updateBookPagesPatch(this.bookId, donePatch);
+          this.errorMessage = null;
+        } catch (err) {
+          const rawErr = err as Error & { status?: number; code?: string };
+          this.errorMessage = rawErr.message || "Background OCR error";
+
+          const revertPatch = new Map<number, BookPage>();
+          for (const p of batch) {
+            revertPatch.set(p.pageNumber, {
+              ...p,
+              ocrStatus: rawErr.status === 429 ? "pending" : "error",
+            });
+          }
+          this.applyLocalPatch(revertPatch);
+
+          // Adaptive rate-limit backoff
+          if (rawErr.status === 429) {
+            this.concurrency = 1;
+            await new Promise((r) => setTimeout(r, 3500));
+          } else {
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+        } finally {
+          for (const p of batch) {
+            this.inFlightPages.delete(p.pageNumber);
+          }
+          this.emitStatus();
+        }
+      }
+    };
+
+    const workers = Array.from({ length: this.concurrency }, () => worker());
+    await Promise.all(workers);
+
+    this.running = false;
+    this.emitStatus();
+  }
+
+  private applyLocalPatch(patch: Map<number, BookPage>): void {
+    this.pages = this.pages.map((p) =>
+      patch.has(p.pageNumber) ? { ...p, ...patch.get(p.pageNumber)! } : p
+    );
+    this.callbacks.onPagesUpdated(patch);
+  }
+
+  private emitStatus(): void {
+    const totalCount = this.pages.length;
+    const completedCount = this.pages.filter(
+      (p) => p.ocrStatus !== "pending" && p.ocrStatus !== "processing"
+    ).length;
+    this.callbacks.onStatusChange({
+      isRunning: this.running,
+      isPaused: this.paused,
+      completedCount,
+      totalCount,
+      errorMessage: this.errorMessage,
+    });
+  }
+}

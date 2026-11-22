@@ -1,0 +1,717 @@
+import type {
+  DeviceVoiceStatus,
+  MonolingualCode,
+  ReaderSettings,
+  SentenceChunk,
+} from "../types/book";
+
+export function inspectDeviceVoices(): DeviceVoiceStatus {
+  const synth =
+    typeof window !== "undefined" && "speechSynthesis" in window
+      ? window.speechSynthesis
+      : null;
+  const allVoices = synth ? synth.getVoices() : [];
+
+  const urVoices = allVoices.filter((v) =>
+    v.lang.toLowerCase().startsWith("ur")
+  );
+  const arVoices = allVoices.filter((v) =>
+    v.lang.toLowerCase().startsWith("ar")
+  );
+  const enVoices = allVoices.filter((v) =>
+    v.lang.toLowerCase().startsWith("en")
+  );
+
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isAndroid = /Android/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+
+  return {
+    urVoices,
+    arVoices,
+    enVoices,
+    allVoices,
+    hasUrduVoice: urVoices.length > 0,
+    hasArabicVoice: arVoices.length > 0,
+    hasEnglishVoice: enVoices.length > 0,
+    isAndroid,
+    isIOS,
+  };
+}
+
+export function pickVoiceForLanguage(
+  lang: MonolingualCode,
+  status: DeviceVoiceStatus,
+  preferredMap: ReaderSettings["preferredVoices"]
+): SpeechSynthesisVoice | null {
+  const preferredName = preferredMap[lang];
+  if (preferredName) {
+    const found = status.allVoices.find((v) => v.name === preferredName);
+    if (found) return found;
+  }
+
+  if (lang === "ur") {
+    return (
+      status.urVoices.find((v) => v.lang.toLowerCase().includes("pk")) ||
+      status.urVoices[0] ||
+      null
+    );
+  }
+  if (lang === "ar") {
+    return (
+      status.arVoices.find((v) => v.lang.toLowerCase().includes("sa")) ||
+      status.arVoices[0] ||
+      null
+    );
+  }
+  return (
+    status.enVoices.find((v) => v.default) ||
+    status.enVoices.find((v) => v.lang.toLowerCase() === "en-us") ||
+    status.enVoices[0] ||
+    null
+  );
+}
+
+export function getBcp47ForLanguage(lang: MonolingualCode): string {
+  switch (lang) {
+    case "ur":
+      return "ur-PK";
+    case "ar":
+      return "ar-SA";
+    case "en":
+      return "en-US";
+  }
+}
+
+export interface TtsCallbacks {
+  onPositionChange: (sentenceIndex: number, wordIndexInSentence: number) => void;
+  onPlayStateChange: (isPlaying: boolean) => void;
+  onLoadingAudioChange: (isLoading: boolean) => void;
+  onNotice: (notice: string | null) => void;
+  onFallbackToDevice?: (reason: string) => void;
+  onFinishedBook: () => void;
+}
+
+export class HybridTtsController {
+  private sentences: SentenceChunk[] = [];
+  private settings: ReaderSettings;
+  private callbacks: TtsCallbacks;
+
+  private isPlaying = false;
+  private currentSentenceIdx = 0;
+  private currentWordIdx = 0;
+  private runToken = 0;
+
+  // Device speech state
+  private boundaryObserved = false;
+  private fallbackTimer: number | null = null;
+  private calibrationFactor = 1.0;
+
+  // Studio AI audio state
+  private audioEl: HTMLAudioElement | null = null;
+  private rafId: number | null = null;
+  private audioCache = new Map<string, string>(); // key -> objectUrl
+  private pendingFetches = new Map<string, Promise<string>>();
+
+  constructor(settings: ReaderSettings, callbacks: TtsCallbacks) {
+    this.settings = settings;
+    this.callbacks = callbacks;
+  }
+
+  public setSentences(sentences: SentenceChunk[]): void {
+    this.sentences = sentences;
+  }
+
+  public updateSettings(next: ReaderSettings): void {
+    const rateChanged = next.playbackRate !== this.settings.playbackRate;
+    const modeChanged = next.voiceMode !== this.settings.voiceMode;
+    const providerChanged =
+      (next.cloudTtsProvider || "auto") !==
+      (this.settings.cloudTtsProvider || "auto");
+    const voiceChanged =
+      next.studioVoice !== this.settings.studioVoice ||
+      JSON.stringify(next.preferredAiVoices) !==
+        JSON.stringify(this.settings.preferredAiVoices) ||
+      JSON.stringify(next.preferredVoices) !==
+        JSON.stringify(this.settings.preferredVoices);
+
+    this.settings = next;
+
+    if (this.audioEl) {
+      this.audioEl.playbackRate = next.playbackRate;
+    }
+
+    if (
+      this.isPlaying &&
+      (rateChanged || modeChanged || providerChanged || voiceChanged)
+    ) {
+      // Restart seamlessly from exact current word
+      const sIdx = this.currentSentenceIdx;
+      const wIdx = this.currentWordIdx;
+      this.playFrom(sIdx, wIdx);
+    }
+  }
+
+  public getPosition(): { sentenceIndex: number; wordIndexInSentence: number } {
+    return {
+      sentenceIndex: this.currentSentenceIdx,
+      wordIndexInSentence: this.currentWordIdx,
+    };
+  }
+
+  public setCursorSilently(sentenceIndex: number, wordIndexInSentence: number): void {
+    this.currentSentenceIdx = Math.max(
+      0,
+      Math.min(sentenceIndex, Math.max(0, this.sentences.length - 1))
+    );
+    const sentence = this.sentences[this.currentSentenceIdx];
+    this.currentWordIdx = sentence
+      ? Math.max(0, Math.min(wordIndexInSentence, Math.max(0, sentence.words.length - 1)))
+      : 0;
+    this.callbacks.onPositionChange(this.currentSentenceIdx, this.currentWordIdx);
+  }
+
+  public playFrom(sentenceIndex: number, wordIndexInSentence = 0): void {
+    if (this.sentences.length === 0) return;
+
+    this.stopInternal(false);
+    this.runToken++;
+    const activeToken = this.runToken;
+
+    this.currentSentenceIdx = Math.max(
+      0,
+      Math.min(sentenceIndex, this.sentences.length - 1)
+    );
+    const sentence = this.sentences[this.currentSentenceIdx];
+    this.currentWordIdx = Math.max(
+      0,
+      Math.min(wordIndexInSentence, Math.max(0, sentence.words.length - 1))
+    );
+
+    this.isPlaying = true;
+    this.callbacks.onPlayStateChange(true);
+    this.callbacks.onNotice(null);
+    this.callbacks.onPositionChange(this.currentSentenceIdx, this.currentWordIdx);
+
+    this.speakCurrentSentence(activeToken);
+  }
+
+  public togglePlayPause(): void {
+    if (this.isPlaying) {
+      this.pause();
+    } else {
+      this.playFrom(this.currentSentenceIdx, this.currentWordIdx);
+    }
+  }
+
+  public pause(): void {
+    this.stopInternal(true);
+  }
+
+  public stop(): void {
+    this.stopInternal(true);
+  }
+
+  public skipSeconds(deltaSeconds: number): void {
+    if (this.sentences.length === 0) return;
+
+    const wasPlaying = this.isPlaying;
+    const rate = this.settings.playbackRate || 1;
+    let remainingDelta = deltaSeconds * rate; // convert playback seconds to 1.0x content seconds
+
+    let sIdx = this.currentSentenceIdx;
+    let wIdx = this.currentWordIdx;
+
+    if (remainingDelta > 0) {
+      while (remainingDelta > 0 && sIdx < this.sentences.length) {
+        const sent = this.sentences[sIdx];
+        const word = sent.words[wIdx];
+        const startWeight = word ? word.cumWeightStart : 0;
+        const secPerWeight = sent.estimatedDurationSec / sent.totalWeight;
+        const remainingInSentence = (sent.totalWeight - startWeight) * secPerWeight;
+
+        if (remainingDelta < remainingInSentence) {
+          const targetWeight = startWeight + remainingDelta / secPerWeight;
+          const foundIdx = sent.words.findIndex(
+            (w) => w.cumWeightEnd >= targetWeight
+          );
+          wIdx = foundIdx >= 0 ? foundIdx : sent.words.length - 1;
+          remainingDelta = 0;
+        } else {
+          remainingDelta -= remainingInSentence;
+          if (sIdx + 1 < this.sentences.length) {
+            sIdx++;
+            wIdx = 0;
+          } else {
+            wIdx = sent.words.length - 1;
+            remainingDelta = 0;
+          }
+        }
+      }
+    } else {
+      let backDelta = Math.abs(remainingDelta);
+      while (backDelta > 0 && sIdx >= 0) {
+        const sent = this.sentences[sIdx];
+        const word = sent.words[wIdx];
+        const currentWeight = word ? word.cumWeightStart : sent.totalWeight;
+        const secPerWeight = sent.estimatedDurationSec / sent.totalWeight;
+        const elapsedInSentence = currentWeight * secPerWeight;
+
+        if (backDelta <= elapsedInSentence) {
+          const targetWeight = Math.max(0, currentWeight - backDelta / secPerWeight);
+          const foundIdx = sent.words.findIndex(
+            (w) => w.cumWeightEnd >= targetWeight
+          );
+          wIdx = foundIdx >= 0 ? foundIdx : 0;
+          backDelta = 0;
+        } else {
+          backDelta -= elapsedInSentence;
+          if (sIdx > 0) {
+            sIdx--;
+            wIdx = Math.max(0, this.sentences[sIdx].words.length - 1);
+          } else {
+            wIdx = 0;
+            backDelta = 0;
+          }
+        }
+      }
+    }
+
+    if (wasPlaying) {
+      this.playFrom(sIdx, wIdx);
+    } else {
+      this.setCursorSilently(sIdx, wIdx);
+    }
+  }
+
+  public dispose(): void {
+    this.stopInternal(true);
+    for (const url of this.audioCache.values()) {
+      URL.revokeObjectURL(url);
+    }
+    this.audioCache.clear();
+  }
+
+  private stopInternal(emitState: boolean): void {
+    this.runToken++;
+    this.isPlaying = false;
+    this.clearTimers();
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (this.audioEl) {
+      try {
+        this.audioEl.pause();
+        this.audioEl.onended = null;
+        this.audioEl.onerror = null;
+      } catch {
+        // Ignore
+      }
+      this.audioEl = null;
+    }
+
+    this.callbacks.onLoadingAudioChange(false);
+    if (emitState) {
+      this.callbacks.onPlayStateChange(false);
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.fallbackTimer !== null) {
+      window.clearInterval(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private speakCurrentSentence(activeToken: number): void {
+    if (activeToken !== this.runToken || !this.isPlaying) return;
+
+    const sentence = this.sentences[this.currentSentenceIdx];
+    if (!sentence) {
+      this.stopInternal(true);
+      this.callbacks.onFinishedBook();
+      return;
+    }
+
+    const startWord = sentence.words[this.currentWordIdx] || sentence.words[0];
+    if (!startWord) {
+      this.advanceToNextSentence(activeToken);
+      return;
+    }
+
+    const spokenText = sentence.text.slice(startWord.charStart).trim();
+    if (!spokenText) {
+      this.advanceToNextSentence(activeToken);
+      return;
+    }
+
+    if (this.settings.voiceMode === "studio") {
+      this.speakWithStudioAi(sentence, startWord.wordIndexInSentence, spokenText, activeToken);
+    } else {
+      this.speakWithDeviceVoice(sentence, startWord.wordIndexInSentence, spokenText, activeToken);
+    }
+  }
+
+  private advanceToNextSentence(activeToken: number): void {
+    if (activeToken !== this.runToken || !this.isPlaying) return;
+    if (this.currentSentenceIdx + 1 < this.sentences.length) {
+      this.currentSentenceIdx++;
+      this.currentWordIdx = 0;
+      this.callbacks.onPositionChange(this.currentSentenceIdx, 0);
+      this.speakCurrentSentence(activeToken);
+    } else {
+      this.stopInternal(true);
+      this.callbacks.onFinishedBook();
+    }
+  }
+
+  private speakWithDeviceVoice(
+    sentence: SentenceChunk,
+    startWordIdx: number,
+    spokenText: string,
+    activeToken: number
+  ): void {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      this.callbacks.onNotice(
+        "Device speech synthesis is not supported in this browser. Switch to Studio AI Voice in Voice Settings."
+      );
+      this.stopInternal(true);
+      return;
+    }
+
+    const synth = window.speechSynthesis;
+    try {
+      synth.cancel();
+    } catch {
+      // Ignore
+    }
+
+    const voiceStatus = inspectDeviceVoices();
+    const chosenVoice = pickVoiceForLanguage(
+      sentence.language,
+      voiceStatus,
+      this.settings.preferredVoices
+    );
+
+    if (!chosenVoice && (sentence.language === "ur" || sentence.language === "ar")) {
+      // Seamlessly use Built-in Natural Voice when device lacks an OS Urdu/Arabic voice
+      void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
+      return;
+    }
+
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    utterance.lang = chosenVoice?.lang || getBcp47ForLanguage(sentence.language);
+    if (chosenVoice) {
+      utterance.voice = chosenVoice;
+    }
+    utterance.rate = this.settings.playbackRate;
+
+    const startWord = sentence.words[startWordIdx];
+    const baseCharOffset = startWord ? startWord.charStart : 0;
+    const baseWeightOffset = startWord ? startWord.cumWeightStart : 0;
+    const remainingWeight = Math.max(0.5, sentence.totalWeight - baseWeightOffset);
+    const totalExpectedSec =
+      ((sentence.estimatedDurationSec * (remainingWeight / sentence.totalWeight)) /
+        this.settings.playbackRate) *
+      this.calibrationFactor;
+
+    this.boundaryObserved = false;
+    const startedAt = performance.now();
+
+    // Start smooth weighted fallback timer (critical for Android & Urdu voices where onboundary rarely fires)
+    this.clearTimers();
+    this.fallbackTimer = window.setInterval(() => {
+      if (activeToken !== this.runToken || !this.isPlaying || this.boundaryObserved) {
+        return;
+      }
+      const elapsedSec = (performance.now() - startedAt) / 1000;
+      const ratio = Math.min(0.98, elapsedSec / Math.max(0.35, totalExpectedSec));
+      const targetWeight = baseWeightOffset + ratio * remainingWeight;
+
+      const matched = sentence.words.find(
+        (w) =>
+          w.wordIndexInSentence >= startWordIdx &&
+          w.cumWeightEnd >= targetWeight
+      );
+      if (matched && matched.wordIndexInSentence !== this.currentWordIdx) {
+        this.currentWordIdx = matched.wordIndexInSentence;
+        this.callbacks.onPositionChange(
+          this.currentSentenceIdx,
+          this.currentWordIdx
+        );
+      }
+    }, 65);
+
+    utterance.onboundary = (event) => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      if (event.name && event.name !== "word") return;
+
+      const globalChar = baseCharOffset + (event.charIndex || 0);
+      const matched =
+        sentence.words.find(
+          (w) =>
+            w.wordIndexInSentence >= startWordIdx &&
+            globalChar >= w.charStart &&
+            globalChar <= w.charEnd + 1
+        ) ||
+        sentence.words.find(
+          (w) =>
+            w.wordIndexInSentence >= startWordIdx && w.charStart >= globalChar
+        );
+
+      if (matched) {
+        this.boundaryObserved = true;
+        this.currentWordIdx = matched.wordIndexInSentence;
+        this.callbacks.onPositionChange(
+          this.currentSentenceIdx,
+          this.currentWordIdx
+        );
+
+        // Adaptive calibration from real boundary timing
+        const elapsedSec = (performance.now() - startedAt) / 1000;
+        const doneWeight = matched.cumWeightStart - baseWeightOffset;
+        if (elapsedSec > 0.4 && doneWeight > 4) {
+          const expectedSoFar =
+            (sentence.estimatedDurationSec * (doneWeight / sentence.totalWeight)) /
+            this.settings.playbackRate;
+          if (expectedSoFar > 0.2) {
+            const observedFactor = Math.max(
+              0.65,
+              Math.min(1.5, elapsedSec / expectedSoFar)
+            );
+            this.calibrationFactor =
+              this.calibrationFactor * 0.6 + observedFactor * 0.4;
+          }
+        }
+      }
+    };
+
+    utterance.onend = () => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      this.clearTimers();
+      this.advanceToNextSentence(activeToken);
+    };
+
+    utterance.onerror = (ev) => {
+      if (activeToken !== this.runToken) return;
+      this.clearTimers();
+      // 'interrupted' or 'canceled' are normal when seeking/pausing
+      if (ev.error === "interrupted" || ev.error === "canceled") return;
+      this.callbacks.onNotice(
+        `Device voice error (${ev.error}). Try switching to Studio AI Voice in Voice Settings.`
+      );
+      this.stopInternal(true);
+    };
+
+    // Tiny delay after cancel() avoids Chrome/Android WebView swallowing the next utterance
+    window.setTimeout(() => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      synth.speak(utterance);
+    }, 35);
+  }
+
+  private async getStudioAudioUrl(
+    text: string,
+    language: MonolingualCode
+  ): Promise<string> {
+    const selectedVoice =
+      this.settings.preferredAiVoices?.[language] ||
+      this.settings.studioVoice ||
+      "Kore";
+    const provider = this.settings.cloudTtsProvider || "auto";
+    const key = `${provider}:${selectedVoice}:${language}:${text}`;
+    const cached = this.audioCache.get(key);
+    if (cached) return cached;
+
+    const pending = this.pendingFetches.get(key);
+    if (pending) return pending;
+
+    const fetchPromise = (async () => {
+      const response = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          language,
+          voiceName: selectedVoice,
+          provider,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || "Studio AI Voice failed.");
+      }
+      const binary = atob(data.audioBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: data.mimeType || "audio/wav" });
+      const url = URL.createObjectURL(blob);
+      this.audioCache.set(key, url);
+      return url;
+    })().finally(() => {
+      this.pendingFetches.delete(key);
+    });
+
+    this.pendingFetches.set(key, fetchPromise);
+    return fetchPromise;
+  }
+
+  private async speakWithStudioAi(
+    sentence: SentenceChunk,
+    startWordIdx: number,
+    spokenText: string,
+    activeToken: number
+  ): Promise<void> {
+    this.callbacks.onLoadingAudioChange(true);
+    try {
+      const url = await this.getStudioAudioUrl(spokenText, sentence.language);
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+
+      this.callbacks.onLoadingAudioChange(false);
+
+      // Prefetch next sentence in background for gapless reading
+      const nextSentence = this.sentences[this.currentSentenceIdx + 1];
+      if (nextSentence && nextSentence.text.trim()) {
+        this.getStudioAudioUrl(nextSentence.text, nextSentence.language).catch(
+          () => {}
+        );
+      }
+
+      const audio = new Audio(url);
+      audio.playbackRate = this.settings.playbackRate;
+      this.audioEl = audio;
+
+      const startWord = sentence.words[startWordIdx];
+      const baseWeightOffset = startWord ? startWord.cumWeightStart : 0;
+      const remainingWeight = Math.max(0.5, sentence.totalWeight - baseWeightOffset);
+
+      const syncLoop = () => {
+        if (activeToken !== this.runToken || !this.isPlaying || !this.audioEl) {
+          return;
+        }
+        const dur = audio.duration;
+        if (Number.isFinite(dur) && dur > 0) {
+          const progress = Math.min(0.999, audio.currentTime / dur);
+          const targetWeight = baseWeightOffset + progress * remainingWeight;
+          const matched = sentence.words.find(
+            (w) =>
+              w.wordIndexInSentence >= startWordIdx &&
+              w.cumWeightEnd >= targetWeight
+          );
+          if (matched && matched.wordIndexInSentence !== this.currentWordIdx) {
+            this.currentWordIdx = matched.wordIndexInSentence;
+            this.callbacks.onPositionChange(
+              this.currentSentenceIdx,
+              this.currentWordIdx
+            );
+          }
+        }
+        this.rafId = window.requestAnimationFrame(syncLoop);
+      };
+
+      audio.onended = () => {
+        if (activeToken !== this.runToken || !this.isPlaying) return;
+        this.clearTimers();
+        this.advanceToNextSentence(activeToken);
+      };
+
+      audio.onerror = () => {
+        if (activeToken !== this.runToken || !this.isPlaying) return;
+        this.clearTimers();
+        this.fallbackToDeviceVoice(
+          sentence,
+          startWordIdx,
+          spokenText,
+          activeToken,
+          "Studio AI audio playback failed — switched automatically to Device Voice."
+        );
+      };
+
+      await audio.play();
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      this.rafId = window.requestAnimationFrame(syncLoop);
+    } catch (err) {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      this.callbacks.onLoadingAudioChange(false);
+      const msg =
+        err instanceof Error ? err.message : "Studio AI Voice unavailable.";
+      this.fallbackToDeviceVoice(
+        sentence,
+        startWordIdx,
+        spokenText,
+        activeToken,
+        `Studio AI Voice failed (${msg}) — switched automatically to Device Voice.`
+      );
+    }
+  }
+
+  private fallbackToDeviceVoice(
+    sentence: SentenceChunk,
+    startWordIdx: number,
+    spokenText: string,
+    activeToken: number,
+    reason: string
+  ): void {
+    const voiceStatus = inspectDeviceVoices();
+    const hasOsVoice = Boolean(
+      pickVoiceForLanguage(
+        sentence.language,
+        voiceStatus,
+        this.settings.preferredVoices
+      )
+    );
+    if (hasOsVoice) {
+      this.callbacks.onNotice(
+        `${reason} Using device voice for this line.`
+      );
+      this.speakWithDeviceVoice(sentence, startWordIdx, spokenText, activeToken);
+    } else {
+      this.callbacks.onNotice(reason);
+      this.stopInternal(true);
+    }
+  }
+}
+
+export async function previewAiVoice(
+  voiceName: string,
+  provider: ReaderSettings["cloudTtsProvider"] = "auto",
+  sampleText = "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ Welcome to KitabSuno."
+): Promise<HTMLAudioElement> {
+  const response = await fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: sampleText,
+      voiceName,
+      provider,
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error || "Could not preview AI voice.");
+  }
+  const binary = atob(data.audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: data.mimeType || "audio/wav" });
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  audio.onended = () => URL.revokeObjectURL(url);
+  await audio.play();
+  return audio;
+}
+

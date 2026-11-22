@@ -1,0 +1,6 @@
+{
+  "name": "KitabSuno",
+  "description": "Mobile-first multilingual document reader with Gemini Vision OCR for Urdu Nastaliq, Arabic & English, synchronized word highlighting, and read-aloud audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

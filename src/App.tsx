@@ -1,0 +1,192 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { useCallback, useEffect, useState } from "react";
+import type { Book, ReaderSettings, ReadingProgress } from "./types/book";
+import {
+  deleteBook,
+  getAllBooks,
+  loadSettings,
+  saveBook,
+  saveSettings,
+  updateBookProgress,
+} from "./lib/storage";
+import {
+  createBookFromText,
+  extractBookFromFile,
+  type ExtractionProgress,
+} from "./lib/documentExtractor";
+import { LibraryView } from "./components/LibraryView";
+import { ReaderView } from "./components/ReaderView";
+
+export default function App() {
+  const [books, setBooks] = useState<Book[]>([]);
+  const [activeBookId, setActiveBookId] = useState<string | null>(null);
+  const [settings, setSettings] = useState<ReaderSettings>(() =>
+    loadSettings()
+  );
+  const [extractionProgress, setExtractionProgress] =
+    useState<ExtractionProgress | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState(true);
+
+  // Sync Tailwind dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.theme === "dark") {
+      root.classList.add("dark");
+    } else {
+      root.classList.remove("dark");
+    }
+    saveSettings(settings);
+  }, [settings]);
+
+  // Initial library load
+  useEffect(() => {
+    let mounted = true;
+    getAllBooks()
+      .then((loaded) => {
+        if (mounted) {
+          setBooks(loaded);
+          setIsLoadingLibrary(false);
+        }
+      })
+      .catch(() => {
+        if (mounted) setIsLoadingLibrary(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleUpdateSettings = useCallback((next: ReaderSettings) => {
+    setSettings(next);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      theme: prev.theme === "dark" ? "light" : "dark",
+    }));
+  }, []);
+
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      setUploadError(null);
+      setExtractionProgress({
+        stage: "Preparing File",
+        currentPage: 0,
+        totalPages: 1,
+        detail: `Reading ${file.name}...`,
+      });
+
+      try {
+        const newBook = await extractBookFromFile(
+          file,
+          (prog) => {
+            setExtractionProgress(prog);
+          },
+          settings.ocrSpeedMode
+        );
+        await saveBook(newBook);
+        setBooks((prev) => [newBook, ...prev]);
+        setActiveBookId(newBook.id);
+      } catch (err) {
+        setUploadError(
+          err instanceof Error
+            ? err.message
+            : "Could not read this file. Please try another PDF, DOCX, or image."
+        );
+      } finally {
+        setExtractionProgress(null);
+      }
+    },
+    [settings.ocrSpeedMode]
+  );
+
+  const handleBackToLibrary = useCallback(() => {
+    setActiveBookId(null);
+    getAllBooks()
+      .then((loaded) => setBooks(loaded))
+      .catch(() => {});
+  }, []);
+
+  const handleCreateTextBook = useCallback(
+    async (title: string, text: string) => {
+      setUploadError(null);
+      const newBook = createBookFromText(title, text);
+      await saveBook(newBook);
+      setBooks((prev) => [newBook, ...prev]);
+      setActiveBookId(newBook.id);
+    },
+    []
+  );
+
+  const handleDeleteBook = useCallback(async (bookId: string) => {
+    await deleteBook(bookId);
+    setBooks((prev) => prev.filter((b) => b.id !== bookId));
+    setActiveBookId((curr) => (curr === bookId ? null : curr));
+  }, []);
+
+  const handleSaveProgress = useCallback(
+    (bookId: string, progress: ReadingProgress) => {
+      setBooks((prev) =>
+        prev.map((b) =>
+          b.id === bookId
+            ? { ...b, lastRead: progress, updatedAt: Date.now() }
+            : b
+        )
+      );
+      updateBookProgress(bookId, progress).catch(() => {});
+    },
+    []
+  );
+
+  const handleUpdateBook = useCallback(async (updatedBook: Book) => {
+    await saveBook(updatedBook);
+    setBooks((prev) =>
+      prev.map((b) => (b.id === updatedBook.id ? updatedBook : b))
+    );
+  }, []);
+
+  const activeBook = books.find((b) => b.id === activeBookId) || null;
+
+  if (isLoadingLibrary) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAF9F6] dark:bg-[#0C0F12] text-zinc-600 dark:text-slate-400 text-sm">
+        Loading library...
+      </div>
+    );
+  }
+
+  if (activeBook) {
+    return (
+      <ReaderView
+        book={activeBook}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        onBackToLibrary={handleBackToLibrary}
+        onSaveProgress={handleSaveProgress}
+        onUpdateBook={handleUpdateBook}
+      />
+    );
+  }
+
+  return (
+    <LibraryView
+      books={books}
+      settings={settings}
+      onUpdateSettings={handleUpdateSettings}
+      theme={settings.theme}
+      onToggleTheme={handleToggleTheme}
+      onOpenBook={(book) => setActiveBookId(book.id)}
+      onUploadFile={handleUploadFile}
+      onCreateTextBook={handleCreateTextBook}
+      onDeleteBook={handleDeleteBook}
+      extractionProgress={extractionProgress}
+      uploadError={uploadError}
+      onClearError={() => setUploadError(null)}
+    />
+  );
+}

@@ -1,0 +1,177 @@
+import React, { useEffect, useRef } from "react";
+import { pdfjsLib, getPdfDocumentParams } from "../lib/pdfConfig";
+import { loadBookFileBlob } from "../lib/storage";
+
+interface BackgroundPageCanvasProps {
+  bookId: string;
+  hasStoredPdfBlob?: boolean;
+  pageNumber: number;
+  imageDataUrl?: string;
+}
+
+/**
+ * Persistent, low-opacity <canvas> background layer rendered behind the text layer
+ * so readers retain visual context (margins, layout, illustrations, calligraphy)
+ * of the original page while reading or following synchronized audio.
+ */
+export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
+  bookId,
+  hasStoredPdfBlob,
+  pageNumber,
+  imageDataUrl,
+}) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const loadedBookIdRef = useRef<string | null>(null);
+  const renderSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (pdfDocRef.current) {
+        pdfDocRef.current.cleanup().catch(() => {});
+        pdfDocRef.current = null;
+        loadedBookIdRef.current = null;
+      }
+    };
+  }, [bookId]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const wrapper = wrapperRef.current;
+    if (!canvas || !wrapper) return;
+
+    const mySeq = ++renderSeqRef.current;
+    let cancelled = false;
+    let activeRenderTask: pdfjsLib.RenderTask | null = null;
+
+    const drawImageToCanvas = (src: string) => {
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled || mySeq !== renderSeqRef.current) return;
+        const targetWidth = Math.min(
+          1100,
+          Math.max(360, wrapper.clientWidth || 720)
+        );
+        const scale = targetWidth / Math.max(1, img.naturalWidth);
+        const targetHeight = Math.max(1, Math.round(img.naturalHeight * scale));
+
+        canvas.width = Math.round(targetWidth);
+        canvas.height = Math.round(targetHeight);
+        canvas.style.width = "100%";
+        canvas.style.height = "auto";
+
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx) return;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      };
+      img.src = src;
+    };
+
+    if (imageDataUrl) {
+      drawImageToCanvas(imageDataUrl);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (!hasStoredPdfBlob) return;
+
+    const renderPdfPage = async () => {
+      try {
+        if (!pdfDocRef.current || loadedBookIdRef.current !== bookId) {
+          const blob = await loadBookFileBlob(bookId);
+          if (!blob || blob.size === 0 || cancelled || mySeq !== renderSeqRef.current) {
+            return;
+          }
+          const buffer = await blob.arrayBuffer();
+          if (cancelled || mySeq !== renderSeqRef.current) return;
+          if (pdfDocRef.current) {
+            pdfDocRef.current.cleanup().catch(() => {});
+          }
+          pdfDocRef.current = await pdfjsLib.getDocument(
+            getPdfDocumentParams(buffer)
+          ).promise;
+          loadedBookIdRef.current = bookId;
+        }
+
+        const pdf = pdfDocRef.current;
+        if (!pdf || cancelled || mySeq !== renderSeqRef.current) return;
+
+        const page = await pdf.getPage(pageNumber);
+        if (cancelled || mySeq !== renderSeqRef.current) return;
+
+        const baseViewport = page.getViewport({ scale: 1.0 });
+        const targetWidth = Math.min(
+          1100,
+          Math.max(360, wrapper.clientWidth || 720)
+        );
+        const renderScale = targetWidth / Math.max(1, baseViewport.width);
+        const viewport = page.getViewport({ scale: renderScale });
+
+        const offscreen = document.createElement("canvas");
+        offscreen.width = Math.max(1, Math.round(viewport.width));
+        offscreen.height = Math.max(1, Math.round(viewport.height));
+        const offCtx = offscreen.getContext("2d", { alpha: false });
+        if (!offCtx) return;
+
+        offCtx.fillStyle = "#FFFFFF";
+        offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+
+        activeRenderTask = page.render({
+          canvasContext: offCtx,
+          viewport,
+          canvas: offscreen,
+          background: "#FFFFFF",
+        });
+        await activeRenderTask.promise;
+
+        if (cancelled || mySeq !== renderSeqRef.current) return;
+
+        canvas.width = offscreen.width;
+        canvas.height = offscreen.height;
+        canvas.style.width = "100%";
+        canvas.style.height = "auto";
+
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (ctx) {
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(offscreen, 0, 0);
+        }
+      } catch {
+        // Ignore cancellation or transient preview failures on background watermark
+      }
+    };
+
+    void renderPdfPage();
+
+    return () => {
+      cancelled = true;
+      try {
+        activeRenderTask?.cancel();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [bookId, hasStoredPdfBlob, pageNumber, imageDataUrl]);
+
+  if (!hasStoredPdfBlob && !imageDataUrl) return null;
+
+  return (
+    <div
+      ref={wrapperRef}
+      aria-hidden="true"
+      className="pointer-events-none select-none absolute inset-0 z-0 overflow-clip"
+    >
+      <div className="sticky top-14 w-full flex justify-center">
+        <canvas
+          ref={canvasRef}
+          className="w-full h-auto opacity-[0.11] dark:invert dark:opacity-[0.11] mix-blend-multiply dark:mix-blend-screen transition-opacity duration-200"
+        />
+      </div>
+    </div>
+  );
+};
