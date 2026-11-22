@@ -15,13 +15,10 @@ import {
   FileText,
   Languages,
   Loader2,
-  Minus,
   Moon,
   PanelLeft,
-  PanelRight,
   Pause,
   Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
@@ -31,6 +28,7 @@ import {
   Smartphone,
   Stethoscope,
   Sun,
+  Timer,
   Volume2,
   WifiOff,
   X,
@@ -74,6 +72,15 @@ import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
 import { useOnlineStatus } from "../lib/usePwa";
 import { exportBookDocument } from "../lib/storage";
 import { dismissVoiceHint, isVoiceHintDismissed } from "../lib/deviceReadiness";
+import {
+  formatDurationClock,
+  formatMinutesLabel,
+  loadReadingTimerStats,
+  recordReadingSeconds,
+  setDailyReadingGoal,
+  subscribeReadingTimerStats,
+  type ReadingTimerStats,
+} from "../lib/readingTimer";
 import { BrandMark } from "./BrandMark";
 
 interface ReaderViewProps {
@@ -179,6 +186,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [showEditModal, setShowEditModal] = useState(false);
   const [showBookmarkModal, setShowBookmarkModal] = useState(false);
   const [bookmarkLabelInput, setBookmarkLabelInput] = useState("");
+  const [showTimerModal, setShowTimerModal] = useState(false);
+  const [readingStats, setReadingStats] = useState<ReadingTimerStats>(() =>
+    loadReadingTimerStats()
+  );
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const [countdownRemainingSec, setCountdownRemainingSec] = useState<
+    number | null
+  >(null);
+  const [countdownTotalSec, setCountdownTotalSec] = useState<number | null>(
+    null
+  );
+  const [pauseAudioOnTimerEnd, setPauseAudioOnTimerEnd] = useState(true);
   const [jumpInput, setJumpInput] = useState(String(currentPageIndex + 1));
 
   const [editedPages, setEditedPages] = useState<BookPage[]>(book.pages);
@@ -222,6 +241,73 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   localPagesRef.current = localPages;
   const currentPageIndexRef = useRef(currentPageIndex);
   currentPageIndexRef.current = currentPageIndex;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const pauseOnTimerEndRef = useRef(pauseAudioOnTimerEnd);
+  pauseOnTimerEndRef.current = pauseAudioOnTimerEnd;
+  const pendingTimerSecRef = useRef(0);
+  const countdownRemainingRef = useRef<number | null>(null);
+  const lastActivityRef = useRef(Date.now());
+
+  // Subscribe to reading timer stats & track active session + countdown
+  useEffect(() => {
+    return subscribeReadingTimerStats(setReadingStats);
+  }, []);
+
+  useEffect(() => {
+    const bumpActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener("pointerdown", bumpActivity, { passive: true });
+    window.addEventListener("keydown", bumpActivity, { passive: true });
+    window.addEventListener("wheel", bumpActivity, { passive: true });
+
+    const interval = window.setInterval(() => {
+      const isActiveReader =
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        (isPlayingRef.current || Date.now() - lastActivityRef.current < 90_000);
+
+      if (isActiveReader) {
+        setSessionSeconds((s) => s + 1);
+        pendingTimerSecRef.current += 1;
+        if (pendingTimerSecRef.current >= 5) {
+          const updated = recordReadingSeconds(pendingTimerSecRef.current);
+          pendingTimerSecRef.current = 0;
+          setReadingStats(updated);
+        }
+      }
+
+      if (countdownRemainingRef.current !== null) {
+        if (countdownRemainingRef.current <= 1) {
+          countdownRemainingRef.current = null;
+          setCountdownRemainingSec(null);
+          setCountdownTotalSec(null);
+          if (pauseOnTimerEndRef.current) {
+            ttsRef.current?.pause();
+          }
+          setNotice(
+            "Reading timer finished — paused playback and saved your progress."
+          );
+          setSrAnnouncement("Reading timer finished.");
+        } else {
+          countdownRemainingRef.current -= 1;
+          setCountdownRemainingSec(countdownRemainingRef.current);
+        }
+      }
+    }, 1000);
+
+    return () => {
+      window.removeEventListener("pointerdown", bumpActivity);
+      window.removeEventListener("keydown", bumpActivity);
+      window.removeEventListener("wheel", bumpActivity);
+      window.clearInterval(interval);
+      if (pendingTimerSecRef.current > 0) {
+        recordReadingSeconds(pendingTimerSecRef.current);
+        pendingTimerSecRef.current = 0;
+      }
+    };
+  }, []);
 
   // Refresh device voices
   useEffect(() => {
@@ -1913,394 +1999,217 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   return (
     <div className="h-dvh flex flex-col overflow-hidden app-ambient-canvas text-[#14171A] dark:text-slate-100">
-      {/* Adobe / WPS Top Document Bar + Action Ribbon */}
-      <header className="shrink-0 z-30 bg-[#FAF8F2]/95 dark:bg-[#13171C]/95 backdrop-blur-md border-b border-[#E5E0D5] dark:border-slate-800">
-        {/* Primary Row (48px) */}
-        <div className="h-12 px-2.5 sm:px-4 flex items-center justify-between gap-2 border-b border-[#ECE7DC] dark:border-slate-800/80">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                ttsRef.current?.pause();
-                onBackToLibrary();
-              }}
-              aria-label="Back to KitabSuno library"
-              className="min-h-[38px] px-2.5 rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[#14171A] dark:text-slate-200 flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <BrandMark size={20} className="rounded-md hidden sm:block" />
-              <span className="hidden sm:inline font-semibold text-[#14171A] dark:text-white">
-                KitabSuno
-              </span>
-            </button>
-
-            <span
-              className="hidden sm:inline-block h-4 w-px bg-[#DFD9CB] dark:bg-slate-700 shrink-0"
-              aria-hidden="true"
-            />
-
-            <button
-              type="button"
-              onClick={() => setShowLeftPane((v) => !v)}
-              aria-label="Toggle pages and find sidebar"
-              title="Pages & Find"
-              className={`md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full transition-colors shrink-0 ${
-                showLeftPane
-                  ? "bg-[#E5F463] text-[#14171A]"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
-              }`}
-            >
-              <PanelLeft className="w-4 h-4" />
-            </button>
-
-            <h1
-              dir="auto"
-              className="text-xs sm:text-sm font-semibold truncate text-[#14171A] dark:text-white px-1"
-            >
-              {book.title}
-            </h1>
-
-            <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
-              ·
+      {/* Single Focused Top Reading Bar (52px) */}
+      <header className="shrink-0 z-30 h-[52px] px-2.5 sm:px-4 bg-[#FAF8F2]/95 dark:bg-[#13171C]/95 backdrop-blur-md border-b border-[#E5E0D5] dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-4">
+        {/* Left: Back, Pages Toggle & Book Title */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              ttsRef.current?.pause();
+              onBackToLibrary();
+            }}
+            aria-label="Back to KitabSuno library"
+            className="min-h-[38px] px-2.5 rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[#14171A] dark:text-slate-200 flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <BrandMark size={20} className="rounded-md hidden sm:block" />
+            <span className="hidden sm:inline font-semibold text-[#14171A] dark:text-white">
+              KitabSuno
             </span>
-            <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-              {formatLanguageLabel(parsed.primaryLanguage)}
-            </span>
-            <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
-              ·
-            </span>
-            <span className="hidden md:inline text-xs font-mono-tabular text-[#14171A] dark:text-[#E5F463] font-semibold whitespace-nowrap shrink-0">
-              {bookProgressPct}%
-            </span>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Mobile compact Original / Text toggle */}
-            {hasOriginalVisual && (
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    preferredViewMode:
-                      effectiveViewMode === "original" ? "text" : "original",
-                  })
-                }
-                className="md:hidden min-h-[36px] px-3 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white dark:bg-[#1B222C] text-xs font-medium flex items-center gap-1 whitespace-nowrap"
-              >
-                {effectiveViewMode === "original" ? (
-                  <>
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Text</span>
-                  </>
-                ) : (
-                  <>
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>PDF</span>
-                  </>
-                )}
-              </button>
-            )}
+          <span
+            className="hidden sm:inline-block h-4 w-px bg-[#DFD9CB] dark:bg-slate-700 shrink-0"
+            aria-hidden="true"
+          />
 
-            <button
-              type="button"
-              onClick={openBookmarkModal}
-              aria-pressed={isCurrentPageBookmarked}
-              aria-label={
-                isCurrentPageBookmarked
-                  ? "Edit or remove page bookmark"
-                  : "Bookmark current page or chapter"
-              }
-              title="Bookmark Page / Chapter (B)"
-              className={`min-h-[38px] px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                isCurrentPageBookmarked
-                  ? "bg-[#E5F463] text-[#14171A] font-semibold"
-                  : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
-              }`}
-            >
-              <Bookmark
-                className={`w-4 h-4 ${
-                  isCurrentPageBookmarked ? "fill-current" : ""
-                }`}
-              />
-              <span className="hidden md:inline">
-                {isCurrentPageBookmarked ? "Bookmarked" : "Bookmark"}
-              </span>
-            </button>
+          <button
+            type="button"
+            onClick={() => setShowLeftPane((v) => !v)}
+            aria-label="Toggle pages and find sidebar"
+            title="Pages & Find"
+            className={`min-h-[38px] px-2.5 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              showLeftPane
+                ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                : "text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+            }`}
+          >
+            <PanelLeft className="w-4 h-4" />
+            <span className="hidden lg:inline">Pages</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditingPageIdx(currentPageIndex);
-                setShowEditModal(true);
-              }}
-              aria-label="Edit text or re-scan OCR"
-              title="Edit Text & OCR"
-              className="min-h-[38px] px-3 rounded-full text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
-            >
-              <Edit3 className="w-4 h-4" />
-              <span className="hidden sm:inline">Edit / OCR</span>
-            </button>
+          <h1
+            dir="auto"
+            className="text-xs sm:text-sm font-semibold truncate text-[#14171A] dark:text-white px-1"
+          >
+            {book.title}
+          </h1>
 
-            {onOpenDeviceSetup && (
-              <button
-                type="button"
-                onClick={() => onOpenDeviceSetup("permissions")}
-                aria-label="Device Setup and Voice Packs"
-                title="Device Permissions & Language Voices"
-                className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
-              >
-                <Smartphone className="w-4 h-4" />
-              </button>
-            )}
+          <span className="hidden xl:inline text-xs font-mono-tabular text-[#14171A] dark:text-[#E5F463] font-semibold whitespace-nowrap shrink-0">
+            · {bookProgressPct}%
+          </span>
+        </div>
 
-            <button
-              type="button"
-              onClick={() => setComplianceTab("accessibility")}
-              aria-label="Accessibility and Compliance"
-              title="Accessibility, Privacy & Shortcuts (?)"
-              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
-            >
-              <ShieldCheck className="w-4 h-4" />
-            </button>
-
+        {/* Center: View Mode Switcher (Desktop & Tablet) */}
+        {hasOriginalVisual && (
+          <div className="hidden md:flex items-center gap-0.5 p-1 rounded-full bg-[#EFEBE0]/90 dark:bg-slate-800/90 shrink-0">
             <button
               type="button"
               onClick={() =>
                 onUpdateSettings({
                   ...settings,
-                  theme: settings.theme === "dark" ? "light" : "dark",
+                  preferredViewMode: "original",
                 })
               }
-              aria-label={
-                settings.theme === "dark"
-                  ? "Switch to light mode"
-                  : "Switch to dark mode"
-              }
-              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
+              className={`min-h-[30px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                effectiveViewMode === "original"
+                  ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                  : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
+              }`}
             >
-              {settings.theme === "dark" ? (
-                <Sun className="w-4 h-4" />
+              <Eye className="w-3.5 h-3.5" />
+              <span>Original PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ ...settings, preferredViewMode: "text" })
+              }
+              className={`min-h-[30px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                effectiveViewMode === "text"
+                  ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                  : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Reader Text</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ ...settings, preferredViewMode: "split" })
+              }
+              className={`min-h-[30px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                effectiveViewMode === "split"
+                  ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                  : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>Split Desk</span>
+            </button>
+          </div>
+        )}
+
+        {/* Right: Bookmark, Timer, Edit/OCR & Tools Inspector */}
+        <div className="flex items-center gap-1 shrink-0">
+          {hasOriginalVisual && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  preferredViewMode:
+                    effectiveViewMode === "original" ? "text" : "original",
+                })
+              }
+              className="md:hidden min-h-[36px] px-3 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white dark:bg-[#1B222C] text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              {effectiveViewMode === "original" ? (
+                <>
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Text</span>
+                </>
               ) : (
-                <Moon className="w-4 h-4" />
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>PDF</span>
+                </>
               )}
             </button>
+          )}
 
-            <button
-              type="button"
-              onClick={() => setShowInspector((v) => !v)}
-              aria-label="Toggle reader and voice inspector"
-              title="Reader & Voice Settings"
-              className={`min-h-[38px] px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                showInspector
-                  ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] font-semibold"
-                  : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+          <button
+            type="button"
+            onClick={openBookmarkModal}
+            aria-pressed={isCurrentPageBookmarked}
+            aria-label={
+              isCurrentPageBookmarked
+                ? "Edit or remove page bookmark"
+                : "Bookmark current page or chapter"
+            }
+            title="Bookmark Page / Chapter (B)"
+            className={`min-h-[38px] px-2.5 sm:px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              isCurrentPageBookmarked
+                ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+            }`}
+          >
+            <Bookmark
+              className={`w-4 h-4 ${
+                isCurrentPageBookmarked ? "fill-current" : ""
               }`}
-            >
-              <SlidersHorizontal className="w-4 h-4 md:hidden" />
-              <PanelRight className="w-4 h-4 hidden md:inline" />
-              <span className="hidden sm:inline">Tools</span>
-            </button>
-          </div>
-        </div>
+            />
+            <span className="hidden lg:inline">
+              {isCurrentPageBookmarked ? "Bookmarked" : "Bookmark"}
+            </span>
+          </button>
 
-        {/* Desktop & Tablet Adobe/WPS Action Ribbon (44px) */}
-        <div className="hidden md:flex h-[44px] px-4 items-center justify-between gap-3 bg-[#F4F0E6]/85 dark:bg-[#10151D] overflow-x-auto desk-scroll">
-          {/* Left: Sidebar Toggle + Page Jump */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowLeftPane((v) => !v)}
-              aria-label="Toggle thumbnails and find pane"
-              className={`min-h-[32px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                showLeftPane
-                  ? "bg-[#FCFBF7] dark:bg-slate-800 text-[#14171A] dark:text-[#E5F463] border border-[#DDD7C8] dark:border-slate-700 font-semibold"
-                  : "text-slate-700 dark:text-slate-300 hover:bg-[#E8E3D6]/70 dark:hover:bg-slate-800"
-              }`}
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-              <span>Pages</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (pendingTimerSecRef.current > 0) {
+                const updated = recordReadingSeconds(pendingTimerSecRef.current);
+                pendingTimerSecRef.current = 0;
+                setReadingStats(updated);
+              }
+              setShowTimerModal(true);
+            }}
+            aria-label="Reading timer"
+            title="Reading & Sleep Timer"
+            className={`min-h-[38px] px-2.5 sm:px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              countdownRemainingSec !== null
+                ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+            }`}
+          >
+            <Timer className="w-4 h-4" />
+            <span className="font-mono-tabular">
+              {countdownRemainingSec !== null
+                ? formatDurationClock(countdownRemainingSec)
+                : formatDurationClock(sessionSeconds)}
+            </span>
+          </button>
 
-            {localPages.length > 1 && (
-              <div className="flex items-center gap-1 pl-2 border-l border-[#DFD9CB] dark:border-slate-800">
-                <button
-                  type="button"
-                  disabled={currentPageIndex === 0}
-                  onClick={() => handleGoToPage(currentPageIndex - 1)}
-                  aria-label="Previous page"
-                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800 disabled:opacity-35"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const num = Number(jumpInput);
-                    if (Number.isFinite(num) && num >= 1) {
-                      handleGoToPage(num - 1);
-                    }
-                  }}
-                  className="flex items-center gap-1.5"
-                >
-                  <input
-                    type="number"
-                    min={1}
-                    max={localPages.length}
-                    value={jumpInput}
-                    onChange={(e) => setJumpInput(e.target.value)}
-                    onBlur={() => {
-                      const num = Number(jumpInput);
-                      if (Number.isFinite(num) && num >= 1) {
-                        handleGoToPage(num - 1);
-                      } else {
-                        setJumpInput(String(currentPageIndex + 1));
-                      }
-                    }}
-                    aria-label="Current page number"
-                    className="w-12 h-7 px-1.5 rounded-full border border-[#DDD7C8] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#141922] text-center text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
-                  />
-                  <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                    / {localPages.length}
-                  </span>
-                </form>
-                <button
-                  type="button"
-                  disabled={currentPageIndex >= localPages.length - 1}
-                  onClick={() => handleGoToPage(currentPageIndex + 1)}
-                  aria-label="Next page"
-                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800 disabled:opacity-35"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingPageIdx(currentPageIndex);
+              setShowEditModal(true);
+            }}
+            aria-label="Edit text or re-scan OCR"
+            title="Edit Text & OCR"
+            className="min-h-[38px] px-2.5 sm:px-3 rounded-full text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            <Edit3 className="w-4 h-4" />
+            <span className="hidden xl:inline">Edit / OCR</span>
+          </button>
 
-          {/* Center: View Mode Switcher + Typography Stepper */}
-          <div className="flex items-center gap-3 shrink-0">
-            {hasOriginalVisual && (
-              <div className="flex items-center gap-0.5 p-1 rounded-full bg-[#E8E3D6]/85 dark:bg-slate-800/90">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      ...settings,
-                      preferredViewMode: "original",
-                    })
-                  }
-                  className={`min-h-[28px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                    effectiveViewMode === "original"
-                      ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
-                      : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Original PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, preferredViewMode: "text" })
-                  }
-                  className={`min-h-[28px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                    effectiveViewMode === "text"
-                      ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
-                      : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
-                  }`}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Reader Text</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, preferredViewMode: "split" })
-                  }
-                  className={`min-h-[28px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                    effectiveViewMode === "split"
-                      ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
-                      : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
-                  }`}
-                >
-                  <Columns2 className="w-3.5 h-3.5" />
-                  <span>Split Desk</span>
-                </button>
-              </div>
-            )}
-
-            <div className="flex items-center gap-1 pl-2 border-l border-[#DFD9CB] dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    fontSize: Math.max(16, settings.fontSize - 1),
-                  })
-                }
-                aria-label="Decrease text size"
-                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-xs font-mono-tabular text-slate-700 dark:text-slate-300 w-9 text-center">
-                {settings.fontSize}px
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    fontSize: Math.min(30, settings.fontSize + 1),
-                  })
-                }
-                aria-label="Increase text size"
-                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    urduFont:
-                      settings.urduFont === "nastaliq" ? "naskh" : "nastaliq",
-                  })
-                }
-                className="ml-1 min-h-[28px] px-2.5 rounded-full border border-[#DDD7C8] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#141922] text-[11px] font-medium text-[#14171A] dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                {settings.urduFont === "nastaliq" ? "Nastaliq" : "Naskh"}
-              </button>
-            </div>
-          </div>
-
-          {/* Right: Background OCR Status (if running) */}
-          <div className="flex items-center gap-2 shrink-0">
-            {hasPendingBackgroundOcr ? (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-mono-tabular text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                  OCR {ocrStatus.completedCount}/{ocrStatus.totalCount}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    ocrStatus.isPaused
-                      ? schedulerRef.current?.resume()
-                      : schedulerRef.current?.pause()
-                  }
-                  className="min-h-[28px] px-3 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] text-[11px] font-medium whitespace-nowrap"
-                >
-                  {ocrStatus.isPaused ? "Resume" : "Pause"}
-                </button>
-              </div>
-            ) : (
-              <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                {parsed.totalWords} words
-              </span>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowInspector((v) => !v)}
+            aria-label="Toggle display and voice tools"
+            title="Display, Typography, Voices & Export"
+            className={`min-h-[38px] px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              showInspector
+                ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] font-semibold"
+                : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            <span className="hidden sm:inline">Tools</span>
+          </button>
         </div>
       </header>
 
@@ -2352,55 +2261,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : "max-w-3xl"
             }`}
           >
-            {/* Mobile Page & Background OCR Bar (non-sticky inside scroll container) */}
-            {(localPages.length > 1 || hasPendingBackgroundOcr) && (
-              <div className="md:hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] p-2.5 space-y-2">
-                {localPages.length > 1 && (
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      disabled={currentPageIndex === 0}
-                      onClick={() => handleGoToPage(currentPageIndex - 1)}
-                      className="min-h-[38px] px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1 disabled:opacity-40"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      <span>Prev</span>
-                    </button>
-
-                    <span className="text-xs font-mono-tabular font-semibold">
-                      Page {currentPageIndex + 1} / {localPages.length}
-                    </span>
-
-                    <button
-                      type="button"
-                      disabled={currentPageIndex >= localPages.length - 1}
-                      onClick={() => handleGoToPage(currentPageIndex + 1)}
-                      className="min-h-[38px] px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1 disabled:opacity-40"
-                    >
-                      <span>Next</span>
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
-
-                {hasPendingBackgroundOcr && (
-                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-xs">
-                    <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
-                      OCR: {ocrStatus.completedCount}/{ocrStatus.totalCount} ready
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        ocrStatus.isPaused
-                          ? schedulerRef.current?.resume()
-                          : schedulerRef.current?.pause()
-                      }
-                      className="px-2.5 py-1 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 font-medium"
-                    >
-                      {ocrStatus.isPaused ? "Resume" : "Pause"}
-                    </button>
-                  </div>
-                )}
+            {/* Background OCR Progress Strip (only shown while OCR is running) */}
+            {hasPendingBackgroundOcr && (
+              <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                  Background OCR: {ocrStatus.completedCount}/{ocrStatus.totalCount} pages ready
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    ocrStatus.isPaused
+                      ? schedulerRef.current?.resume()
+                      : schedulerRef.current?.pause()
+                  }
+                  className="min-h-[30px] px-3 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] font-semibold"
+                >
+                  {ocrStatus.isPaused ? "Resume" : "Pause"}
+                </button>
               </div>
             )}
 
@@ -2923,33 +2800,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </div>
               )}
             </div>
-
-            {/* Bottom Page Turn Row */}
-            {localPages.length > 1 && !isCurrentPageLoadingOcr && (
-              <div className="pt-2 pb-4 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={currentPageIndex === 0}
-                  onClick={() => handleGoToPage(currentPageIndex - 1)}
-                  className="min-h-[42px] px-4 rounded-full border border-[#DFD9CB] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#151A20] text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                  <span>Previous Page</span>
-                </button>
-                <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                  Page {currentPageIndex + 1} of {localPages.length}
-                </span>
-                <button
-                  type="button"
-                  disabled={currentPageIndex >= localPages.length - 1}
-                  onClick={() => handleGoToPage(currentPageIndex + 1)}
-                  className="min-h-[42px] px-4 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:opacity-90 transition-opacity"
-                >
-                  <span>Next Page</span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
           </div>
         </main>
 
@@ -3065,19 +2915,63 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowInspector((v) => !v)}
-            aria-label="Voice engine settings"
-            className="min-h-[36px] px-3 rounded-full bg-[#EFEBE0] dark:bg-slate-800 text-xs font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            <Volume2 className="w-4 h-4 text-[#14171A] dark:text-[#E5F463]" />
-            <span className="hidden sm:inline">
-              {settings.voiceMode === "studio"
-                ? `Cloud · ${settings.studioVoice}`
-                : "Device Voice"}
+          {localPages.length > 1 ? (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={currentPageIndex === 0}
+                onClick={() => handleGoToPage(currentPageIndex - 1)}
+                aria-label="Previous page"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-[#EFEBE0] dark:bg-slate-800 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 disabled:opacity-35 transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const num = Number(jumpInput);
+                  if (Number.isFinite(num) && num >= 1) {
+                    handleGoToPage(num - 1);
+                  }
+                }}
+                className="flex items-center gap-1 px-1"
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={localPages.length}
+                  value={jumpInput}
+                  onChange={(e) => setJumpInput(e.target.value)}
+                  onBlur={() => {
+                    const num = Number(jumpInput);
+                    if (Number.isFinite(num) && num >= 1) {
+                      handleGoToPage(num - 1);
+                    } else {
+                      setJumpInput(String(currentPageIndex + 1));
+                    }
+                  }}
+                  aria-label="Current page number"
+                  className="w-11 h-8 px-1 rounded-full border border-[#DDD7C8] dark:border-slate-700 bg-white dark:bg-[#141922] text-center text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
+                />
+                <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 hidden sm:inline">
+                  / {localPages.length}
+                </span>
+              </form>
+              <button
+                type="button"
+                disabled={currentPageIndex >= localPages.length - 1}
+                onClick={() => handleGoToPage(currentPageIndex + 1)}
+                aria-label="Next page"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-[#EFEBE0] dark:bg-slate-800 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 disabled:opacity-35 transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <span className="hidden sm:inline text-xs font-mono-tabular text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {parsed.totalWords} words
             </span>
-          </button>
+          )}
         </div>
       </footer>
 
@@ -3330,6 +3224,166 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Reading Timer & Sleep Countdown Modal */}
+      {showTimerModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reading timer and sleep countdown"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          onClick={() => setShowTimerModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 space-y-5"
+          >
+            <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-[#E5F463] text-[#14171A] flex items-center justify-center shrink-0">
+                  <Timer className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#14171A] dark:text-white">
+                    Reading Timer
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Session stopwatch, daily goal &amp; sleep countdown.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTimerModal(false)}
+                aria-label="Close reading timer"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white dark:bg-[#10151D] p-3.5 space-y-1">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  This Session
+                </div>
+                <div className="text-xl font-bold font-mono-tabular text-[#14171A] dark:text-white">
+                  {formatDurationClock(sessionSeconds)}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSessionSeconds(0)}
+                  className="text-[11px] font-medium text-teal-700 dark:text-[#E5F463] hover:underline"
+                >
+                  Reset session
+                </button>
+              </div>
+
+              <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white dark:bg-[#10151D] p-3.5 space-y-1">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Today&apos;s Total
+                </div>
+                <div className="text-xl font-bold font-mono-tabular text-[#14171A] dark:text-white">
+                  {formatMinutesLabel(readingStats.todaySeconds)}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  Goal: {readingStats.dailyGoalMinutes}m
+                </div>
+              </div>
+            </div>
+
+            {/* Focus / Sleep Countdown */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  Focus / Sleep Countdown
+                </span>
+                {countdownRemainingSec !== null && (
+                  <span className="font-mono-tabular font-semibold text-[#14171A] dark:text-[#E5F463]">
+                    {formatDurationClock(countdownRemainingSec)} left
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    countdownRemainingRef.current = null;
+                    setCountdownRemainingSec(null);
+                    setCountdownTotalSec(null);
+                  }}
+                  className={`min-h-[38px] rounded-full text-xs font-semibold transition-colors ${
+                    countdownRemainingSec === null
+                      ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A]"
+                      : "border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#10151D] text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  Off
+                </button>
+                {[5, 10, 15, 25, 30, 45, 60].map((mins) => {
+                  const sec = mins * 60;
+                  const active = countdownTotalSec === sec && countdownRemainingSec !== null;
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => {
+                        countdownRemainingRef.current = sec;
+                        setCountdownTotalSec(sec);
+                        setCountdownRemainingSec(sec);
+                        setShowTimerModal(false);
+                      }}
+                      className={`min-h-[38px] rounded-full text-xs font-semibold font-mono-tabular transition-colors ${
+                        active
+                          ? "bg-[#E5F463] text-[#14171A]"
+                          : "border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#10151D] text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
+                <span>Pause audio automatically when countdown finishes</span>
+                <input
+                  type="checkbox"
+                  checked={pauseAudioOnTimerEnd}
+                  onChange={(e) => setPauseAudioOnTimerEnd(e.target.checked)}
+                  className="w-4 h-4 accent-[#14171A] dark:accent-[#E5F463]"
+                />
+              </label>
+            </div>
+
+            {/* Daily Goal Quick Selector */}
+            <div className="pt-2 border-t border-[#ECE7DC] dark:border-slate-800 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                Daily goal
+              </span>
+              <div className="flex items-center gap-1.5">
+                {[15, 30, 45, 60].map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    onClick={() => setReadingStats(setDailyReadingGoal(mins))}
+                    className={`min-h-[30px] px-2.5 rounded-full text-xs font-mono-tabular font-semibold transition-colors ${
+                      readingStats.dailyGoalMinutes === mins
+                        ? "bg-[#E5F463] text-[#14171A]"
+                        : "bg-[#EFEBE0] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {mins}m
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

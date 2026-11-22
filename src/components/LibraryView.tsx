@@ -7,7 +7,7 @@ import {
   Camera,
   Download,
   FileText,
-  FolderOpen,
+  Flame,
   LayoutGrid,
   List,
   Moon,
@@ -16,9 +16,11 @@ import {
   Search,
   Share,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Stethoscope,
   Sun,
+  Timer,
   Trash2,
   Upload,
   WifiOff,
@@ -28,6 +30,13 @@ import type { Book, LanguageCode, PageBookmark, ReaderSettings } from "../types/
 import type { ExtractionProgress } from "../lib/documentExtractor";
 import { formatLanguageLabel } from "../lib/textProcessor";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
+import {
+  formatMinutesLabel,
+  loadReadingTimerStats,
+  setDailyReadingGoal,
+  subscribeReadingTimerStats,
+  type ReadingTimerStats,
+} from "../lib/readingTimer";
 import { VoiceDiagnosticView } from "./VoiceDiagnosticView";
 import { SelfLearningPanel } from "./SelfLearningPanel";
 import {
@@ -86,6 +95,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineSearchRef = useRef<HTMLInputElement | null>(null);
+  const headerSearchRef = useRef<HTMLInputElement | null>(null);
 
   const [filterLang, setFilterLang] = useState<LibraryFilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -94,6 +105,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [showDiagnosticModal, setShowDiagnosticModal] = useState(false);
   const [showLearningModal, setShowLearningModal] = useState(false);
+  const [showTimerModal, setShowTimerModal] = useState(false);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [readingStats, setReadingStats] = useState<ReadingTimerStats>(() =>
+    loadReadingTimerStats()
+  );
   const [complianceTab, setComplianceTab] = useState<ComplianceTab | null>(
     null
   );
@@ -101,6 +118,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteBody, setPasteBody] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    return subscribeReadingTimerStats(setReadingStats);
+  }, []);
+
+  const focusLibrarySearch = () => {
+    const headerEl = headerSearchRef.current;
+    if (headerEl && headerEl.offsetParent !== null) {
+      headerEl.focus();
+      return;
+    }
+    const inlineEl = inlineSearchRef.current;
+    if (inlineEl) {
+      inlineEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      window.setTimeout(() => inlineEl.focus(), 220);
+    }
+  };
 
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -232,9 +266,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col app-ambient-canvas text-[#14171A] dark:text-slate-100">
-      {/* 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/90 dark:bg-[#13171C]/90 backdrop-blur-md">
-        <div className="h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+      {/* Clean 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 h-15 border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
+        <div className="h-full max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <BrandMark size={30} className="shadow-xs rounded-lg" />
             <span className="text-lg font-bold tracking-tight text-[#14171A] dark:text-white">
@@ -242,61 +276,228 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </span>
           </div>
 
-          <nav
-            aria-label="Document categories"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400"
-          >
-            {(
-              [
-                { id: "all", label: "All Books" },
-                { id: "ur", label: "Urdu" },
-                { id: "ar", label: "Arabic" },
-                { id: "en", label: "English" },
-                {
-                  id: "bookmarks",
-                  label:
-                    countsByLang.bookmarks > 0
-                      ? `Bookmarks (${countsByLang.bookmarks})`
-                      : "Bookmarks",
-                },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilterLang(item.id)}
-                className={`py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
-                  filterLang === item.id
-                    ? "text-[#14171A] dark:text-[#E5F463] border-[#14171A] dark:border-[#E5F463] font-semibold"
-                    : "border-transparent hover:text-[#14171A] dark:hover:text-white"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
+          {/* Single Desktop/Tablet Search Bar */}
+          <div className="hidden md:block relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={headerSearchRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search books, chapters, or bookmarks..."
+              aria-label="Search books, chapters, or bookmarks"
+              className="w-full min-h-[38px] pl-10 pr-4 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-xs sm:text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
+            />
+          </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {canShowInstall && (
-              <button
-                type="button"
-                onClick={handleInstallClick}
-                className="lg:hidden min-h-[38px] px-3.5 py-1.5 rounded-full border border-[#DDD7C8] dark:border-slate-700 bg-white/90 dark:bg-[#1B2128] text-[#14171A] dark:text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5 text-teal-700 dark:text-[#E5F463]" />
-                <span>Install App</span>
-              </button>
-            )}
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {/* Desktop Reading Timer (hidden on < lg where bottom dock carries Timer) */}
+            <button
+              type="button"
+              onClick={() => setShowTimerModal(true)}
+              aria-label="Reading timer and daily goal"
+              title="Reading Timer & Daily Goal"
+              className="hidden lg:flex min-h-[38px] px-3 py-1.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white/95 dark:bg-[#181E25] hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[#14171A] dark:text-slate-100 text-xs font-semibold items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Timer className="w-3.5 h-3.5 text-teal-700 dark:text-[#E5F463]" />
+              <span className="font-mono-tabular">
+                {formatMinutesLabel(readingStats.todaySeconds)}
+              </span>
+              <span className="text-slate-400 dark:text-slate-500 font-normal">
+                / {readingStats.dailyGoalMinutes}m
+              </span>
+            </button>
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={Boolean(extractionProgress)}
-              className="min-h-[38px] px-4 py-2 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] dark:hover:bg-[#EEF98A] text-white dark:text-[#14171A] text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+              onClick={onToggleTheme}
+              aria-label={
+                theme === "dark"
+                  ? "Switch to light mode"
+                  : "Switch to dark mode"
+              }
+              title={theme === "dark" ? "Light mode" : "Dark mode"}
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white/95 dark:bg-[#181E25] hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Book</span>
+              {theme === "dark" ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
             </button>
+
+            {/* Unified Workspace Tools Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolsMenu((v) => !v);
+                  setShowAddMenu(false);
+                }}
+                aria-expanded={showToolsMenu}
+                aria-label="Workspace tools and settings"
+                title="Tools, Voices & Privacy"
+                className="relative min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white/95 dark:bg-[#181E25] hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[#14171A] dark:text-slate-200 transition-colors"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                {setupAttentionCount > 0 && (
+                  <span
+                    aria-label={`${setupAttentionCount} setup items`}
+                    className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-[#FAF8F2] dark:ring-[#13171C]"
+                  />
+                )}
+              </button>
+
+              {showToolsMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowToolsMenu(false)}
+                  />
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 z-40 rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#151A20] shadow-xl p-1.5 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        onOpenDeviceSetup("permissions");
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Smartphone className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                        <span>Setup &amp; Voices</span>
+                      </span>
+                      {setupAttentionCount > 0 && (
+                        <span className="font-mono-tabular text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          {setupAttentionCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setShowLearningModal(true);
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Brain className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>Self-Learning AI</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setShowDiagnosticModal(true);
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Stethoscope className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>Voice Diagnostic</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        setComplianceTab("privacy");
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>Standards &amp; Privacy</span>
+                    </button>
+                    {canShowInstall && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          void handleInstallClick();
+                        }}
+                        className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-semibold text-teal-800 dark:text-[#E5F463] hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>Install Mobile App</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Single Primary Add Book Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddMenu((v) => !v);
+                  setShowToolsMenu(false);
+                }}
+                disabled={Boolean(extractionProgress)}
+                aria-expanded={showAddMenu}
+                className="min-h-[38px] px-4 py-2 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] dark:hover:bg-[#EEF98A] text-white dark:text-[#14171A] text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Book</span>
+              </button>
+
+              {showAddMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowAddMenu(false)}
+                  />
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-56 z-40 rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#151A20] shadow-xl p-1.5 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowAddMenu(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Upload className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>Upload PDF / Word</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowAddMenu(false);
+                        cameraInputRef.current?.click();
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Camera className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>Scan Book Page</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowAddMenu(false);
+                        setShowPasteModal(true);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <FileText className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>Paste Text</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -314,259 +515,55 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      <div className="flex-1 flex min-h-0">
-        {/* Left Workspace Rail */}
-        <aside className="hidden lg:flex w-60 shrink-0 flex-col justify-between border-r border-[#E5E0D5] dark:border-slate-800 bg-[#FAF7F0]/85 dark:bg-[#13171C] p-4">
-          <div className="space-y-6">
-            <div className="space-y-1.5">
-              <div className="px-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Quick Actions
-              </div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={Boolean(extractionProgress)}
-                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors disabled:opacity-50"
-              >
-                <FolderOpen className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                <span className="truncate">Open PDF / DOCX</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => cameraInputRef.current?.click()}
-                disabled={Boolean(extractionProgress)}
-                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors disabled:opacity-50"
-              >
-                <Camera className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
-                <span className="truncate">Scan Book Page</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPasteModal(true)}
-                disabled={Boolean(extractionProgress)}
-                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors disabled:opacity-50"
-              >
-                <FileText className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
-                <span className="truncate">New Text Document</span>
-              </button>
-            </div>
+      {/* Focused Single-Column Library Workspace */}
+      <main
+        id="main-content"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          handleFiles(e.dataTransfer.files);
+        }}
+        className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-6 pb-28 lg:pb-10"
+      >
+        <div className="max-w-5xl mx-auto space-y-6">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt,image/*"
+            className="hidden"
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
 
-            <div className="space-y-1">
-              <div className="px-2.5 pb-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Library Shelves
-              </div>
-              {(
-                [
-                  { id: "all", label: "All Documents", count: countsByLang.all },
-                  { id: "ur", label: "Urdu Books", count: countsByLang.ur },
-                  { id: "ar", label: "Arabic Books", count: countsByLang.ar },
-                  { id: "en", label: "English Books", count: countsByLang.en },
-                  { id: "bookmarks", label: "Bookmarks", count: countsByLang.bookmarks },
-                ] as const
-              ).map((shelf) => {
-                const active = filterLang === shelf.id;
-                return (
-                  <button
-                    key={shelf.id}
-                    type="button"
-                    onClick={() => setFilterLang(shelf.id)}
-                    className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl text-sm flex items-center justify-between transition-colors ${
-                      active
-                        ? "bg-[#E5F463] text-[#14171A] font-semibold"
-                        : "text-slate-700 dark:text-slate-300 hover:bg-[#EFECE3] dark:hover:bg-slate-800/70"
-                    }`}
-                  >
-                    <span className="truncate">{shelf.label}</span>
-                    <span
-                      className={`font-mono-tabular text-xs ${
-                        active
-                          ? "text-[#14171A]/80"
-                          : "text-slate-500 dark:text-slate-400"
-                      }`}
-                    >
-                      {shelf.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
-            {canShowInstall && (
-              <button
-                type="button"
-                onClick={handleInstallClick}
-                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100/80 dark:hover:bg-teal-950/70 flex items-center gap-2.5 transition-colors"
-              >
-                <Download className="w-4 h-4 shrink-0" />
-                <span className="truncate">Install Mobile App</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowLearningModal(true)}
-              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
-            >
-              <Brain className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <span className="truncate">Self-Learning AI</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowDiagnosticModal(true)}
-              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
-            >
-              <Stethoscope className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <span className="truncate">Voice Diagnostic</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenDeviceSetup("permissions")}
-              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition-colors"
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                <span className="truncate">Setup &amp; Voices</span>
-              </span>
-              {setupAttentionCount > 0 && (
-                <span className="font-mono-tabular text-xs font-semibold text-amber-700 dark:text-amber-400 shrink-0">
-                  {setupAttentionCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setComplianceTab("privacy")}
-              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
-            >
-              <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-              <span className="truncate">Standards &amp; Privacy</span>
-            </button>
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
-            >
-              {theme === "dark" ? (
-                <Sun className="w-4 h-4 text-amber-400 shrink-0" />
-              ) : (
-                <Moon className="w-4 h-4 text-slate-600 shrink-0" />
-              )}
-              <span className="truncate">
-                {theme === "dark" ? "Light Workspace" : "Dark Workspace"}
-              </span>
-            </button>
-          </div>
-        </aside>
-
-        {/* Main Workspace Canvas */}
-        <main id="main-content" className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6">
-          <div className="max-w-5xl mx-auto space-y-6">
-            {/* Humanized Listen & Learn Import Card */}
-            <section
-              aria-label="Open or import document"
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragging(false);
-                handleFiles(e.dataTransfer.files);
-              }}
-              className={`rounded-3xl border transition-colors p-5 sm:p-7 ${
-                isDragging
-                  ? "border-[#14171A] bg-[#E5F463]/20 dark:border-[#E5F463] dark:bg-[#19231E]"
-                  : "border-[#E5E0D5] dark:border-slate-800 bg-white/90 dark:bg-[#151A20]"
-              }`}
-            >
-              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-                <div className="space-y-4 max-w-2xl">
-                  <div className="space-y-1.5">
-                    <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance text-[#14171A] dark:text-white">
-                      Listen &amp; Learn
-                    </h1>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Open any PDF, Word file, or scanned page in Urdu
-                      Nastaliq, Arabic, or English and listen along word by
-                      word.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={Boolean(extractionProgress)}
-                      className="min-h-[44px] px-5 py-2 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] dark:hover:bg-[#EEF98A] text-white dark:text-[#14171A] text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
-                    >
-                      <Upload className="w-4 h-4" />
-                      <span>Upload PDF / Word</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => cameraInputRef.current?.click()}
-                      disabled={Boolean(extractionProgress)}
-                      className="min-h-[44px] px-4 py-2 rounded-full border border-[#DED8CA] dark:border-slate-700 bg-[#F6F3EC] dark:bg-[#1C2229] hover:bg-[#ECE7DA] dark:hover:bg-slate-800 text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
-                    >
-                      <Camera className="w-4 h-4" />
-                      <span>Scan Page</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPasteModal(true)}
-                      disabled={Boolean(extractionProgress)}
-                      className="min-h-[44px] px-4 py-2 rounded-full border border-[#DED8CA] dark:border-slate-700 bg-[#F6F3EC] dark:bg-[#1C2229] hover:bg-[#ECE7DA] dark:hover:bg-slate-800 text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
-                    >
-                      <FileText className="w-4 h-4" />
-                      <span>Paste Text</span>
-                    </button>
-                  </div>
+          {/* Extraction Progress / Error Feedback */}
+          {(extractionProgress || uploadError || isDragging) && (
+            <section className="space-y-3">
+              {isDragging && (
+                <div className="rounded-3xl border-2 border-dashed border-[#14171A] dark:border-[#E5F463] bg-[#E5F463]/20 dark:bg-[#19231E] p-6 text-center text-sm font-semibold">
+                  Drop your PDF, Word document, or page image to add it to KitabSuno
                 </div>
-
-                <div className="hidden lg:block w-64 xl:w-72 aspect-[16/10] shrink-0 rounded-2xl overflow-hidden border border-[#E5E0D5] dark:border-slate-800 bg-gradient-to-br from-[#148073] to-[#0B2E2B] relative">
-                  <div className="absolute inset-0 flex items-center justify-center">
-                    <BrandMark size={44} className="opacity-30" />
-                  </div>
-                  <img
-                    src="/src/assets/images/kitabsuno_brand_banner_1795338249939.jpg"
-                    alt="KitabSuno editorial reading desk with open book and warm acoustic light"
-                    referrerPolicy="no-referrer"
-                    className="relative z-10 w-full h-full object-cover"
-                    onError={(e) => {
-                      e.currentTarget.style.display = "none";
-                    }}
-                  />
-                </div>
-              </div>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.txt,image/*"
-                className="hidden"
-                onChange={(e) => {
-                  handleFiles(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => {
-                  handleFiles(e.target.files);
-                  e.target.value = "";
-                }}
-              />
+              )}
 
               {extractionProgress && (
-                <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs sm:text-sm font-medium">
                     <span>{extractionProgress.stage}</span>
                     <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
@@ -575,7 +572,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <div
-                      className="h-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
+                      className="h-full bg-[#14171A] dark:bg-[#E5F463] transition-all duration-300"
                       style={{
                         width: `${Math.max(
                           12,
@@ -597,20 +594,65 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {uploadError && (
                 <div
                   role="alert"
-                  className="mt-4 p-3 rounded-lg border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-sm flex items-start justify-between gap-3"
+                  className="p-3.5 rounded-2xl border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-sm flex items-start justify-between gap-3"
                 >
                   <span>{uploadError}</span>
                   <button
                     type="button"
                     onClick={onClearError}
                     aria-label="Dismiss error"
-                    className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md hover:bg-red-200/50 dark:hover:bg-red-900/40"
+                    className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-full hover:bg-red-200/50 dark:hover:bg-red-900/40"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               )}
             </section>
+          )}
+
+          {/* Welcome Import Card only when library is empty */}
+          {books.length === 0 && !extractionProgress && (
+            <section
+              aria-label="Open or import your first book"
+              className="rounded-3xl border border-[#E5E0D5] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] p-6 sm:p-8 space-y-5"
+            >
+              <div className="space-y-1.5 max-w-xl">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance text-[#14171A] dark:text-white">
+                  Listen &amp; Learn
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Open any PDF, Word file, or scanned page in Urdu Nastaliq,
+                  Arabic, or English and listen along word by word.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[44px] px-5 py-2 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] dark:hover:bg-[#EEF98A] text-white dark:text-[#14171A] text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Upload PDF / Word</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="min-h-[44px] px-4 py-2 rounded-full border border-[#DED8CA] dark:border-slate-700 bg-[#F6F3EC] dark:bg-[#1C2229] hover:bg-[#ECE7DA] dark:hover:bg-slate-800 text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Scan Page</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPasteModal(true)}
+                  className="min-h-[44px] px-4 py-2 rounded-full border border-[#DED8CA] dark:border-slate-700 bg-[#F6F3EC] dark:bg-[#1C2229] hover:bg-[#ECE7DA] dark:hover:bg-slate-800 text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Paste Text</span>
+                </button>
+              </div>
+            </section>
+          )}
 
             {setupAttentionCount > 0 && (
               <section
@@ -723,114 +765,115 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </section>
             )}
 
+            {/* Tactile Category Shelf Cards */}
+            <section aria-label="Browse by category" className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-600 dark:text-slate-400">
+                  Category Shelves
+                </h2>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                {(
+                  [
+                    {
+                      id: "all",
+                      label: "All Books",
+                      sub: "Full library",
+                      count: countsByLang.all,
+                    },
+                    {
+                      id: "ur",
+                      label: "Urdu",
+                      sub: "Nastaliq & Naskh",
+                      count: countsByLang.ur,
+                    },
+                    {
+                      id: "ar",
+                      label: "Arabic",
+                      sub: "Classical & Modern",
+                      count: countsByLang.ar,
+                    },
+                    {
+                      id: "en",
+                      label: "English",
+                      sub: "Books & Docs",
+                      count: countsByLang.en,
+                    },
+                    {
+                      id: "bookmarks",
+                      label: "Bookmarks",
+                      sub: "Saved sections",
+                      count: countsByLang.bookmarks,
+                    },
+                  ] as const
+                ).map((cat) => {
+                  const active = filterLang === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setFilterLang(cat.id)}
+                      className={`text-left rounded-2xl border p-3 transition-all flex flex-col justify-between gap-1.5 ${
+                        active
+                          ? "border-[#14171A] dark:border-[#E5F463] bg-[#E5F463] text-[#14171A] shadow-xs"
+                          : "border-[#E5E0D5] dark:border-slate-800 bg-white/90 dark:bg-[#151A20] text-[#14171A] dark:text-slate-100 hover:border-[#CFC8B8] dark:hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold truncate">
+                          {cat.label}
+                        </span>
+                        <span
+                          className={`font-mono-tabular text-xs font-semibold px-2 py-0.5 rounded-full ${
+                            active
+                              ? "bg-[#14171A] text-white"
+                              : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                          }`}
+                        >
+                          {cat.count}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[11px] truncate ${
+                          active
+                            ? "text-[#14171A]/75"
+                            : "text-slate-500 dark:text-slate-400"
+                        }`}
+                      >
+                        {cat.sub}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
             {/* Saved Books / Bookmarks Section */}
             <section className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-baseline gap-2.5">
-                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#14171A] dark:text-white">
-                      {filterLang === "bookmarks" ? "Bookmarks" : "Saved Books"}
-                    </h2>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                      {filterLang === "bookmarks"
-                        ? `${filteredBookmarks.length} ${
-                            filteredBookmarks.length === 1
-                              ? "bookmark"
-                              : "bookmarks"
-                          }`
-                        : `${filteredBooks.length} ${
-                            filteredBooks.length === 1 ? "book" : "books"
-                          }`}
-                    </span>
-                  </div>
-
-                  {/* Mobile quick utilities */}
-                  <div className="flex lg:hidden items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onOpenDeviceSetup("permissions")}
-                      aria-label="Device Setup and Voices"
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-[#14171A] dark:text-[#E5F463]"
-                    >
-                      <Smartphone className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setComplianceTab("privacy")}
-                      aria-label="Standards and Privacy"
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-[#14171A] dark:text-slate-200"
-                    >
-                      <ShieldCheck className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowLearningModal(true)}
-                      aria-label="Self-Learning AI"
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-[#14171A] dark:text-slate-200"
-                    >
-                      <Brain className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowDiagnosticModal(true)}
-                      aria-label="Voice Diagnostic"
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-slate-700 dark:text-slate-300"
-                    >
-                      <Stethoscope className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onToggleTheme}
-                      aria-label={
-                        theme === "dark"
-                          ? "Switch to light mode"
-                          : "Switch to dark mode"
-                      }
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-slate-700 dark:text-slate-300"
-                    >
-                      {theme === "dark" ? (
-                        <Sun className="w-4 h-4" />
-                      ) : (
-                        <Moon className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
+                <div className="flex items-baseline gap-2.5">
+                  <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#14171A] dark:text-white">
+                    {filterLang === "bookmarks" ? "Bookmarks" : "Saved Books"}
+                  </h2>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                    {filterLang === "bookmarks"
+                      ? `${filteredBookmarks.length} ${
+                          filteredBookmarks.length === 1
+                            ? "bookmark"
+                            : "bookmarks"
+                        }`
+                      : `${filteredBooks.length} ${
+                          filteredBooks.length === 1 ? "book" : "books"
+                        }`}
+                  </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* Mobile Language & Bookmarks Filter */}
-                  <div className="flex md:hidden items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
-                    {(
-                      [
-                        { id: "all", label: `All ${countsByLang.all}` },
-                        { id: "ur", label: "Urdu" },
-                        { id: "ar", label: "Arabic" },
-                        { id: "en", label: "English" },
-                        {
-                          id: "bookmarks",
-                          label: `Bookmarks ${countsByLang.bookmarks}`,
-                        },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setFilterLang(item.id)}
-                        className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
-                          filterLang === item.id
-                            ? "bg-[#E5F463] text-[#14171A] font-semibold"
-                            : "bg-white/90 dark:bg-[#151A20] border border-[#E2DDD0] dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Search */}
-                  <div className="relative flex-1 sm:flex-initial sm:w-64">
+                  {/* Search (mobile & tablet, also synced with header search) */}
+                  <div className="relative flex-1 sm:flex-initial sm:w-64 md:hidden">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      ref={inlineSearchRef}
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
@@ -1307,7 +1350,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </footer>
           </div>
         </main>
-      </div>
 
       {/* Paste / Write Text Modal */}
       {showPasteModal && (
@@ -1476,6 +1518,210 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         </div>
       )}
+      {/* Floating Dark Pill Dock on Mobile/Tablet (Bookworm-inspired) */}
+      <nav
+        aria-label="Quick workspace dock"
+        className="lg:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#22211E]/95 dark:bg-[#1A2026]/95 backdrop-blur-md text-white shadow-[0_12px_32px_rgba(20,23,26,0.28)] border border-white/10"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setFilterLang("all");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          aria-label="Library"
+          className={`min-h-[42px] px-3.5 rounded-full flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+            filterLang !== "bookmarks"
+              ? "bg-[#E5F463] text-[#14171A]"
+              : "text-white/80 hover:text-white"
+          }`}
+        >
+          <BookOpen className="w-4 h-4" />
+          <span>Library</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={focusLibrarySearch}
+          aria-label="Search books"
+          className="min-h-[42px] min-w-[42px] rounded-full flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+        >
+          <Search className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilterLang("bookmarks")}
+          aria-label="Bookmarks"
+          className={`min-h-[42px] px-3.5 rounded-full flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+            filterLang === "bookmarks"
+              ? "bg-[#E5F463] text-[#14171A]"
+              : "text-white/80 hover:text-white"
+          }`}
+        >
+          <Bookmark className="w-4 h-4" />
+          {countsByLang.bookmarks > 0 && (
+            <span className="font-mono-tabular">{countsByLang.bookmarks}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowTimerModal(true)}
+          aria-label="Reading timer"
+          className="min-h-[42px] px-3 rounded-full flex items-center gap-1.5 text-xs font-semibold text-white/85 hover:text-white hover:bg-white/10 transition-colors"
+        >
+          <Timer className="w-4 h-4 text-[#E5F463]" />
+          <span className="font-mono-tabular">
+            {formatMinutesLabel(readingStats.todaySeconds)}
+          </span>
+        </button>
+      </nav>
+
+      {/* Reading Timer & Daily Goal Modal */}
+      {showTimerModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reading timer and daily goal"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          onClick={() => setShowTimerModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 space-y-5"
+          >
+            <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-full bg-[#E5F463] text-[#14171A] flex items-center justify-center shrink-0">
+                  <Timer className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#14171A] dark:text-white">
+                    Reading Timer &amp; Daily Goal
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Tracks active reading &amp; listening time automatically.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTimerModal(false)}
+                aria-label="Close reading timer"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Today's Progress & Streak */}
+            <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white dark:bg-[#10151D] p-4 space-y-3">
+              <div className="flex items-end justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Today&apos;s Reading
+                  </div>
+                  <div className="text-2xl font-bold font-mono-tabular text-[#14171A] dark:text-white">
+                    {formatMinutesLabel(readingStats.todaySeconds)}{" "}
+                    <span className="text-sm font-normal text-slate-500 dark:text-slate-400">
+                      / {readingStats.dailyGoalMinutes}m goal
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F3EFE5] dark:bg-slate-800 text-xs font-semibold text-[#14171A] dark:text-[#E5F463]">
+                  <Flame className="w-3.5 h-3.5 text-amber-600 dark:text-[#E5F463]" />
+                  <span>{readingStats.streakDays}d streak</span>
+                </div>
+              </div>
+
+              <div className="h-2.5 w-full rounded-full bg-[#EFEBE0] dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#14171A] dark:bg-[#E5F463] transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (readingStats.todaySeconds /
+                          Math.max(1, readingStats.dailyGoalMinutes * 60)) *
+                          100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>
+                  Lifetime total: {formatMinutesLabel(readingStats.totalSeconds)}
+                </span>
+                <span className="font-mono-tabular font-medium">
+                  {Math.min(
+                    100,
+                    Math.round(
+                      (readingStats.todaySeconds /
+                        Math.max(1, readingStats.dailyGoalMinutes * 60)) *
+                        100
+                    )
+                  )}
+                  % of daily goal
+                </span>
+              </div>
+            </div>
+
+            {/* Daily Goal Presets */}
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Daily Reading Goal
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {[15, 30, 45, 60, 90].map((mins) => {
+                  const active = readingStats.dailyGoalMinutes === mins;
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() =>
+                        setReadingStats(setDailyReadingGoal(mins))
+                      }
+                      className={`min-h-[38px] rounded-full text-xs font-semibold font-mono-tabular transition-colors ${
+                        active
+                          ? "bg-[#E5F463] text-[#14171A]"
+                          : "border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#10151D] text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {(resumeBook || books[0]) && (
+              <div className="pt-2 border-t border-[#ECE7DC] dark:border-slate-800 flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Countdown sleep/focus timer available inside Reader.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = resumeBook || books[0];
+                    setShowTimerModal(false);
+                    if (target) onOpenBook(target);
+                  }}
+                  className="min-h-[40px] px-4 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] dark:text-[#14171A] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Start Reading</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* International Standards & Privacy Compliance Center */}
       {complianceTab && (
         <ComplianceCenterModal
