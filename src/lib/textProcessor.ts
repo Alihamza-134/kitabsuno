@@ -7,6 +7,11 @@ import type {
   TtsScriptSegment,
   WordToken,
 } from "../types/book";
+import {
+  getLearnedWordRuleMap,
+  normalizeWordLookupKey,
+  type LearnedWordRule,
+} from "./adaptiveLearning";
 
 const STRICT_URDU_RE =
   /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698\u06D3]/g;
@@ -442,6 +447,20 @@ function classifyWordScriptForTts(
   return "neutral";
 }
 
+function getSpokenWordText(
+  word: WordToken,
+  ruleMap: Map<string, LearnedWordRule>
+): string {
+  const cleanKey = normalizeWordLookupKey(word.text);
+  const rule = cleanKey ? ruleMap.get(cleanKey) : undefined;
+  if (!rule?.spokenAs) return word.text;
+  const leadingMatch = word.text.match(/^[\s"'`“”‘’«»()[\]{}.,،۔؟!؛:]+/);
+  const trailingMatch = word.text.match(/[\s"'`“”‘’«»()[\]{}.,،۔؟!؛:]+$/);
+  const lead = leadingMatch ? leadingMatch[0] : "";
+  const trail = trailingMatch ? trailingMatch[0] : "";
+  return `${lead}${rule.spokenAs}${trail}`;
+}
+
 function buildTaggedTtsWordsAndSegments(
   words: WordToken[],
   sentenceLang: MonolingualCode
@@ -450,7 +469,13 @@ function buildTaggedTtsWordsAndSegments(
     return { taggedWords: words, segments: [] };
   }
 
-  const rawTags = words.map((w) => classifyWordScriptForTts(w));
+  const learnedRuleMap = getLearnedWordRuleMap();
+  const forcedScripts: Array<MonolingualCode | undefined> = words.map((w) => {
+    const key = normalizeWordLookupKey(w.text);
+    return key ? learnedRuleMap.get(key)?.forcedScript : undefined;
+  });
+
+  const rawTags = words.map((w, idx) => forcedScripts[idx] || classifyWordScriptForTts(w));
 
   // Bridge single neutral words between Arabic tokens or digits between English tokens
   for (let i = 1; i < rawTags.length - 1; i++) {
@@ -473,6 +498,12 @@ function buildTaggedTtsWordsAndSegments(
 
   let idx = 0;
   while (idx < words.length) {
+    if (forcedScripts[idx]) {
+      resolved[idx] = forcedScripts[idx]!;
+      idx++;
+      continue;
+    }
+
     if (rawTags[idx] === "en") {
       resolved[idx] = "en";
       idx++;
@@ -481,7 +512,9 @@ function buildTaggedTtsWordsAndSegments(
 
     if (rawTags[idx] === "ar") {
       let end = idx + 1;
-      while (end < words.length && rawTags[end] === "ar") end++;
+      while (end < words.length && rawTags[end] === "ar" && !forcedScripts[end]) {
+        end++;
+      }
       const spanLen = end - idx;
       const spanText = words
         .slice(idx, end)
@@ -541,7 +574,7 @@ function buildTaggedTtsWordsAndSegments(
     }
     const rawSegText = taggedWords
       .slice(segStart, segEnd + 1)
-      .map((w) => w.text)
+      .map((w) => getSpokenWordText(w, learnedRuleMap))
       .join(" ");
     const normalizedSegText = normalizeSegmentTextForLanguage(
       rawSegText,
@@ -586,6 +619,7 @@ export function sliceTtsSegmentsFromWord(
   sentence: SentenceChunk,
   startWordIndex: number
 ): TtsScriptSegment[] {
+  const learnedRuleMap = getLearnedWordRuleMap();
   const baseSegments =
     sentence.ttsSegments && sentence.ttsSegments.length > 0
       ? sentence.ttsSegments
@@ -603,7 +637,7 @@ export function sliceTtsSegmentsFromWord(
       const partialText = normalizeSegmentTextForLanguage(
         sentence.words
           .slice(startWordIndex, seg.endWordIndex + 1)
-          .map((w) => w.text)
+          .map((w) => getSpokenWordText(w, learnedRuleMap))
           .join(" "),
         seg.language
       );

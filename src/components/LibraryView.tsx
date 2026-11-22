@@ -1,7 +1,9 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  Brain,
   Camera,
+  Download,
   FileText,
   FolderOpen,
   LayoutGrid,
@@ -9,16 +11,20 @@ import {
   Moon,
   Plus,
   Search,
+  Share,
   Stethoscope,
   Sun,
   Trash2,
   Upload,
+  WifiOff,
   X,
 } from "lucide-react";
 import type { Book, LanguageCode, ReaderSettings } from "../types/book";
 import type { ExtractionProgress } from "../lib/documentExtractor";
 import { formatLanguageLabel } from "../lib/textProcessor";
+import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
 import { VoiceDiagnosticView } from "./VoiceDiagnosticView";
+import { SelfLearningPanel } from "./SelfLearningPanel";
 
 interface LibraryViewProps {
   books: Book[];
@@ -58,9 +64,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [showDiagnosticModal, setShowDiagnosticModal] = useState(false);
+  const [showLearningModal, setShowLearningModal] = useState(false);
+  const [showIOSInstallModal, setShowIOSInstallModal] = useState(false);
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteBody, setPasteBody] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const isOnline = useOnlineStatus();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const canShowInstall = (isInstallable || isIOS) && !isInstalled;
+
+  const handleInstallClick = async () => {
+    if (isInstallable) {
+      await install();
+    } else if (isIOS) {
+      setShowIOSInstallModal(true);
+    }
+  };
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -145,17 +165,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={Boolean(extractionProgress)}
-            className="min-h-[38px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Open Document</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canShowInstall && (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                className="lg:hidden min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1B222C] text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span>Install App</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={Boolean(extractionProgress)}
+              className="min-h-[38px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Open Document</span>
+            </button>
+          </div>
         </div>
       </header>
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="bg-slate-800 text-slate-100 dark:bg-slate-900 border-b border-slate-700 px-4 sm:px-6 py-2 text-xs flex items-center justify-center gap-2 text-center"
+        >
+          <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>
+            Offline Mode active — your saved books, digital PDFs, cached voices,
+            and local device voices continue working offline.
+          </span>
+        </div>
+      )}
 
       <div className="flex-1 flex min-h-0">
         {/* WPS / Acrobat Left Workspace Rail */}
@@ -229,6 +275,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
 
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
+            {canShowInstall && (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100/80 dark:hover:bg-teal-950/70 flex items-center gap-2.5 transition-colors"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span className="truncate">Install Mobile App</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowLearningModal(true)}
+              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
+            >
+              <Brain className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="truncate">Self-Learning AI</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowDiagnosticModal(true)}
@@ -460,6 +524,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                   {/* Mobile quick utilities */}
                   <div className="flex lg:hidden items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowLearningModal(true)}
+                      aria-label="Self-Learning AI"
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] text-teal-700 dark:text-teal-400"
+                    >
+                      <Brain className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShowDiagnosticModal(true)}
@@ -929,6 +1001,76 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onUpdateSettings={onUpdateSettings}
               onBack={() => setShowDiagnosticModal(false)}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Self-Learning AI Modal */}
+      {showLearningModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Self-Learning Intelligence"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          onClick={() => setShowLearningModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+            <SelfLearningPanel onBack={() => setShowLearningModal(false)} />
+          </div>
+        </div>
+      )}
+
+      {/* iOS Add to Home Screen Guide */}
+      {showIOSInstallModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Install KitabSuno on iOS"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          onClick={() => setShowIOSInstallModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">
+                Install KitabSuno on iPhone / iPad
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowIOSInstallModal(false)}
+                aria-label="Close guide"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <ol className="space-y-2.5 text-sm text-slate-600 dark:text-slate-300">
+              <li className="flex items-center gap-2.5">
+                <span className="w-6 h-6 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400 font-semibold text-xs flex items-center justify-center shrink-0">
+                  1
+                </span>
+                <span className="flex items-center gap-1.5 flex-wrap">
+                  Tap the <Share className="w-4 h-4 inline text-teal-700 dark:text-teal-400" />{" "}
+                  <strong>Share</strong> button in Safari.
+                </span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <span className="w-6 h-6 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400 font-semibold text-xs flex items-center justify-center shrink-0">
+                  2
+                </span>
+                <span>
+                  Choose <strong>Add to Home Screen</strong> to install the full-screen
+                  mobile app.
+                </span>
+              </li>
+            </ol>
           </div>
         </div>
       )}

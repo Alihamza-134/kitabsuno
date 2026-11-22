@@ -3,6 +3,7 @@ import mammoth from "mammoth";
 import type { Book, BookPage, BookSourceType, LanguageCode } from "../types/book";
 import { detectLanguage } from "./textProcessor";
 import { saveBookFileBlob } from "./storage";
+import { applyLearnedOcrCorrections } from "./adaptiveLearning";
 
 export interface ExtractionProgress {
   stage: string;
@@ -30,6 +31,12 @@ export async function callGeminiOcr(
   pageHint?: string,
   speedMode: "fast" | "accurate" = "fast"
 ): Promise<OcrApiResponse> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new Error(
+      "You are offline. Scanned page OCR needs an internet connection once; already-opened PDFs and text documents work fully offline."
+    );
+  }
+
   const mimeMatch = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
   const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
 
@@ -54,13 +61,24 @@ export async function callGeminiOcr(
     err.code = data?.code;
     throw err;
   }
-  return data as OcrApiResponse;
+  const typed = data as OcrApiResponse;
+  typed.paragraphs = typed.paragraphs.map((p) => ({
+    ...p,
+    text: applyLearnedOcrCorrections(p.text).text,
+  }));
+  return typed;
 }
 
 export async function callGeminiOcrBatch(
   pages: Array<{ pageNumber: number; imageDataUrl: string }>,
   speedMode: "fast" | "accurate" = "fast"
 ): Promise<BatchOcrApiResponse> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new Error(
+      "You are offline. Scanned page OCR requires internet once; previously extracted pages and digital PDFs work offline."
+    );
+  }
+
   const payloadPages = pages.map((p) => {
     const mimeMatch = p.imageDataUrl.match(
       /^data:(image\/[a-zA-Z0-9+.-]+);base64,/
@@ -90,7 +108,15 @@ export async function callGeminiOcrBatch(
     err.code = data?.code;
     throw err;
   }
-  return data as BatchOcrApiResponse;
+  const typed = data as BatchOcrApiResponse;
+  typed.results = typed.results.map((r) => ({
+    ...r,
+    paragraphs: r.paragraphs.map((p) => ({
+      ...p,
+      text: applyLearnedOcrCorrections(p.text).text,
+    })),
+  }));
+  return typed;
 }
 
 export async function rescanPageWithGemini(

@@ -44,6 +44,19 @@ export class PdfOcrScheduler {
   private concurrency = 3;
   private inFlightPages = new Set<number>();
   private errorMessage: string | null = null;
+  private handleOnlineBound = () => {
+    if (this.destroyed) return;
+    if (this.paused || this.errorMessage) {
+      this.paused = false;
+      this.errorMessage = null;
+      this.emitStatus();
+      void this.prioritizePage(this.currentAnchorPage).then(() => {
+        if (!this.paused && !this.destroyed) {
+          void this.runBackgroundLoop();
+        }
+      });
+    }
+  };
 
   constructor(
     book: Book,
@@ -54,6 +67,9 @@ export class PdfOcrScheduler {
     this.pages = [...book.pages];
     this.speedMode = speedMode;
     this.callbacks = callbacks;
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.handleOnlineBound);
+    }
   }
 
   public setSpeedMode(mode: "fast" | "accurate"): void {
@@ -74,6 +90,14 @@ export class PdfOcrScheduler {
     ).length;
 
     if (pendingCount === 0) {
+      this.emitStatus();
+      return;
+    }
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      this.paused = true;
+      this.errorMessage =
+        "Offline — background OCR paused and will auto-resume when online.";
       this.emitStatus();
       return;
     }
@@ -122,6 +146,12 @@ export class PdfOcrScheduler {
     const target = this.pages.find((p) => p.pageNumber === pageNumber);
     if (!target || target.ocrStatus === "done") return;
     if (this.inFlightPages.has(pageNumber)) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      this.errorMessage =
+        "Offline — connect to the internet once to extract unread scanned pages.";
+      this.emitStatus();
+      return;
+    }
 
     const pdf = await this.ensurePdfLoaded();
     if (!pdf || this.destroyed) return;
@@ -178,6 +208,9 @@ export class PdfOcrScheduler {
     this.destroyed = true;
     this.paused = true;
     this.running = false;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.handleOnlineBound);
+    }
     if (this.pdfDoc) {
       this.pdfDoc.cleanup().catch(() => {});
       this.pdfDoc = null;
@@ -293,6 +326,12 @@ export class PdfOcrScheduler {
 
     const worker = async () => {
       while (!this.paused && !this.destroyed) {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          this.paused = true;
+          this.errorMessage =
+            "Offline — background OCR paused and will auto-resume when online.";
+          break;
+        }
         const batch = this.pickNextBatch(4);
         if (batch.length === 0) break;
 

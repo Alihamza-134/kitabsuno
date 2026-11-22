@@ -6,9 +6,10 @@ import type {
 } from "../types/book";
 
 const DB_NAME = "KitabSunoDB";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_BOOKS = "books";
 const STORE_BOOK_FILES = "bookFiles";
+const STORE_AUDIO_CACHE = "audioCache";
 const SETTINGS_KEY = "kitabsuno_settings_v1";
 const VOICE_MIGRATED_KEY = "kitabsuno_voice_migrated_v2";
 const SEEDED_KEY = "kitabsuno_seeded_v1";
@@ -77,6 +78,12 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_BOOK_FILES)) {
         db.createObjectStore(STORE_BOOK_FILES, { keyPath: "bookId" });
+      }
+      if (!db.objectStoreNames.contains(STORE_AUDIO_CACHE)) {
+        const audioStore = db.createObjectStore(STORE_AUDIO_CACHE, {
+          keyPath: "key",
+        });
+        audioStore.createIndex("createdAt", "createdAt", { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -334,4 +341,104 @@ export async function deleteBook(bookId: string): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+export async function loadCachedTtsAudio(
+  key: string
+): Promise<{ blob: Blob; mimeType: string } | null> {
+  try {
+    const db = await openDB();
+    return await new Promise<{ blob: Blob; mimeType: string } | null>(
+      (resolve) => {
+        const tx = db.transaction(STORE_AUDIO_CACHE, "readonly");
+        const req = tx.objectStore(STORE_AUDIO_CACHE).get(key);
+        req.onsuccess = () => {
+          const item = req.result as
+            | { key: string; mimeType: string; bytes: ArrayBuffer }
+            | undefined;
+          if (!item?.bytes) {
+            resolve(null);
+            return;
+          }
+          const mime = item.mimeType || "audio/mpeg";
+          resolve({ blob: new Blob([item.bytes], { type: mime }), mimeType: mime });
+        };
+        req.onerror = () => resolve(null);
+      }
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedTtsAudio(
+  key: string,
+  mimeType: string,
+  bytes: ArrayBuffer
+): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_AUDIO_CACHE, "readwrite");
+      const store = tx.objectStore(STORE_AUDIO_CACHE);
+      store.put({
+        key,
+        mimeType,
+        bytes,
+        createdAt: Date.now(),
+      });
+
+      // Keep cache bounded around ~300 audio clips
+      const countReq = store.count();
+      countReq.onsuccess = () => {
+        const total = countReq.result || 0;
+        if (total > 320) {
+          const idx = store.index("createdAt");
+          let toDelete = total - 280;
+          const cursorReq = idx.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (cursor && toDelete > 0) {
+              cursor.delete();
+              toDelete--;
+              cursor.continue();
+            }
+          };
+        }
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Non-fatal offline cache issue
+  }
+}
+
+export async function getOfflineAudioCacheCount(): Promise<number> {
+  try {
+    const db = await openDB();
+    return await new Promise<number>((resolve) => {
+      const tx = db.transaction(STORE_AUDIO_CACHE, "readonly");
+      const req = tx.objectStore(STORE_AUDIO_CACHE).count();
+      req.onsuccess = () => resolve(req.result || 0);
+      req.onerror = () => resolve(0);
+    });
+  } catch {
+    return 0;
+  }
+}
+
+export async function clearOfflineAudioCache(): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_AUDIO_CACHE, "readwrite");
+      tx.objectStore(STORE_AUDIO_CACHE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
 }

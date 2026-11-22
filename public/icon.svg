@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0F766E"/>
+  <rect x="36" y="36" width="440" height="440" rx="88" stroke="#5EEAD4" stroke-opacity="0.22" stroke-width="4"/>
+  <!-- Open book pages -->
+  <path d="M126 164C126 150.745 136.745 140 150 140H244V352H150C136.745 352 126 341.255 126 328V164Z" fill="#FFFFFF"/>
+  <path d="M386 164C386 150.745 375.255 140 362 140H268V352H362C375.255 352 386 341.255 386 328V164Z" fill="#F1F5F9"/>
+  <rect x="252" y="140" width="8" height="212" fill="#CBD5E1"/>
+  <!-- Typography lines on left page -->
+  <rect x="154" y="182" width="64" height="12" rx="6" fill="#0F766E" fill-opacity="0.8"/>
+  <rect x="154" y="212" width="54" height="10" rx="5" fill="#94A3B8"/>
+  <rect x="154" y="236" width="62" height="10" rx="5" fill="#94A3B8"/>
+  <rect x="154" y="260" width="46" height="10" rx="5" fill="#94A3B8"/>
+  <!-- Audio read-aloud waveform bars on right page -->
+  <rect x="294" y="224" width="12" height="44" rx="6" fill="#0F766E"/>
+  <rect x="318" y="196" width="12" height="100" rx="6" fill="#0F766E"/>
+  <rect x="342" y="212" width="12" height="68" rx="6" fill="#0F766E" fill-opacity="0.75"/>
+  <!-- Subtle bottom bookmark -->
+  <path d="M244 352L256 376L268 352H244Z" fill="#CCFBF1"/>
+</svg>

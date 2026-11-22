@@ -6,6 +6,12 @@ import type {
   TtsScriptSegment,
 } from "../types/book";
 import { sliceTtsSegmentsFromWord } from "./textProcessor";
+import { loadCachedTtsAudio, saveCachedTtsAudio } from "./storage";
+import {
+  getLanguageTimingFactor,
+  recordMistakeRecovery,
+  updateLanguageTimingFactor,
+} from "./adaptiveLearning";
 
 export function inspectDeviceVoices(): DeviceVoiceStatus {
   const synth =
@@ -357,10 +363,12 @@ export class HybridTtsController {
       return;
     }
 
+    this.calibrationFactor = getLanguageTimingFactor(sentence.language);
+
     if (this.settings.voiceMode === "studio") {
       this.speakWithStudioAi(sentence, startWord.wordIndexInSentence, spokenText, activeToken);
     } else {
-      this.speakWithDeviceVoice(sentence, startWord.wordIndexInSentence, spokenText, activeToken);
+      this.speakWithDeviceVoice(sentence, startWord.wordIndexInSentence, spokenText, activeToken, true);
     }
   }
 
@@ -381,7 +389,8 @@ export class HybridTtsController {
     sentence: SentenceChunk,
     startWordIdx: number,
     spokenText: string,
-    activeToken: number
+    activeToken: number,
+    allowCloudFallback = true
   ): void {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       this.callbacks.onNotice(
@@ -398,10 +407,11 @@ export class HybridTtsController {
       // Ignore
     }
 
+    const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
     const voiceStatus = inspectDeviceVoices();
     const taggedSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
 
-    // If any Arabic/Urdu segment lacks a matching OS voice on this device, use Studio AI Voice seamlessly
+    // If any Arabic/Urdu segment lacks a matching OS voice on this device and cloud fallback is permitted & online, use Studio AI Voice seamlessly
     const needsCloudFallback = taggedSegments.some(
       (seg) =>
         (seg.language === "ur" || seg.language === "ar") &&
@@ -411,7 +421,7 @@ export class HybridTtsController {
           this.settings.preferredVoices
         )
     );
-    if (needsCloudFallback) {
+    if (needsCloudFallback && allowCloudFallback && isOnline) {
       void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
       return;
     }
@@ -543,9 +553,22 @@ export class HybridTtsController {
       this.settings.preferredVoices
     );
 
-    if (!chosenVoice && (activeLang === "ur" || activeLang === "ar")) {
+    if (
+      !chosenVoice &&
+      (activeLang === "ur" || activeLang === "ar") &&
+      allowCloudFallback &&
+      isOnline
+    ) {
       // Seamlessly use Built-in Natural Voice when device lacks an OS Urdu/Arabic voice
       void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
+      return;
+    }
+
+    if (!chosenVoice && (activeLang === "ur" || activeLang === "ar") && !isOnline) {
+      this.callbacks.onNotice(
+        `Offline mode: no offline ${activeLang === "ur" ? "Urdu" : "Arabic"} device voice is installed and this sentence isn't cached yet. Install an OS voice or play cached lines.`
+      );
+      this.stopInternal(true);
       return;
     }
 
@@ -639,8 +662,10 @@ export class HybridTtsController {
               0.65,
               Math.min(1.5, elapsedSec / expectedSoFar)
             );
-            this.calibrationFactor =
-              this.calibrationFactor * 0.6 + observedFactor * 0.4;
+            this.calibrationFactor = updateLanguageTimingFactor(
+              activeLang,
+              observedFactor
+            );
           }
         }
       }
@@ -687,7 +712,7 @@ export class HybridTtsController {
     const segKey = payloadSegments
       ? payloadSegments.map((s) => `${s.language}:${s.text}`).join("|")
       : text;
-    const key = `${provider}:${selectedVoice}:${language}:${segKey}`;
+    const key = `v3:${provider}:${selectedVoice}:${language}:${segKey}`;
     const cached = this.audioCache.get(key);
     if (cached) return cached;
 
@@ -695,6 +720,19 @@ export class HybridTtsController {
     if (pending) return pending;
 
     const fetchPromise = (async () => {
+      // 1. Check persistent IndexedDB audio cache first (works 100% offline)
+      const persisted = await loadCachedTtsAudio(key);
+      if (persisted) {
+        const offlineUrl = URL.createObjectURL(persisted.blob);
+        this.audioCache.set(key, offlineUrl);
+        return offlineUrl;
+      }
+
+      // 2. Prevent noisy network errors while offline
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        throw new Error("OFFLINE_NO_CACHED_AUDIO");
+      }
+
       const response = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -715,9 +753,11 @@ export class HybridTtsController {
       for (let i = 0; i < binary.length; i++) {
         bytes[i] = binary.charCodeAt(i);
       }
-      const blob = new Blob([bytes], { type: data.mimeType || "audio/wav" });
+      const mimeType = data.mimeType || "audio/mpeg";
+      const blob = new Blob([bytes], { type: mimeType });
       const url = URL.createObjectURL(blob);
       this.audioCache.set(key, url);
+      void saveCachedTtsAudio(key, mimeType, bytes.buffer.slice(0));
       return url;
     })().finally(() => {
       this.pendingFetches.delete(key);
@@ -745,9 +785,10 @@ export class HybridTtsController {
 
       this.callbacks.onLoadingAudioChange(false);
 
-      // Prefetch next sentence in background for gapless reading
+      // Prefetch next sentence in background for gapless online & future offline reading
+      const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
       const nextSentence = this.sentences[this.currentSentenceIdx + 1];
-      if (nextSentence && nextSentence.text.trim()) {
+      if (isOnline && nextSentence && nextSentence.text.trim()) {
         const nextSegments = sliceTtsSegmentsFromWord(nextSentence, 0);
         this.getStudioAudioUrl(
           nextSentence.text,
@@ -790,6 +831,18 @@ export class HybridTtsController {
 
       audio.onended = () => {
         if (activeToken !== this.runToken || !this.isPlaying) return;
+        const dur = audio.duration;
+        if (Number.isFinite(dur) && dur > 0.6) {
+          const expectedAt1x =
+            sentence.estimatedDurationSec * (remainingWeight / sentence.totalWeight);
+          if (expectedAt1x > 0.4) {
+            const observedFactor = (dur * (this.settings.playbackRate || 1)) / expectedAt1x;
+            this.calibrationFactor = updateLanguageTimingFactor(
+              sentence.language,
+              observedFactor
+            );
+          }
+        }
         this.clearTimers();
         this.advanceToNextSentence(activeToken);
       };
@@ -802,7 +855,7 @@ export class HybridTtsController {
           startWordIdx,
           spokenText,
           activeToken,
-          "Studio AI audio playback failed — switched automatically to Device Voice."
+          "Cloud audio playback failed — switched automatically to Device Voice."
         );
       };
 
@@ -813,13 +866,15 @@ export class HybridTtsController {
       if (activeToken !== this.runToken || !this.isPlaying) return;
       this.callbacks.onLoadingAudioChange(false);
       const msg =
-        err instanceof Error ? err.message : "Studio AI Voice unavailable.";
+        err instanceof Error ? err.message : "Cloud Natural Voice unavailable.";
       this.fallbackToDeviceVoice(
         sentence,
         startWordIdx,
         spokenText,
         activeToken,
-        `Studio AI Voice failed (${msg}) — switched automatically to Device Voice.`
+        msg === "OFFLINE_NO_CACHED_AUDIO"
+          ? "OFFLINE_NO_CACHED_AUDIO"
+          : `Cloud Voice unavailable (${msg}) — switched automatically to Device Voice.`
       );
     }
   }
@@ -840,12 +895,31 @@ export class HybridTtsController {
       )
     );
     if (hasOsVoice) {
+      recordMistakeRecovery();
       this.callbacks.onNotice(
-        `${reason} Using device voice for this line.`
+        reason === "OFFLINE_NO_CACHED_AUDIO"
+          ? "Offline mode: switched automatically to your local Device Voice."
+          : `${reason} Using local device voice.`
       );
-      this.speakWithDeviceVoice(sentence, startWordIdx, spokenText, activeToken);
+      this.speakWithDeviceVoice(
+        sentence,
+        startWordIdx,
+        spokenText,
+        activeToken,
+        false
+      );
     } else {
-      this.callbacks.onNotice(reason);
+      this.callbacks.onNotice(
+        reason === "OFFLINE_NO_CACHED_AUDIO"
+          ? `Offline mode: no cached audio for this sentence yet and no offline ${
+              sentence.language === "ur"
+                ? "Urdu"
+                : sentence.language === "ar"
+                  ? "Arabic"
+                  : "English"
+            } device voice is installed. Previously cached lines still play offline.`
+          : reason
+      );
       this.stopInternal(true);
     }
   }
@@ -856,6 +930,11 @@ export async function previewAiVoice(
   provider: ReaderSettings["cloudTtsProvider"] = "auto",
   sampleText = "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ Welcome to KitabSuno."
 ): Promise<HTMLAudioElement> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new Error(
+      "You are offline. Reconnect to preview Cloud voices, or test offline Device Voices below."
+    );
+  }
   const response = await fetch("/api/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
