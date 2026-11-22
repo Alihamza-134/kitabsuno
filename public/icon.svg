@@ -1,19 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#0F766E"/>
-  <rect x="36" y="36" width="440" height="440" rx="88" stroke="#5EEAD4" stroke-opacity="0.22" stroke-width="4"/>
-  <!-- Open book pages -->
-  <path d="M126 164C126 150.745 136.745 140 150 140H244V352H150C136.745 352 126 341.255 126 328V164Z" fill="#FFFFFF"/>
-  <path d="M386 164C386 150.745 375.255 140 362 140H268V352H362C375.255 352 386 341.255 386 328V164Z" fill="#F1F5F9"/>
-  <rect x="252" y="140" width="8" height="212" fill="#CBD5E1"/>
-  <!-- Typography lines on left page -->
-  <rect x="154" y="182" width="64" height="12" rx="6" fill="#0F766E" fill-opacity="0.8"/>
-  <rect x="154" y="212" width="54" height="10" rx="5" fill="#94A3B8"/>
-  <rect x="154" y="236" width="62" height="10" rx="5" fill="#94A3B8"/>
-  <rect x="154" y="260" width="46" height="10" rx="5" fill="#94A3B8"/>
-  <!-- Audio read-aloud waveform bars on right page -->
-  <rect x="294" y="224" width="12" height="44" rx="6" fill="#0F766E"/>
-  <rect x="318" y="196" width="12" height="100" rx="6" fill="#0F766E"/>
-  <rect x="342" y="212" width="12" height="68" rx="6" fill="#0F766E" fill-opacity="0.75"/>
-  <!-- Subtle bottom bookmark -->
-  <path d="M244 352L256 376L268 352H244Z" fill="#CCFBF1"/>
+  <defs>
+    <linearGradient id="ksBg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#148073"/>
+      <stop offset="100%" stop-color="#094F48"/>
+    </linearGradient>
+    <linearGradient id="ksGold" x1="196" y1="320" x2="228" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Squircle Icon Background -->
+  <rect width="512" height="512" rx="118" fill="url(#ksBg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="98" stroke="#99F6E4" stroke-opacity="0.14" stroke-width="3"/>
+
+  <!-- Outer Book Cover Frame (Left) -->
+  <path
+    d="M150 166H126C119.373 166 114 171.373 114 178V338C114 344.627 119.373 350 126 350H186"
+    stroke="#F8F7F2"
+    stroke-width="18"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Left Open Book Page -->
+  <path
+    d="M148 138C184 138 220 150 246 174V352C220 330 184 318 148 318V138Z"
+    fill="#F8F7F2"
+  />
+
+  <!-- Gold Ribbon Bookmark -->
+  <path
+    d="M196 322V388L212 374L228 388V326L196 322Z"
+    fill="url(#ksGold)"
+  />
+
+  <!-- Right Book Spine & Acoustic Turn Edge -->
+  <path
+    d="M262 174C272 162 284 152 296 144C282 206 282 294 296 354C282 358 270 356 262 350V174Z"
+    fill="#F8F7F2"
+  />
+  <path
+    d="M234 346C248 358 272 362 294 352"
+    stroke="#F8F7F2"
+    stroke-width="16"
+    stroke-linecap="round"
+  />
+
+  <!-- Acoustic Soundwave Arcs -->
+  <path
+    d="M302 202C326 226 326 280 302 304"
+    stroke="#F8F7F2"
+    stroke-width="20"
+    stroke-linecap="round"
+  />
+  <path
+    d="M332 174C370 214 370 292 332 332"
+    stroke="#F8F7F2"
+    stroke-width="20"
+    stroke-linecap="round"
+  />
+  <path
+    d="M362 146C414 202 414 304 362 360"
+    stroke="#F8F7F2"
+    stroke-width="20"
+    stroke-linecap="round"
+  />
 </svg>

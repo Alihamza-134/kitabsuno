@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import fs from "fs";
+import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -1217,10 +1218,18 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import("vite");
+    const hmrDisabled = process.env.DISABLE_HMR === "true";
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        ...(hmrDisabled ? { hmr: false } : {}),
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -1237,7 +1246,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`KitabSuno server running on http://0.0.0.0:${PORT}`);
   });
 }

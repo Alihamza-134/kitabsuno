@@ -22,6 +22,7 @@ import {
 import { LibraryView } from "./components/LibraryView";
 import { ReaderView } from "./components/ReaderView";
 import { DeviceSetupModal } from "./components/DeviceSetupModal";
+import { BrandMark } from "./components/BrandMark";
 import {
   getDeviceReadinessSnapshot,
   shouldAutoOpenDeviceSetup,
@@ -264,8 +265,14 @@ export default function App() {
 
   if (isLoadingLibrary) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#EEF1F5] dark:bg-[#0D1117] text-slate-600 dark:text-slate-400 text-sm">
-        Loading library...
+      <div className="min-h-screen app-ambient-canvas flex flex-col items-center justify-center gap-3 text-[#14171A] dark:text-slate-200">
+        <BrandMark size={48} className="shadow-sm rounded-xl" />
+        <div className="text-base font-bold tracking-tight">
+          KitabSuno
+        </div>
+        <div className="text-xs text-slate-600 dark:text-slate-400">
+          Preparing your library...
+        </div>
       </div>
     );
   }

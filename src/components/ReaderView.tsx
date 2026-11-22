@@ -73,6 +73,7 @@ import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
 import { useOnlineStatus } from "../lib/usePwa";
 import { exportBookDocument } from "../lib/storage";
 import { dismissVoiceHint, isVoiceHintDismissed } from "../lib/deviceReadiness";
+import { BrandMark } from "./BrandMark";
 
 interface ReaderViewProps {
   book: Book;
@@ -1605,14 +1606,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const leftSidebarContent = (
     <div className="flex flex-col h-full min-h-0">
-      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 flex-1">
+      <div className="p-2.5 border-b border-[#E5E0D5] dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-[#EFEBE0] dark:bg-slate-800 flex-1">
           <button
             type="button"
             onClick={() => setLeftPaneTab("pages")}
-            className={`min-h-[32px] px-2 rounded-md text-xs font-medium transition-colors ${
+            className={`min-h-[32px] px-2.5 rounded-full text-xs font-medium transition-colors ${
               leftPaneTab === "pages"
-                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
                 : "text-slate-600 dark:text-slate-400"
             }`}
           >
@@ -1621,9 +1622,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <button
             type="button"
             onClick={() => setLeftPaneTab("find")}
-            className={`min-h-[32px] px-2 rounded-md text-xs font-medium transition-colors ${
+            className={`min-h-[32px] px-2.5 rounded-full text-xs font-medium transition-colors ${
               leftPaneTab === "find"
-                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
                 : "text-slate-600 dark:text-slate-400"
             }`}
           >
@@ -1635,7 +1636,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           type="button"
           onClick={() => setShowLeftPane(false)}
           aria-label="Close pages sidebar"
-          className="lg:hidden min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+          className="lg:hidden min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full text-slate-600 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
         >
           <X className="w-4 h-4" />
         </button>
@@ -1647,10 +1648,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <button
               type="button"
               onClick={() => setShowBookmarkedOnly((v) => !v)}
-              className={`w-full min-h-[32px] px-2.5 rounded-md border text-xs font-medium flex items-center justify-between transition-colors ${
+              className={`w-full min-h-[34px] px-3 rounded-full border text-xs font-medium flex items-center justify-between transition-colors ${
                 showBookmarkedOnly
-                  ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300"
-                  : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
+                  ? "border-[#D9EC45] bg-[#E5F463] text-[#14171A] font-semibold"
+                  : "border-[#E5E0D5] dark:border-slate-800 text-slate-700 dark:text-slate-300 bg-[#FCFBF7] dark:bg-[#151A20]"
               }`}
             >
               <span>Bookmarked Pages</span>
@@ -1681,13 +1682,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     setShowLeftPane(false);
                   }
                 }}
-                className={`w-full text-left rounded-lg border p-2 transition-colors flex flex-col gap-1.5 ${
+                className={`w-full text-left rounded-2xl border p-2 transition-colors flex flex-col gap-1.5 ${
                   isActive
-                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/35 dark:border-teal-400"
-                    : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10151D] hover:border-slate-300 dark:hover:border-slate-700"
+                    ? "border-[#14171A] dark:border-[#E5F463] bg-[#E5F463]/35 dark:bg-[#E5F463]/15"
+                    : "border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#10151D] hover:border-[#CFC8B8] dark:hover:border-slate-700"
                 }`}
               >
-                <div className="w-full h-24 rounded-sm overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181F2A] flex items-center justify-center p-2">
+                <div className="w-full h-24 rounded-xl overflow-hidden border border-[#E5E0D5] dark:border-slate-800 bg-white dark:bg-[#181F2A] flex items-center justify-center p-2">
                   {thumbImg ? (
                     <img
                       src={thumbImg}
@@ -1711,13 +1712,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <span
                     className={`font-mono-tabular font-semibold flex items-center gap-1 ${
                       isActive
-                        ? "text-teal-800 dark:text-teal-300"
+                        ? "text-[#14171A] dark:text-[#E5F463]"
                         : "text-slate-700 dark:text-slate-300"
                     }`}
                   >
                     <span>Page {pg.pageNumber}</span>
                     {isBookmarked && (
-                      <Bookmark className="w-3 h-3 fill-current text-teal-700 dark:text-teal-400" />
+                      <Bookmark className="w-3 h-3 fill-current text-[#14171A] dark:text-[#E5F463]" />
                     )}
                   </span>
                   <span className="text-slate-500 dark:text-slate-400">
@@ -1731,14 +1732,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       ) : (
         <div className="flex-1 flex flex-col min-h-0 p-2.5 space-y-2.5">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               dir="auto"
               value={findQuery}
               onChange={(e) => setFindQuery(e.target.value)}
               placeholder="Search in book..."
-              className="w-full min-h-[38px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-xs focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+              className="w-full min-h-[38px] pl-8 pr-3 rounded-full border border-[#E5E0D5] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#0D1117] text-xs focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
             />
           </div>
 
@@ -1762,13 +1763,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       setShowLeftPane(false);
                     }
                   }}
-                  className={`w-full text-left p-2.5 rounded-lg border text-xs space-y-1 transition-colors ${
+                  className={`w-full text-left p-2.5 rounded-2xl border text-xs space-y-1 transition-colors ${
                     res.pageIndex === currentPageIndex
-                      ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/35"
-                      : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10151D] hover:border-slate-300 dark:hover:border-slate-700"
+                      ? "border-[#14171A] dark:border-[#E5F463] bg-[#E5F463]/35 dark:bg-[#E5F463]/15"
+                      : "border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#10151D] hover:border-[#CFC8B8] dark:hover:border-slate-700"
                   }`}
                 >
-                  <div className="font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
+                  <div className="font-mono-tabular font-semibold text-[#14171A] dark:text-[#E5F463]">
                     Page {res.pageNumber}
                   </div>
                   <p
@@ -1787,11 +1788,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
 
   return (
-    <div className="h-dvh flex flex-col overflow-hidden bg-[#E6EAF0] dark:bg-[#090D12] text-slate-900 dark:text-slate-100">
+    <div className="h-dvh flex flex-col overflow-hidden app-ambient-canvas text-[#14171A] dark:text-slate-100">
       {/* Adobe / WPS Top Document Bar + Action Ribbon */}
-      <header className="shrink-0 z-30 bg-white dark:bg-[#141922] border-b border-slate-200 dark:border-slate-800">
-        {/* Primary Row (44px mobile, 46px desktop) */}
-        <div className="h-11 px-2 sm:px-4 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80">
+      <header className="shrink-0 z-30 bg-[#FAF8F2]/95 dark:bg-[#13171C]/95 backdrop-blur-md border-b border-[#E5E0D5] dark:border-slate-800">
+        {/* Primary Row (48px) */}
+        <div className="h-12 px-2.5 sm:px-4 flex items-center justify-between gap-2 border-b border-[#ECE7DC] dark:border-slate-800/80">
           <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
@@ -1799,15 +1800,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ttsRef.current?.pause();
                 onBackToLibrary();
               }}
-              aria-label="Back to library"
-              className="min-h-[38px] px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+              aria-label="Back to KitabSuno library"
+              className="min-h-[38px] px-2.5 rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[#14171A] dark:text-slate-200 flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span className="hidden sm:inline">Library</span>
+              <BrandMark size={20} className="rounded-md hidden sm:block" />
+              <span className="hidden sm:inline font-semibold text-[#14171A] dark:text-white">
+                KitabSuno
+              </span>
             </button>
 
             <span
-              className="hidden sm:inline-block h-4 w-px bg-slate-200 dark:bg-slate-700 shrink-0"
+              className="hidden sm:inline-block h-4 w-px bg-[#DFD9CB] dark:bg-slate-700 shrink-0"
               aria-hidden="true"
             />
 
@@ -1816,10 +1820,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               onClick={() => setShowLeftPane((v) => !v)}
               aria-label="Toggle pages and find sidebar"
               title="Pages & Find"
-              className={`md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+              className={`md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full transition-colors shrink-0 ${
                 showLeftPane
-                  ? "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  ? "bg-[#E5F463] text-[#14171A]"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
               }`}
             >
               <PanelLeft className="w-4 h-4" />
@@ -1827,7 +1831,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             <h1
               dir="auto"
-              className="text-xs sm:text-sm font-semibold truncate text-slate-900 dark:text-white px-1"
+              className="text-xs sm:text-sm font-semibold truncate text-[#14171A] dark:text-white px-1"
             >
               {book.title}
             </h1>
@@ -1841,7 +1845,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
               ·
             </span>
-            <span className="hidden md:inline text-xs font-mono-tabular text-teal-700 dark:text-teal-400 font-medium whitespace-nowrap shrink-0">
+            <span className="hidden md:inline text-xs font-mono-tabular text-[#14171A] dark:text-[#E5F463] font-semibold whitespace-nowrap shrink-0">
               {bookProgressPct}%
             </span>
           </div>
@@ -1858,7 +1862,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       effectiveViewMode === "original" ? "text" : "original",
                   })
                 }
-                className="md:hidden min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1B222C] text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+                className="md:hidden min-h-[36px] px-3 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white dark:bg-[#1B222C] text-xs font-medium flex items-center gap-1 whitespace-nowrap"
               >
                 {effectiveViewMode === "original" ? (
                   <>
@@ -1884,10 +1888,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   : "Bookmark current page"
               }
               title="Bookmark Page (B)"
-              className={`min-h-[38px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              className={`min-h-[38px] px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                 isCurrentPageBookmarked
-                  ? "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
-                  : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                  : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
               }`}
             >
               <Bookmark
@@ -1908,7 +1912,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               }}
               aria-label="Edit text or re-scan OCR"
               title="Edit Text & OCR"
-              className="min-h-[38px] px-2.5 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
+              className="min-h-[38px] px-3 rounded-full text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
             >
               <Edit3 className="w-4 h-4" />
               <span className="hidden sm:inline">Edit / OCR</span>
@@ -1920,7 +1924,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onClick={() => onOpenDeviceSetup("permissions")}
                 aria-label="Device Setup and Voice Packs"
                 title="Device Permissions & Language Voices"
-                className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
               >
                 <Smartphone className="w-4 h-4" />
               </button>
@@ -1931,7 +1935,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               onClick={() => setComplianceTab("accessibility")}
               aria-label="Accessibility and Compliance"
               title="Accessibility, Privacy & Shortcuts (?)"
-              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
             >
               <ShieldCheck className="w-4 h-4" />
             </button>
@@ -1949,7 +1953,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   ? "Switch to light mode"
                   : "Switch to dark mode"
               }
-              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
             >
               {settings.theme === "dark" ? (
                 <Sun className="w-4 h-4" />
@@ -1963,10 +1967,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               onClick={() => setShowInspector((v) => !v)}
               aria-label="Toggle reader and voice inspector"
               title="Reader & Voice Settings"
-              className={`min-h-[38px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              className={`min-h-[38px] px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                 showInspector
-                  ? "bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300"
-                  : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] font-semibold"
+                  : "text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
               }`}
             >
               <SlidersHorizontal className="w-4 h-4 md:hidden" />
@@ -1976,18 +1980,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
 
-        {/* Desktop & Tablet Adobe/WPS Action Ribbon (42px) */}
-        <div className="hidden md:flex h-[42px] px-4 items-center justify-between gap-3 bg-[#F8FAFC] dark:bg-[#10151D] overflow-x-auto desk-scroll">
+        {/* Desktop & Tablet Adobe/WPS Action Ribbon (44px) */}
+        <div className="hidden md:flex h-[44px] px-4 items-center justify-between gap-3 bg-[#F4F0E6]/85 dark:bg-[#10151D] overflow-x-auto desk-scroll">
           {/* Left: Sidebar Toggle + Page Jump */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setShowLeftPane((v) => !v)}
               aria-label="Toggle thumbnails and find pane"
-              className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`min-h-[32px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 showLeftPane
-                  ? "bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700"
-                  : "text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                  ? "bg-[#FCFBF7] dark:bg-slate-800 text-[#14171A] dark:text-[#E5F463] border border-[#DDD7C8] dark:border-slate-700 font-semibold"
+                  : "text-slate-700 dark:text-slate-300 hover:bg-[#E8E3D6]/70 dark:hover:bg-slate-800"
               }`}
             >
               <PanelLeft className="w-3.5 h-3.5" />
@@ -1995,13 +1999,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
 
             {localPages.length > 1 && (
-              <div className="flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-1 pl-2 border-l border-[#DFD9CB] dark:border-slate-800">
                 <button
                   type="button"
                   disabled={currentPageIndex === 0}
                   onClick={() => handleGoToPage(currentPageIndex - 1)}
                   aria-label="Previous page"
-                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-35"
+                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800 disabled:opacity-35"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -2030,7 +2034,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       }
                     }}
                     aria-label="Current page number"
-                    className="w-12 h-7 px-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-center text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                    className="w-12 h-7 px-1.5 rounded-full border border-[#DDD7C8] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#141922] text-center text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
                   />
                   <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
                     / {localPages.length}
@@ -2041,7 +2045,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   disabled={currentPageIndex >= localPages.length - 1}
                   onClick={() => handleGoToPage(currentPageIndex + 1)}
                   aria-label="Next page"
-                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-35"
+                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800 disabled:opacity-35"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -2052,7 +2056,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           {/* Center: View Mode Switcher + Typography Stepper */}
           <div className="flex items-center gap-3 shrink-0">
             {hasOriginalVisual && (
-              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-800/90">
+              <div className="flex items-center gap-0.5 p-1 rounded-full bg-[#E8E3D6]/85 dark:bg-slate-800/90">
                 <button
                   type="button"
                   onClick={() =>
@@ -2061,10 +2065,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       preferredViewMode: "original",
                     })
                   }
-                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  className={`min-h-[28px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                     effectiveViewMode === "original"
-                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                      : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
                   }`}
                 >
                   <Eye className="w-3.5 h-3.5" />
@@ -2075,10 +2079,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onClick={() =>
                     onUpdateSettings({ ...settings, preferredViewMode: "text" })
                   }
-                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  className={`min-h-[28px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                     effectiveViewMode === "text"
-                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                      : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
                   }`}
                 >
                   <FileText className="w-3.5 h-3.5" />
@@ -2089,10 +2093,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onClick={() =>
                     onUpdateSettings({ ...settings, preferredViewMode: "split" })
                   }
-                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  className={`min-h-[28px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                     effectiveViewMode === "split"
-                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                      : "text-slate-600 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
                   }`}
                 >
                   <Columns2 className="w-3.5 h-3.5" />
@@ -2101,7 +2105,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-1 pl-2 border-l border-[#DFD9CB] dark:border-slate-800">
               <button
                 type="button"
                 onClick={() =>
@@ -2111,11 +2115,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   })
                 }
                 aria-label="Decrease text size"
-                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
-              <span className="text-xs font-mono-tabular text-slate-600 dark:text-slate-300 w-9 text-center">
+              <span className="text-xs font-mono-tabular text-slate-700 dark:text-slate-300 w-9 text-center">
                 {settings.fontSize}px
               </span>
               <button
@@ -2127,7 +2131,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   })
                 }
                 aria-label="Increase text size"
-                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-[#E8E3D6]/80 dark:hover:bg-slate-800"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -2141,7 +2145,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       settings.urduFont === "nastaliq" ? "naskh" : "nastaliq",
                   })
                 }
-                className="ml-1 min-h-[28px] px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141922] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                className="ml-1 min-h-[28px] px-2.5 rounded-full border border-[#DDD7C8] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#141922] text-[11px] font-medium text-[#14171A] dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 {settings.urduFont === "nastaliq" ? "Nastaliq" : "Naskh"}
               </button>
@@ -2162,7 +2166,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       ? schedulerRef.current?.resume()
                       : schedulerRef.current?.pause()
                   }
-                  className="min-h-[26px] px-2 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-[11px] font-medium whitespace-nowrap"
+                  className="min-h-[28px] px-3 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] text-[11px] font-medium whitespace-nowrap"
                 >
                   {ocrStatus.isPaused ? "Resume" : "Pause"}
                 </button>
@@ -2180,7 +2184,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {/* Desktop Left Thumbnails / Find Sidebar */}
         {showLeftPane && (
-          <aside className="hidden lg:flex w-60 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-[#141922] flex-col min-h-0">
+          <aside className="hidden lg:flex w-60 shrink-0 border-r border-[#E5E0D5] dark:border-slate-800 bg-[#FAF7F0] dark:bg-[#13171C] flex-col min-h-0">
             {leftSidebarContent}
           </aside>
         )}
@@ -2193,7 +2197,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           >
             <aside
               onClick={(e) => e.stopPropagation()}
-              className="w-72 max-w-[85vw] h-full bg-[#F8FAFC] dark:bg-[#141922] border-r border-slate-200 dark:border-slate-800 shadow-xl flex flex-col"
+              className="w-72 max-w-[85vw] h-full bg-[#FAF7F0] dark:bg-[#13171C] border-r border-[#E5E0D5] dark:border-slate-800 shadow-xl flex flex-col"
             >
               {leftSidebarContent}
             </aside>
@@ -2435,15 +2439,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     {effectiveViewMode === "original" && (
                       <section
                         aria-label="Synchronized reading caption"
-                        className="rounded-md border border-slate-300/90 dark:border-slate-700/80 bg-white dark:bg-[#141922] shadow-[0_2px_12px_rgba(15,23,42,0.06)] p-4 sm:p-5 space-y-2.5"
+                        className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#151A20] shadow-[0_6px_24px_rgba(20,23,26,0.06)] p-4 sm:p-5 space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          <span className="font-semibold text-[#14171A] dark:text-slate-200">
                             {isCurrentPageLoadingOcr
                               ? "Extracting text for audio sync..."
                               : isPlaying
-                                ? "Reading Aloud"
-                                : "Tap any word to listen from there"}
+                                ? "Transcript · Reading Aloud"
+                                : "Transcript · Tap any word to listen"}
                           </span>
                           <div className="flex items-center gap-1.5">
                             {activeWordToken && !isCurrentPageLoadingOcr && (
@@ -2455,7 +2459,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   setShowInspector(true);
                                 }}
                                 title="Fix pronunciation or language for selected word"
-                                className="min-h-[30px] px-2 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium text-teal-700 dark:text-teal-400 flex items-center gap-1 whitespace-nowrap"
+                                className="min-h-[30px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[11px] font-medium text-[#14171A] dark:text-[#E5F463] flex items-center gap-1 whitespace-nowrap"
                               >
                                 <Brain className="w-3 h-3" />
                                 <span>Teach Word</span>
@@ -2478,7 +2482,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   }
                                 }}
                                 aria-label="Previous sentence"
-                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
                               >
                                 <ChevronLeft className="w-4 h-4" />
                               </button>
@@ -2504,7 +2508,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   }
                                 }}
                                 aria-label="Next sentence"
-                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
                               >
                                 <ChevronRight className="w-4 h-4" />
                               </button>
@@ -2515,7 +2519,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                         {isCurrentPageLoadingOcr ? (
                           <div className="flex items-center gap-2 py-2 text-xs text-slate-500 dark:text-slate-400">
-                            <Loader2 className="w-4 h-4 animate-spin text-teal-700 dark:text-teal-400" />
+                            <Loader2 className="w-4 h-4 animate-spin text-[#14171A] dark:text-[#E5F463]" />
                             <span>
                               Extracting Nastaliq/Arabic/English text in the
                               background...
@@ -2530,7 +2534,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             className={`${getParagraphFontClass(
                               activeSentence.language,
                               activeSentence.dir
-                            )} text-slate-900 dark:text-slate-100`}
+                            )} text-[#14171A] dark:text-slate-100`}
                           >
                             {activeSentence.words.map((word) => {
                               const isWordActive =
@@ -2567,10 +2571,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                         );
                                       }
                                     }}
-                                    className={`word-token cursor-pointer px-1 py-0.5 select-text ${
+                                    className={`word-token cursor-pointer px-1.5 py-0.5 rounded-md select-text ${
                                       isWordActive
-                                        ? "bg-teal-700 text-white dark:bg-teal-400 dark:text-slate-950 font-medium"
-                                        : "hover:bg-slate-200/70 dark:hover:bg-slate-800/80"
+                                        ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                                        : "hover:bg-[#EFEBE0] dark:hover:bg-slate-800/80"
                                     }`}
                                   >
                                     {word.text}
@@ -2588,13 +2592,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               {(effectiveViewMode === "text" ||
                 effectiveViewMode === "split") && (
                 <div
-                  className={`relative rounded-md overflow-clip border px-6 sm:px-11 py-7 sm:py-10 min-h-[560px] ${
+                  className={`relative rounded-2xl overflow-clip border px-6 sm:px-11 py-7 sm:py-10 min-h-[560px] ${
                     settings.readingSurface === "sepia"
                       ? "border-[#D9CCB4] dark:border-[#3A3124] bg-[#F8F1E3] dark:bg-[#1E1912] text-[#2D2418] dark:text-[#EDE2D0]"
                       : settings.readingSurface === "high-contrast"
                         ? "border-slate-900 dark:border-white bg-white dark:bg-black text-black dark:text-white"
-                        : "border-slate-300/90 dark:border-slate-700/80 bg-white dark:bg-[#141922] text-slate-900 dark:text-slate-100"
-                  } shadow-[0_2px_16px_rgba(15,23,42,0.08)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)]`}
+                        : "border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#151A20] text-[#14171A] dark:text-slate-100"
+                  } shadow-[0_6px_28px_rgba(20,23,26,0.06)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.45)]`}
                 >
                   {hasOriginalVisual && (
                     <BackgroundPageCanvas
@@ -2607,7 +2611,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                   <div className="relative z-10">
                     {/* Subtle Paper Header */}
-                    <div className="flex items-center justify-between gap-2 pb-4 mb-6 border-b border-slate-100 dark:border-slate-800 text-xs text-slate-400 dark:text-slate-500">
+                    <div className="flex items-center justify-between gap-2 pb-4 mb-6 border-b border-[#ECE7DC] dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                       <span className="font-mono-tabular">
                         Page {currentPage?.pageNumber || 1}
                       </span>
@@ -2621,7 +2625,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               setShowInspector(true);
                             }}
                             title="Teach pronunciation for selected word"
-                            className="min-h-[28px] px-2 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium text-teal-700 dark:text-teal-400 flex items-center gap-1 whitespace-nowrap"
+                            className="min-h-[28px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[11px] font-medium text-[#14171A] dark:text-[#E5F463] flex items-center gap-1 whitespace-nowrap"
                           >
                             <Brain className="w-3 h-3" />
                             <span>Teach Word</span>
@@ -2635,7 +2639,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                     {isCurrentPageLoadingOcr ? (
                       <div className="py-16 text-center space-y-3">
-                        <Loader2 className="w-7 h-7 mx-auto animate-spin text-teal-700 dark:text-teal-400" />
+                        <Loader2 className="w-7 h-7 mx-auto animate-spin text-[#14171A] dark:text-[#E5F463]" />
                         <p className="text-sm font-semibold">
                           Reading Page {currentPage?.pageNumber} with OCR...
                         </p>
@@ -2720,7 +2724,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                     key={sentence.id}
                                     className={`rounded-md px-0.5 py-0.5 transition-opacity ${
                                       isSentenceActive
-                                        ? "bg-teal-600/[0.06] dark:bg-teal-400/[0.08]"
+                                        ? "bg-[#E5F463]/20 dark:bg-[#E5F463]/10"
                                         : dimByFocusRuler
                                           ? "opacity-45"
                                           : ""
@@ -2769,10 +2773,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                                 );
                                               }
                                             }}
-                                            className={`word-token cursor-pointer px-1 py-0.5 select-text ${
+                                            className={`word-token cursor-pointer px-1.5 py-0.5 rounded-md select-text ${
                                               isWordActive
-                                                ? "bg-teal-700 text-white dark:bg-teal-400 dark:text-slate-950 font-medium"
-                                                : "hover:bg-slate-200/70 dark:hover:bg-slate-800/80"
+                                                ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                                                : "hover:bg-[#EFEBE0] dark:hover:bg-slate-800/80"
                                             }`}
                                           >
                                             {word.text}
@@ -2800,7 +2804,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   type="button"
                   disabled={currentPageIndex === 0}
                   onClick={() => handleGoToPage(currentPageIndex - 1)}
-                  className="min-h-[42px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  className="min-h-[42px] px-4 rounded-full border border-[#DFD9CB] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#151A20] text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   <span>Previous Page</span>
@@ -2812,7 +2816,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   type="button"
                   disabled={currentPageIndex >= localPages.length - 1}
                   onClick={() => handleGoToPage(currentPageIndex + 1)}
-                  className="min-h-[42px] px-4 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:bg-slate-800 dark:hover:bg-white transition-colors"
+                  className="min-h-[42px] px-4 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:opacity-90 transition-opacity"
                 >
                   <span>Next Page</span>
                   <ChevronRight className="w-4 h-4" />
@@ -2824,7 +2828,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
         {/* Desktop Right Docked Inspector Panel */}
         {showInspector && (
-          <aside className="hidden lg:flex w-[340px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] flex-col min-h-0">
+          <aside className="hidden lg:flex w-[340px] shrink-0 border-l border-[#E5E0D5] dark:border-slate-800 bg-[#FAF7F0] dark:bg-[#13171C] flex-col min-h-0">
             <div className="flex-1 overflow-y-auto desk-scroll p-5">
               {inspectorBody}
             </div>
@@ -2838,18 +2842,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <button
             type="button"
             onClick={handleJumpToCenter}
-            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-xs font-semibold shadow-lg transition-transform active:scale-95"
+            className="min-h-[38px] px-4 py-1.5 rounded-full bg-[#E5F463] text-[#14171A] text-xs font-semibold shadow-lg transition-transform active:scale-95"
           >
             Follow Reading
           </button>
         </div>
       )}
 
-      {/* Docked Audio Transport & Status Bar (52px, never overlaps text) */}
-      <footer className="shrink-0 z-30 bg-white dark:bg-[#141922] border-t border-slate-200 dark:border-slate-800 pb-safe">
-        <div className="relative w-full h-1.5 bg-slate-200 dark:bg-slate-800">
+      {/* Docked Audio Transport & Status Bar */}
+      <footer className="shrink-0 z-30 bg-[#FAF8F2]/95 dark:bg-[#13171C]/95 backdrop-blur-md border-t border-[#E5E0D5] dark:border-slate-800 pb-safe">
+        <div className="relative w-full h-1.5 bg-[#E6E0D3] dark:bg-slate-800">
           <div
-            className="absolute inset-y-0 left-0 bg-teal-600 dark:bg-teal-400 transition-all duration-150"
+            className="absolute inset-y-0 left-0 bg-[#14171A] dark:bg-[#E5F463] transition-all duration-150"
             style={{ width: `${pageProgressPct}%` }}
           />
           <input
@@ -2863,13 +2867,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           />
         </div>
 
-        <div className="h-[50px] px-3 sm:px-5 flex items-center justify-between gap-2">
+        <div className="h-[56px] px-3 sm:px-5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={handleCycleSpeed}
               aria-label="Playback speed"
-              className="min-h-[38px] min-w-[48px] px-2 rounded-lg text-xs font-semibold font-mono-tabular text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="min-h-[36px] min-w-[50px] px-3 rounded-full bg-[#EFEBE0] dark:bg-slate-800 text-xs font-semibold font-mono-tabular text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors"
             >
               {settings.playbackRate.toFixed(
                 settings.playbackRate % 1 === 0 ? 1 : 2
@@ -2889,7 +2893,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               type="button"
               onClick={() => ttsRef.current?.skipSeconds(-10)}
               aria-label="Rewind 10 seconds"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-[#EFEBE0]/80 dark:bg-slate-800/80 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors relative"
             >
               <RotateCcw className="w-4 h-4" />
               <span className="text-[8px] font-bold font-mono-tabular absolute mt-0.5">
@@ -2910,7 +2914,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ttsRef.current?.togglePlayPause();
               }}
               aria-label={isPlaying ? "Pause reading" : "Play reading"}
-              className="w-10 h-10 rounded-full bg-teal-700 hover:bg-teal-800 dark:bg-teal-400 dark:hover:bg-teal-300 text-white dark:text-slate-950 flex items-center justify-center shadow-xs active:scale-95 transition-transform disabled:opacity-50"
+              className="w-11 h-11 rounded-full bg-[#E5F463] hover:bg-[#D9EC45] text-[#14171A] flex items-center justify-center shadow-sm active:scale-95 transition-transform disabled:opacity-50"
             >
               {isLoadingAudio ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -2925,7 +2929,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               type="button"
               onClick={() => ttsRef.current?.skipSeconds(10)}
               aria-label="Forward 10 seconds"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-[#EFEBE0]/80 dark:bg-slate-800/80 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors relative"
             >
               <RotateCw className="w-4 h-4" />
               <span className="text-[8px] font-bold font-mono-tabular absolute mt-0.5">
@@ -2938,9 +2942,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             type="button"
             onClick={() => setShowInspector((v) => !v)}
             aria-label="Voice engine settings"
-            className="min-h-[38px] px-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            className="min-h-[36px] px-3 rounded-full bg-[#EFEBE0] dark:bg-slate-800 text-xs font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
-            <Volume2 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <Volume2 className="w-4 h-4 text-[#14171A] dark:text-[#E5F463]" />
             <span className="hidden sm:inline">
               {settings.voiceMode === "studio"
                 ? `Cloud · ${settings.studioVoice}`
@@ -2964,9 +2968,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
           >
-            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+            <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             {inspectorBody}
           </div>
         </div>

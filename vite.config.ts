@@ -18,6 +18,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'og-cover.png',
         ],
         manifest: {
           id: '/',
@@ -39,6 +40,13 @@ export default defineConfig(() => {
               name: 'Open Document Library',
               short_name: 'Library',
               url: '/',
+              icons: [
+                {
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+              ],
             },
           ],
           icons: [

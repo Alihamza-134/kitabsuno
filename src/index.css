@@ -3,7 +3,7 @@
 
 @layer base {
   :root {
-    --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-ui: "Outfit", system-ui, -apple-system, sans-serif;
     --font-serif-en: "Lora", Georgia, serif;
     --font-urdu-nastaliq: "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif;
     --font-arabic-naskh: "Noto Naskh Arabic", serif;
@@ -21,8 +21,21 @@
   }
 
   .dark :focus-visible {
-    outline-color: #2dd4bf;
+    outline-color: #e5f463;
   }
+}
+
+.app-ambient-canvas {
+  background:
+    radial-gradient(900px circle at 12% 0%, rgba(246, 241, 224, 0.95), transparent 65%),
+    radial-gradient(800px circle at 92% 96%, rgba(196, 220, 212, 0.72), transparent 60%),
+    #f6f3eb;
+}
+
+.dark .app-ambient-canvas {
+  background:
+    radial-gradient(850px circle at 15% 0%, rgba(22, 42, 39, 0.35), transparent 60%),
+    #0e1114;
 }
 
 .skip-to-content {

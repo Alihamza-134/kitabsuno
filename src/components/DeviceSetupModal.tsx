@@ -28,6 +28,7 @@ import {
   type DeviceReadinessSnapshot,
 } from "../lib/deviceReadiness";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
+import { BrandMark } from "./BrandMark";
 
 interface DeviceSetupModalProps {
   isOpen: boolean;
@@ -266,9 +267,7 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800/70 flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5 text-teal-700 dark:text-teal-400" />
-            </div>
+            <BrandMark size={40} className="rounded-xl shadow-xs mt-0.5" />
             <div className="min-w-0">
               <h2
                 id="device-setup-title"
