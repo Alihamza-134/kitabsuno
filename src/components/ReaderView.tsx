@@ -50,6 +50,7 @@ import type {
   DeviceVoiceStatus,
   LineSpacingMode,
   MonolingualCode,
+  PageBookmark,
   PageWidthMode,
   ReaderSettings,
   ReadingProgress,
@@ -77,6 +78,7 @@ import { BrandMark } from "./BrandMark";
 
 interface ReaderViewProps {
   book: Book;
+  initialPageNumber?: number;
   settings: ReaderSettings;
   onUpdateSettings: (next: ReaderSettings) => void;
   onBackToLibrary: () => void;
@@ -87,8 +89,21 @@ interface ReaderViewProps {
 
 const SPEED_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+function resolveInitialPageIndex(book: Book, initialPageNumber?: number): number {
+  if (typeof initialPageNumber === "number" && Number.isFinite(initialPageNumber)) {
+    const byNum = book.pages.findIndex((p) => p.pageNumber === initialPageNumber);
+    if (byNum >= 0) return byNum;
+    return Math.max(0, Math.min(book.pages.length - 1, initialPageNumber - 1));
+  }
+  return Math.min(
+    book.lastRead?.pageIndex || 0,
+    Math.max(0, book.pages.length - 1)
+  );
+}
+
 export const ReaderView: React.FC<ReaderViewProps> = ({
   book,
+  initialPageNumber,
   settings,
   onUpdateSettings,
   onBackToLibrary,
@@ -97,11 +112,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onOpenDeviceSetup,
 }) => {
   const [localPages, setLocalPages] = useState<BookPage[]>(book.pages);
-  const [currentPageIndex, setCurrentPageIndex] = useState(
-    Math.min(
-      book.lastRead?.pageIndex || 0,
-      Math.max(0, book.pages.length - 1)
-    )
+  const [currentPageIndex, setCurrentPageIndex] = useState(() =>
+    resolveInitialPageIndex(book, initialPageNumber)
   );
 
   const currentPage = localPages[currentPageIndex] || localPages[0];
@@ -126,10 +138,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [activeSentenceIdx, setActiveSentenceIdx] = useState(
-    book.lastRead?.sentenceIndex || 0
+    initialPageNumber !== undefined ? 0 : book.lastRead?.sentenceIndex || 0
   );
   const [activeWordIdx, setActiveWordIdx] = useState(
-    book.lastRead?.wordIndexInSentence || 0
+    initialPageNumber !== undefined ? 0 : book.lastRead?.wordIndexInSentence || 0
   );
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<DeviceVoiceStatus>(() =>
@@ -165,6 +177,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [srAnnouncement, setSrAnnouncement] = useState("");
   const [voiceHintDismissedTick, setVoiceHintDismissedTick] = useState(0);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showBookmarkModal, setShowBookmarkModal] = useState(false);
+  const [bookmarkLabelInput, setBookmarkLabelInput] = useState("");
   const [jumpInput, setJumpInput] = useState(String(currentPageIndex + 1));
 
   const [editedPages, setEditedPages] = useState<BookPage[]>(book.pages);
@@ -193,6 +207,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
   const manualScrollTimerRef = useRef<number | null>(null);
   const deskScrollRef = useRef<HTMLDivElement | null>(null);
+  const transcriptStripRef = useRef<HTMLDivElement | null>(null);
   const ttsRef = useRef<HybridTtsController | null>(null);
   const schedulerRef = useRef<PdfOcrScheduler | null>(null);
   const progressTimerRef = useRef<number | null>(null);
@@ -233,17 +248,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       .catch(() => {});
   }, []);
 
-  // Sync pages when opening a different book
+  // Sync pages when opening a different book or jumping to a bookmarked page
   useEffect(() => {
     setLocalPages(book.pages);
     setEditedPages(book.pages);
-    const startPage = Math.min(
-      book.lastRead?.pageIndex || 0,
-      Math.max(0, book.pages.length - 1)
-    );
+    const startPage = resolveInitialPageIndex(book, initialPageNumber);
     setCurrentPageIndex(startPage);
     setEditingPageIdx(startPage);
-  }, [book.id]);
+    if (initialPageNumber !== undefined) {
+      setActiveSentenceIdx(0);
+      setActiveWordIdx(0);
+    }
+  }, [book.id, initialPageNumber]);
 
   // Background Priority + Batched OCR Scheduler for scanned PDFs
   useEffect(() => {
@@ -650,28 +666,97 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const currentPageNum = currentPage?.pageNumber || currentPageIndex + 1;
+  const bookmarkItemsMap = useMemo(() => {
+    const map = new Map<number, PageBookmark>();
+    for (const item of book.bookmarkItems || []) {
+      map.set(item.pageNumber, item);
+    }
+    for (const pgNum of book.bookmarks || []) {
+      if (!map.has(pgNum)) {
+        const pg = localPages.find((p) => p.pageNumber === pgNum);
+        map.set(pgNum, {
+          pageNumber: pgNum,
+          excerpt: (pg?.text || "").replace(/\s+/g, " ").trim().slice(0, 140),
+          createdAt: book.updatedAt || book.createdAt,
+        });
+      }
+    }
+    return map;
+  }, [book.bookmarkItems, book.bookmarks, book.updatedAt, book.createdAt, localPages]);
+
   const bookmarksSet = useMemo(
-    () => new Set(book.bookmarks || []),
-    [book.bookmarks]
+    () => new Set<number>(Array.from(bookmarkItemsMap.keys())),
+    [bookmarkItemsMap]
   );
+  const currentBookmarkItem = bookmarkItemsMap.get(currentPageNum);
   const isCurrentPageBookmarked = bookmarksSet.has(currentPageNum);
 
-  const handleToggleBookmark = async () => {
-    const existing = book.bookmarks || [];
-    const next = existing.includes(currentPageNum)
-      ? existing.filter((n) => n !== currentPageNum)
-      : [...existing, currentPageNum].sort((a, b) => a - b);
+  const suggestBookmarkLabel = () => {
+    if (currentBookmarkItem?.label) return currentBookmarkItem.label;
+    const firstLine = (currentPage?.text || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 2);
+    if (firstLine && firstLine.length <= 64) return firstLine;
+    if (firstLine) return `${firstLine.slice(0, 58).trim()}...`;
+    return `Page ${currentPageNum}`;
+  };
+
+  const savePageBookmark = async (customLabel?: string) => {
+    const trimmed = (customLabel || "").trim();
+    const excerpt = (currentPage?.text || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 150);
+    const nextMap = new Map(bookmarkItemsMap);
+    nextMap.set(currentPageNum, {
+      pageNumber: currentPageNum,
+      label: trimmed || `Page ${currentPageNum}`,
+      excerpt,
+      createdAt: currentBookmarkItem?.createdAt || Date.now(),
+    });
+    const nextItems = Array.from(nextMap.values()).sort(
+      (a, b) => a.pageNumber - b.pageNumber
+    );
     await onUpdateBook({
       ...book,
       pages: localPagesRef.current,
-      bookmarks: next,
+      bookmarks: nextItems.map((i) => i.pageNumber),
+      bookmarkItems: nextItems,
       updatedAt: Date.now(),
     });
     setSrAnnouncement(
-      next.includes(currentPageNum)
-        ? `Bookmarked page ${currentPageNum}`
-        : `Removed bookmark from page ${currentPageNum}`
+      `Saved bookmark for page ${currentPageNum}${trimmed ? `: ${trimmed}` : ""}`
     );
+  };
+
+  const removePageBookmark = async (pageNum = currentPageNum) => {
+    const nextMap = new Map(bookmarkItemsMap);
+    nextMap.delete(pageNum);
+    const nextItems = Array.from(nextMap.values()).sort(
+      (a, b) => a.pageNumber - b.pageNumber
+    );
+    await onUpdateBook({
+      ...book,
+      pages: localPagesRef.current,
+      bookmarks: nextItems.map((i) => i.pageNumber),
+      bookmarkItems: nextItems,
+      updatedAt: Date.now(),
+    });
+    setSrAnnouncement(`Removed bookmark from page ${pageNum}`);
+  };
+
+  const handleToggleBookmark = async () => {
+    if (isCurrentPageBookmarked) {
+      await removePageBookmark(currentPageNum);
+    } else {
+      await savePageBookmark(suggestBookmarkLabel());
+    }
+  };
+
+  const openBookmarkModal = () => {
+    setBookmarkLabelInput(suggestBookmarkLabel());
+    setShowBookmarkModal(true);
   };
 
   // Keyboard shortcuts for desktop PDF reading & WCAG accessibility
@@ -685,6 +770,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         tag === "SELECT" ||
         target?.isContentEditable ||
         showEditModal ||
+        showBookmarkModal ||
         Boolean(complianceTab) ||
         Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
       ) {
@@ -714,7 +800,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showEditModal, complianceTab, currentPageNum, book.bookmarks]);
+  }, [
+    showEditModal,
+    showBookmarkModal,
+    complianceTab,
+    currentPageNum,
+    book.bookmarks,
+    book.bookmarkItems,
+  ]);
 
   const handleCycleSpeed = () => {
     const idx = SPEED_STEPS.indexOf(settings.playbackRate);
@@ -883,6 +976,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     : "text";
   const activeSentence =
     parsed.sentences[activeSentenceIdx] || parsed.sentences[0];
+
+  // Smooth horizontal follow-scroll for the single-line Transcript teleprompter strip
+  useEffect(() => {
+    if (effectiveViewMode !== "original" || !activeWordId) return;
+    const strip = transcriptStripRef.current;
+    if (!strip) return;
+    const el = strip.querySelector<HTMLElement>(
+      `[data-strip-word-id="${activeWordId}"]`
+    );
+    if (!el) return;
+    const stripRect = strip.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const stripCenter = stripRect.left + stripRect.width / 2;
+    const elCenter = elRect.left + elRect.width / 2;
+    const deltaX = elCenter - stripCenter;
+    if (Math.abs(deltaX) > 12) {
+      strip.scrollBy({
+        left: deltaX,
+        behavior: settings.reduceMotion ? "auto" : "smooth",
+      });
+    }
+  }, [activeWordId, activeSentenceIdx, effectiveViewMode, settings.reduceMotion]);
 
   const inspectorBody = (
     <div className="space-y-5">
@@ -1644,7 +1759,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {leftPaneTab === "pages" ? (
         <div className="flex-1 overflow-y-auto desk-scroll p-2.5 space-y-2">
-          {(book.bookmarks?.length || 0) > 0 && (
+          {bookmarksSet.size > 0 && (
             <button
               type="button"
               onClick={() => setShowBookmarkedOnly((v) => !v)}
@@ -1656,7 +1771,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               <span>Bookmarked Pages</span>
               <span className="font-mono-tabular">
-                {book.bookmarks?.length || 0}
+                {bookmarksSet.size}
               </span>
             </button>
           )}
@@ -1665,7 +1780,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               return null;
             }
             const isActive = idx === currentPageIndex;
-            const isBookmarked = bookmarksSet.has(pg.pageNumber);
+            const bmItem = bookmarkItemsMap.get(pg.pageNumber);
+            const isBookmarked = Boolean(bmItem);
             const thumbImg =
               pg.imageDataUrl || (idx === 0 ? book.coverDataUrl : undefined);
             const isOcrPending =
@@ -1725,6 +1841,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     {isOcrPending ? "OCR..." : pg.isScanned ? "Scan" : "Text"}
                   </span>
                 </div>
+                {bmItem?.label && bmItem.label !== `Page ${pg.pageNumber}` && (
+                  <p
+                    dir="auto"
+                    className="text-[11px] font-medium text-[#14171A] dark:text-slate-200 truncate px-0.5"
+                  >
+                    {bmItem.label}
+                  </p>
+                )}
               </button>
             );
           })}
@@ -1880,14 +2004,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             <button
               type="button"
-              onClick={() => void handleToggleBookmark()}
+              onClick={openBookmarkModal}
               aria-pressed={isCurrentPageBookmarked}
               aria-label={
                 isCurrentPageBookmarked
-                  ? "Remove page bookmark"
-                  : "Bookmark current page"
+                  ? "Edit or remove page bookmark"
+                  : "Bookmark current page or chapter"
               }
-              title="Bookmark Page (B)"
+              title="Bookmark Page / Chapter (B)"
               className={`min-h-[38px] px-3 rounded-full flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                 isCurrentPageBookmarked
                   ? "bg-[#E5F463] text-[#14171A] font-semibold"
@@ -1900,7 +2024,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 }`}
               />
               <span className="hidden md:inline">
-                {isCurrentPageBookmarked ? "Saved" : "Bookmark"}
+                {isCurrentPageBookmarked ? "Bookmarked" : "Bookmark"}
               </span>
             </button>
 
@@ -2435,21 +2559,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       activeWordText={activeWordToken?.text}
                     />
 
-                    {/* Synchronized Spoken-Word Strip when viewing Original PDF */}
+                    {/* Synchronized Spoken-Word Strip when viewing Original PDF (single-line horizontal scroll) */}
                     {effectiveViewMode === "original" && (
                       <section
                         aria-label="Synchronized reading caption"
-                        className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#151A20] shadow-[0_6px_24px_rgba(20,23,26,0.06)] p-4 sm:p-5 space-y-2.5"
+                        className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#151A20] shadow-[0_6px_24px_rgba(20,23,26,0.06)] px-3.5 py-2.5 sm:px-4 sm:py-3 space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span className="font-semibold text-[#14171A] dark:text-slate-200">
+                          <span className="font-semibold text-[#14171A] dark:text-slate-200 truncate">
                             {isCurrentPageLoadingOcr
                               ? "Extracting text for audio sync..."
                               : isPlaying
-                                ? "Transcript · Reading Aloud"
-                                : "Transcript · Tap any word to listen"}
+                                ? "Transcript · Following horizontally"
+                                : "Transcript · Tap any word or scroll sideways"}
                           </span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             {activeWordToken && !isCurrentPageLoadingOcr && (
                               <button
                                 type="button"
@@ -2459,14 +2583,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   setShowInspector(true);
                                 }}
                                 title="Fix pronunciation or language for selected word"
-                                className="min-h-[30px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[11px] font-medium text-[#14171A] dark:text-[#E5F463] flex items-center gap-1 whitespace-nowrap"
+                                className="min-h-[28px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[11px] font-medium text-[#14171A] dark:text-[#E5F463] flex items-center gap-1 whitespace-nowrap"
                               >
                                 <Brain className="w-3 h-3" />
                                 <span>Teach Word</span>
                               </button>
                             )}
                             {parsed.sentences.length > 1 && (
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-0.5">
                               <button
                                 type="button"
                                 disabled={activeSentenceIdx === 0}
@@ -2482,7 +2606,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   }
                                 }}
                                 aria-label="Previous sentence"
-                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
+                                className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
                               >
                                 <ChevronLeft className="w-4 h-4" />
                               </button>
@@ -2508,7 +2632,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   }
                                 }}
                                 aria-label="Next sentence"
-                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
+                                className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
                               >
                                 <ChevronRight className="w-4 h-4" />
                               </button>
@@ -2526,63 +2650,66 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             </span>
                           </div>
                         ) : activeSentence ? (
-                          <p
+                          <div
+                            ref={transcriptStripRef}
                             dir={activeSentence.dir}
                             style={{
-                              fontSize: `${Math.min(24, settings.fontSize)}px`,
+                              fontSize: `${Math.min(22, settings.fontSize)}px`,
+                              lineHeight:
+                                activeSentence.language === "ur" ? 1.85 : 1.55,
                             }}
                             className={`${getParagraphFontClass(
                               activeSentence.language,
                               activeSentence.dir
-                            )} text-[#14171A] dark:text-slate-100`}
+                            )} flex items-center gap-1.5 overflow-x-auto whitespace-nowrap desk-scroll py-1.5 px-1 text-[#14171A] dark:text-slate-100`}
                           >
                             {activeSentence.words.map((word) => {
                               const isWordActive =
                                 word.wordIndexInSentence === activeWordIdx;
                               return (
-                                <React.Fragment key={word.id}>
-                                  <span
-                                    role="button"
-                                    tabIndex={0}
-                                    dir={
-                                      word.isLatin &&
-                                      activeSentence.dir === "rtl"
-                                        ? "ltr"
-                                        : undefined
-                                    }
-                                    style={
-                                      word.isLatin &&
-                                      activeSentence.dir === "rtl"
-                                        ? { unicodeBidi: "isolate" }
-                                        : undefined
-                                    }
-                                    onClick={() =>
+                                <span
+                                  key={word.id}
+                                  data-strip-word-id={word.id}
+                                  role="button"
+                                  tabIndex={0}
+                                  dir={
+                                    word.isLatin &&
+                                    activeSentence.dir === "rtl"
+                                      ? "ltr"
+                                      : undefined
+                                  }
+                                  style={
+                                    word.isLatin &&
+                                    activeSentence.dir === "rtl"
+                                      ? { unicodeBidi: "isolate" }
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    ttsRef.current?.playFrom(
+                                      activeSentence.sentenceIndex,
+                                      word.wordIndexInSentence
+                                    )
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
                                       ttsRef.current?.playFrom(
                                         activeSentence.sentenceIndex,
                                         word.wordIndexInSentence
-                                      )
+                                      );
                                     }
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter" || e.key === " ") {
-                                        e.preventDefault();
-                                        ttsRef.current?.playFrom(
-                                          activeSentence.sentenceIndex,
-                                          word.wordIndexInSentence
-                                        );
-                                      }
-                                    }}
-                                    className={`word-token cursor-pointer px-1.5 py-0.5 rounded-md select-text ${
-                                      isWordActive
-                                        ? "bg-[#E5F463] text-[#14171A] font-semibold"
-                                        : "hover:bg-[#EFEBE0] dark:hover:bg-slate-800/80"
-                                    }`}
-                                  >
-                                    {word.text}
-                                  </span>{" "}
-                                </React.Fragment>
+                                  }}
+                                  className={`word-token inline-flex items-center shrink-0 whitespace-nowrap cursor-pointer px-2 py-0.5 rounded-lg select-text transition-colors ${
+                                    isWordActive
+                                      ? "bg-[#E5F463] text-[#14171A] font-semibold"
+                                      : "hover:bg-[#EFEBE0] dark:hover:bg-slate-800/80"
+                                  }`}
+                                >
+                                  {word.text}
+                                </span>
                               );
                             })}
-                          </p>
+                          </div>
                         ) : null}
                       </section>
                     )}
@@ -3103,6 +3230,109 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
       )}
+      {/* Bookmark Page / Chapter Modal */}
+      {showBookmarkModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save page bookmark"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          onClick={() => setShowBookmarkModal(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await savePageBookmark(bookmarkLabelInput);
+              setShowBookmarkModal(false);
+            }}
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 space-y-4"
+          >
+            <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-[#E5F463] text-[#14171A] flex items-center justify-center shrink-0">
+                  <Bookmark className="w-4 h-4 fill-current" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#14171A] dark:text-white">
+                    {isCurrentPageBookmarked
+                      ? `Edit Bookmark · Page ${currentPageNum}`
+                      : `Bookmark Page ${currentPageNum}`}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Save this chapter or section to your Bookmarks tab.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBookmarkModal(false)}
+                aria-label="Close bookmark dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="bookmark-label-input"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Chapter or section name
+              </label>
+              <input
+                id="bookmark-label-input"
+                type="text"
+                dir="auto"
+                autoFocus
+                value={bookmarkLabelInput}
+                onChange={(e) => setBookmarkLabelInput(e.target.value)}
+                placeholder={`Chapter or section on Page ${currentPageNum}`}
+                className="w-full min-h-[42px] px-4 rounded-full border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#0D1117] text-sm focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#ECE7DC] dark:border-slate-800">
+              {isCurrentPageBookmarked ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await removePageBookmark(currentPageNum);
+                    setShowBookmarkModal(false);
+                  }}
+                  className="min-h-[40px] px-4 rounded-full text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                >
+                  Remove Bookmark
+                </button>
+              ) : (
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  Page {currentPageNum} / {localPages.length}
+                </span>
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBookmarkModal(false)}
+                  className="min-h-[40px] px-4 rounded-full text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[40px] px-5 rounded-full bg-[#E5F463] hover:bg-[#D9EC45] text-[#14171A] text-xs font-semibold transition-colors"
+                >
+                  {isCurrentPageBookmarked ? "Update Bookmark" : "Save Bookmark"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* International Standards & Privacy Compliance Center */}
       {complianceTab && (
         <ComplianceCenterModal

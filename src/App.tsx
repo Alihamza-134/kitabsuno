@@ -31,7 +31,10 @@ import { usePWAInstall } from "./lib/usePwa";
 
 export default function App() {
   const [books, setBooks] = useState<Book[]>([]);
-  const [activeBookId, setActiveBookId] = useState<string | null>(null);
+  const [activeBookTarget, setActiveBookTarget] = useState<{
+    bookId: string;
+    pageNumber?: number;
+  } | null>(null);
   const [settings, setSettings] = useState<ReaderSettings>(() =>
     loadSettings()
   );
@@ -187,7 +190,7 @@ export default function App() {
         );
         await saveBook(newBook);
         setBooks((prev) => [newBook, ...prev]);
-        setActiveBookId(newBook.id);
+        setActiveBookTarget({ bookId: newBook.id });
       } catch (err) {
         setUploadError(
           err instanceof Error
@@ -202,7 +205,7 @@ export default function App() {
   );
 
   const handleBackToLibrary = useCallback(() => {
-    setActiveBookId(null);
+    setActiveBookTarget(null);
     getAllBooks()
       .then((loaded) => setBooks(loaded))
       .catch(() => {});
@@ -214,7 +217,7 @@ export default function App() {
       const newBook = createBookFromText(title, text);
       await saveBook(newBook);
       setBooks((prev) => [newBook, ...prev]);
-      setActiveBookId(newBook.id);
+      setActiveBookTarget({ bookId: newBook.id });
     },
     []
   );
@@ -222,7 +225,7 @@ export default function App() {
   const handleDeleteBook = useCallback(async (bookId: string) => {
     await deleteBook(bookId);
     setBooks((prev) => prev.filter((b) => b.id !== bookId));
-    setActiveBookId((curr) => (curr === bookId ? null : curr));
+    setActiveBookTarget((curr) => (curr?.bookId === bookId ? null : curr));
   }, []);
 
   const handleSaveProgress = useCallback(
@@ -249,7 +252,7 @@ export default function App() {
   const handleEraseAllData = useCallback(async () => {
     await eraseAllUserData();
     setSettings(DEFAULT_SETTINGS);
-    setActiveBookId(null);
+    setActiveBookTarget(null);
     const reloaded = await getAllBooks();
     setBooks(reloaded);
   }, []);
@@ -261,7 +264,8 @@ export default function App() {
     []
   );
 
-  const activeBook = books.find((b) => b.id === activeBookId) || null;
+  const activeBook =
+    books.find((b) => b.id === activeBookTarget?.bookId) || null;
 
   if (isLoadingLibrary) {
     return (
@@ -286,6 +290,7 @@ export default function App() {
           </a>
           <ReaderView
             book={activeBook}
+            initialPageNumber={activeBookTarget?.pageNumber}
             settings={settings}
             onUpdateSettings={handleUpdateSettings}
             onBackToLibrary={handleBackToLibrary}
@@ -305,10 +310,13 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             theme={settings.theme}
             onToggleTheme={handleToggleTheme}
-            onOpenBook={(book) => setActiveBookId(book.id)}
+            onOpenBook={(book, pageNumber) =>
+              setActiveBookTarget({ bookId: book.id, pageNumber })
+            }
             onUploadFile={handleUploadFile}
             onCreateTextBook={handleCreateTextBook}
             onDeleteBook={handleDeleteBook}
+            onUpdateBook={handleUpdateBook}
             onEraseAllData={handleEraseAllData}
             onOpenDeviceSetup={openDeviceSetup}
             setupAttentionCount={setupAttentionCount}

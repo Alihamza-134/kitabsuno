@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpen,
+  Bookmark,
   Brain,
   Camera,
   Download,
@@ -23,7 +24,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import type { Book, LanguageCode, ReaderSettings } from "../types/book";
+import type { Book, LanguageCode, PageBookmark, ReaderSettings } from "../types/book";
 import type { ExtractionProgress } from "../lib/documentExtractor";
 import { formatLanguageLabel } from "../lib/textProcessor";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
@@ -41,16 +42,28 @@ interface LibraryViewProps {
   onUpdateSettings: (next: ReaderSettings) => void;
   theme: "light" | "dark";
   onToggleTheme: () => void;
-  onOpenBook: (book: Book) => void;
+  onOpenBook: (book: Book, pageNumber?: number) => void;
   onUploadFile: (file: File) => Promise<void>;
   onCreateTextBook: (title: string, text: string) => Promise<void>;
   onDeleteBook: (bookId: string) => Promise<void>;
+  onUpdateBook?: (updatedBook: Book) => Promise<void>;
   onEraseAllData: () => Promise<void>;
   onOpenDeviceSetup: (focus?: "permissions" | "voices") => void;
   setupAttentionCount?: number;
   extractionProgress: ExtractionProgress | null;
   uploadError: string | null;
   onClearError: () => void;
+}
+
+type LibraryFilterTab = "all" | LanguageCode | "bookmarks";
+
+interface LibraryBookmarkEntry {
+  key: string;
+  book: Book;
+  pageNumber: number;
+  label: string;
+  excerpt: string;
+  createdAt: number;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -63,6 +76,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onUploadFile,
   onCreateTextBook,
   onDeleteBook,
+  onUpdateBook,
   onEraseAllData,
   onOpenDeviceSetup,
   setupAttentionCount = 0,
@@ -73,7 +87,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [filterLang, setFilterLang] = useState<"all" | LanguageCode>("all");
+  const [filterLang, setFilterLang] = useState<LibraryFilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [isDragging, setIsDragging] = useState(false);
@@ -114,18 +128,87 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setShowPasteModal(false);
   };
 
+  const allBookmarks = useMemo<LibraryBookmarkEntry[]>(() => {
+    const entries: LibraryBookmarkEntry[] = [];
+    for (const book of books) {
+      const byPage = new Map<number, PageBookmark>();
+      for (const item of book.bookmarkItems || []) {
+        byPage.set(item.pageNumber, item);
+      }
+      for (const pgNum of book.bookmarks || []) {
+        if (!byPage.has(pgNum)) {
+          byPage.set(pgNum, {
+            pageNumber: pgNum,
+            createdAt: book.updatedAt || book.createdAt,
+          });
+        }
+      }
+      for (const item of byPage.values()) {
+        const pg = book.pages.find((p) => p.pageNumber === item.pageNumber);
+        const fallbackExcerpt = (pg?.text || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 150);
+        entries.push({
+          key: `${book.id}::${item.pageNumber}`,
+          book,
+          pageNumber: item.pageNumber,
+          label: item.label?.trim() || `Page ${item.pageNumber}`,
+          excerpt: item.excerpt?.trim() || fallbackExcerpt,
+          createdAt: item.createdAt || book.updatedAt || book.createdAt,
+        });
+      }
+    }
+    return entries.sort((a, b) => b.createdAt - a.createdAt);
+  }, [books]);
+
+  const filteredBookmarks = useMemo(() => {
+    if (!searchQuery.trim()) return allBookmarks;
+    const q = searchQuery.toLowerCase();
+    return allBookmarks.filter(
+      (bm) =>
+        bm.label.toLowerCase().includes(q) ||
+        bm.book.title.toLowerCase().includes(q) ||
+        bm.excerpt.toLowerCase().includes(q)
+    );
+  }, [allBookmarks, searchQuery]);
+
+  const handleRemoveBookmarkFromLibrary = async (
+    book: Book,
+    pageNumber: number
+  ) => {
+    if (!onUpdateBook) return;
+    const nextNumbers = (book.bookmarks || []).filter((n) => n !== pageNumber);
+    const nextItems = (book.bookmarkItems || []).filter(
+      (i) => i.pageNumber !== pageNumber
+    );
+    await onUpdateBook({
+      ...book,
+      bookmarks: nextNumbers,
+      bookmarkItems: nextItems,
+      updatedAt: Date.now(),
+    });
+  };
+
   const countsByLang = useMemo(() => {
     return {
       all: books.length,
       ur: books.filter((b) => b.primaryLanguage === "ur").length,
       ar: books.filter((b) => b.primaryLanguage === "ar").length,
       en: books.filter((b) => b.primaryLanguage === "en").length,
+      bookmarks: allBookmarks.length,
     };
-  }, [books]);
+  }, [books, allBookmarks.length]);
 
   const filteredBooks = useMemo(() => {
     return books.filter((b) => {
-      if (filterLang !== "all" && b.primaryLanguage !== filterLang) return false;
+      if (
+        filterLang !== "all" &&
+        filterLang !== "bookmarks" &&
+        b.primaryLanguage !== filterLang
+      ) {
+        return false;
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         return (
@@ -169,6 +252,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 { id: "ur", label: "Urdu" },
                 { id: "ar", label: "Arabic" },
                 { id: "en", label: "English" },
+                {
+                  id: "bookmarks",
+                  label:
+                    countsByLang.bookmarks > 0
+                      ? `Bookmarks (${countsByLang.bookmarks})`
+                      : "Bookmarks",
+                },
               ] as const
             ).map((item) => (
               <button
@@ -271,6 +361,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   { id: "ur", label: "Urdu Books", count: countsByLang.ur },
                   { id: "ar", label: "Arabic Books", count: countsByLang.ar },
                   { id: "en", label: "English Books", count: countsByLang.en },
+                  { id: "bookmarks", label: "Bookmarks", count: countsByLang.bookmarks },
                 ] as const
               ).map((shelf) => {
                 const active = filterLang === shelf.id;
@@ -632,17 +723,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </section>
             )}
 
-            {/* Saved Books Section */}
+            {/* Saved Books / Bookmarks Section */}
             <section className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-baseline gap-2.5">
                     <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#14171A] dark:text-white">
-                      Saved Books
+                      {filterLang === "bookmarks" ? "Bookmarks" : "Saved Books"}
                     </h2>
                     <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                      {filteredBooks.length}{" "}
-                      {filteredBooks.length === 1 ? "book" : "books"}
+                      {filterLang === "bookmarks"
+                        ? `${filteredBookmarks.length} ${
+                            filteredBookmarks.length === 1
+                              ? "bookmark"
+                              : "bookmarks"
+                          }`
+                        : `${filteredBooks.length} ${
+                            filteredBooks.length === 1 ? "book" : "books"
+                          }`}
                     </span>
                   </div>
 
@@ -700,14 +798,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* Mobile Language Filter */}
-                  <div className="flex md:hidden items-center gap-1.5">
+                  {/* Mobile Language & Bookmarks Filter */}
+                  <div className="flex md:hidden items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
                     {(
                       [
                         { id: "all", label: `All ${countsByLang.all}` },
                         { id: "ur", label: "Urdu" },
                         { id: "ar", label: "Arabic" },
                         { id: "en", label: "English" },
+                        {
+                          id: "bookmarks",
+                          label: `Bookmarks ${countsByLang.bookmarks}`,
+                        },
                       ] as const
                     ).map((item) => (
                       <button
@@ -732,48 +834,168 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Find a book or page..."
+                      placeholder={
+                        filterLang === "bookmarks"
+                          ? "Find a bookmark or chapter..."
+                          : "Find a book or page..."
+                      }
                       className="w-full min-h-[42px] pl-10 pr-4 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
                     />
                   </div>
 
                   {/* Grid / List View Switch */}
-                  <div
-                    role="group"
-                    aria-label="Library view mode"
-                    className="flex items-center gap-0.5 p-1 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setViewMode("grid")}
-                      aria-label="Grid view"
-                      title="Grid view"
-                      className={`min-h-[34px] min-w-[36px] flex items-center justify-center rounded-full transition-colors ${
-                        viewMode === "grid"
-                          ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A]"
-                          : "text-slate-500 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
-                      }`}
+                  {filterLang !== "bookmarks" && (
+                    <div
+                      role="group"
+                      aria-label="Library view mode"
+                      className="flex items-center gap-0.5 p-1 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20]"
                     >
-                      <LayoutGrid className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode("list")}
-                      aria-label="List view"
-                      title="List view"
-                      className={`min-h-[34px] min-w-[36px] flex items-center justify-center rounded-full transition-colors ${
-                        viewMode === "list"
-                          ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A]"
-                          : "text-slate-500 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
-                      }`}
-                    >
-                      <List className="w-4 h-4" />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("grid")}
+                        aria-label="Grid view"
+                        title="Grid view"
+                        className={`min-h-[34px] min-w-[36px] flex items-center justify-center rounded-full transition-colors ${
+                          viewMode === "grid"
+                            ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A]"
+                            : "text-slate-500 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
+                        }`}
+                      >
+                        <LayoutGrid className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("list")}
+                        aria-label="List view"
+                        title="List view"
+                        className={`min-h-[34px] min-w-[36px] flex items-center justify-center rounded-full transition-colors ${
+                          viewMode === "list"
+                            ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A]"
+                            : "text-slate-500 dark:text-slate-400 hover:text-[#14171A] dark:hover:text-white"
+                        }`}
+                      >
+                        <List className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {filteredBooks.length === 0 ? (
+              {filterLang === "bookmarks" ? (
+                filteredBookmarks.length === 0 ? (
+                  <div className="rounded-3xl border border-dashed border-[#DDD6C7] dark:border-slate-800 bg-[#FCFBF7]/80 dark:bg-[#151A20]/70 py-14 px-6 text-center space-y-2.5">
+                    <Bookmark className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-500" />
+                    <p className="text-sm font-semibold text-[#14171A] dark:text-slate-200">
+                      {searchQuery.trim()
+                        ? "No matching bookmarks found"
+                        : "No saved bookmarks yet"}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                      {searchQuery.trim()
+                        ? "Try another chapter title, book name, or clear your search filter."
+                        : "Open any book and tap Bookmark in the reader toolbar to save favorite chapters or important pages here."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {filteredBookmarks.map((bm) => {
+                      const isRtlBook =
+                        bm.book.primaryLanguage === "ur" ||
+                        bm.book.primaryLanguage === "ar";
+                      return (
+                        <article
+                          key={bm.key}
+                          className="group relative flex flex-col justify-between rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] hover:border-[#14171A]/35 dark:hover:border-[#E5F463]/45 transition-colors overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onOpenBook(bm.book, bm.pageNumber)}
+                            className="text-left p-4 flex-1 flex items-start gap-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                          >
+                            <div className="w-16 h-22 shrink-0 rounded-xl overflow-hidden border border-[#E5E0D5] dark:border-slate-700 bg-gradient-to-br from-[#F4EFE4] to-[#DCE8E2] dark:from-[#172121] dark:to-[#0F1418] flex items-center justify-center relative">
+                              {bm.book.coverDataUrl ? (
+                                <img
+                                  src={bm.book.coverDataUrl}
+                                  alt=""
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              ) : (
+                                <Bookmark className="w-5 h-5 text-teal-800 dark:text-[#E5F463] fill-current" />
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E5F463] text-[#14171A] text-[11px] font-semibold font-mono-tabular">
+                                  <Bookmark className="w-3 h-3 fill-current" />
+                                  Page {bm.pageNumber}
+                                </span>
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {formatLanguageLabel(bm.book.primaryLanguage)}
+                                </span>
+                              </div>
+
+                              <h3
+                                dir="auto"
+                                className={`font-semibold text-base text-[#14171A] dark:text-slate-100 line-clamp-1 ${
+                                  isRtlBook ? "font-arabic-naskh" : ""
+                                }`}
+                              >
+                                {bm.label}
+                              </h3>
+
+                              <p
+                                dir="auto"
+                                className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate"
+                              >
+                                {bm.book.title}
+                              </p>
+
+                              {bm.excerpt && (
+                                <p
+                                  dir="auto"
+                                  className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed"
+                                >
+                                  {bm.excerpt}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+
+                          <div className="px-4 pb-3 pt-2 flex items-center justify-between gap-2 border-t border-[#EFECE3] dark:border-slate-800/80">
+                            <button
+                              type="button"
+                              onClick={() => onOpenBook(bm.book, bm.pageNumber)}
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#14171A] hover:bg-[#262B30] text-white dark:bg-[#E5F463] dark:text-[#14171A] dark:hover:bg-[#EEF98A] transition-colors flex items-center gap-1.5"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Open Page {bm.pageNumber}</span>
+                            </button>
+
+                            {onUpdateBook && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleRemoveBookmarkFromLibrary(
+                                    bm.book,
+                                    bm.pageNumber
+                                  )
+                                }
+                                aria-label={`Remove bookmark for ${bm.label}`}
+                                title="Remove bookmark"
+                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-[#F4F1E8] dark:hover:bg-slate-800 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )
+              ) : filteredBooks.length === 0 ? (
                 <div className="rounded-3xl border border-dashed border-[#DDD6C7] dark:border-slate-800 bg-[#FCFBF7]/80 dark:bg-[#151A20]/70 py-14 px-6 text-center space-y-2.5">
                   <BookOpen className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-500" />
                   <p className="text-sm font-semibold text-[#14171A] dark:text-slate-200">

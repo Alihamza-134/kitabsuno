@@ -73,6 +73,13 @@ export interface ReadingProgress {
   updatedAt: number;
 }
 
+export interface PageBookmark {
+  pageNumber: number;
+  label?: string;
+  excerpt?: string;
+  createdAt: number;
+}
+
 export interface Book {
   id: string;
   title: string;
@@ -84,6 +91,7 @@ export interface Book {
   rawText: string;
   lastRead: ReadingProgress;
   bookmarks?: number[];
+  bookmarkItems?: PageBookmark[];
   isSample?: boolean;
   hasStoredPdfBlob?: boolean;
   coverDataUrl?: string;
