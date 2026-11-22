@@ -37,6 +37,7 @@ import {
   detectLanguage,
   formatLanguageLabel,
   parseDocumentText,
+  preprocessSentencesForTts,
 } from "../lib/textProcessor";
 import {
   HybridTtsController,
@@ -82,6 +83,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       book.primaryLanguage || (pageText ? detectLanguage(pageText) : "mixed");
     return parseDocumentText(pageText, langHint);
   }, [currentPage?.text, book.primaryLanguage]);
+
+  const ttsPreparedSentences = useMemo(
+    () => preprocessSentencesForTts(parsed.sentences),
+    [parsed.sentences]
+  );
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
@@ -289,10 +295,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       },
     });
 
-    controller.setSentences(parsed.sentences);
+    controller.setSentences(ttsPreparedSentences);
     const safeS = Math.min(
       book.lastRead?.sentenceIndex || 0,
-      Math.max(0, parsed.sentences.length - 1)
+      Math.max(0, ttsPreparedSentences.length - 1)
     );
     const safeW = book.lastRead?.wordIndexInSentence || 0;
     controller.setCursorSilently(safeS, safeW);
@@ -325,18 +331,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // Update TTS sentences when page changes or background OCR populates current page
   useEffect(() => {
     if (!ttsRef.current) return;
-    ttsRef.current.setSentences(parsed.sentences);
+    ttsRef.current.setSentences(ttsPreparedSentences);
 
     if (
       pendingAutoPlayPageRef.current === currentPageIndex &&
-      parsed.sentences.length > 0 &&
+      ttsPreparedSentences.length > 0 &&
       currentPage?.ocrStatus !== "pending" &&
       currentPage?.ocrStatus !== "processing"
     ) {
       pendingAutoPlayPageRef.current = null;
       ttsRef.current.playFrom(0, 0);
     }
-  }, [parsed.sentences, currentPageIndex, currentPage?.ocrStatus]);
+  }, [ttsPreparedSentences, currentPageIndex, currentPage?.ocrStatus]);
 
   // Whenever user switches to a page that is pending OCR, prioritize it immediately!
   useEffect(() => {

@@ -3,7 +3,9 @@ import type {
   MonolingualCode,
   ReaderSettings,
   SentenceChunk,
+  TtsScriptSegment,
 } from "../types/book";
+import { sliceTtsSegmentsFromWord } from "./textProcessor";
 
 export function inspectDeviceVoices(): DeviceVoiceStatus {
   const synth =
@@ -397,20 +399,168 @@ export class HybridTtsController {
     }
 
     const voiceStatus = inspectDeviceVoices();
+    const taggedSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
+
+    // If any Arabic/Urdu segment lacks a matching OS voice on this device, use Studio AI Voice seamlessly
+    const needsCloudFallback = taggedSegments.some(
+      (seg) =>
+        (seg.language === "ur" || seg.language === "ar") &&
+        !pickVoiceForLanguage(
+          seg.language,
+          voiceStatus,
+          this.settings.preferredVoices
+        )
+    );
+    if (needsCloudFallback) {
+      void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
+      return;
+    }
+
+    // Multi-script sentence: speak each tagged segment sequentially with its native OS voice
+    if (taggedSegments.length > 1) {
+      const speakSegmentAt = (segIdx: number) => {
+        if (activeToken !== this.runToken || !this.isPlaying) return;
+        const seg = taggedSegments[segIdx];
+        if (!seg) {
+          this.advanceToNextSentence(activeToken);
+          return;
+        }
+
+        const segVoice = pickVoiceForLanguage(
+          seg.language,
+          voiceStatus,
+          this.settings.preferredVoices
+        );
+        const utterance = new SpeechSynthesisUtterance(seg.text);
+        utterance.lang = segVoice?.lang || getBcp47ForLanguage(seg.language);
+        if (segVoice) {
+          utterance.voice = segVoice;
+        }
+        utterance.rate = this.settings.playbackRate;
+
+        const segWords = sentence.words.slice(
+          seg.startWordIndex,
+          seg.endWordIndex + 1
+        );
+        const firstSegWord = segWords[0];
+        const lastSegWord = segWords[segWords.length - 1];
+        const segWeightStart = firstSegWord ? firstSegWord.cumWeightStart : 0;
+        const segWeightEnd = lastSegWord
+          ? lastSegWord.cumWeightEnd
+          : segWeightStart + 1;
+        const segTotalWeight = Math.max(0.5, segWeightEnd - segWeightStart);
+        const segExpectedSec =
+          ((sentence.estimatedDurationSec *
+            (segTotalWeight / sentence.totalWeight)) /
+            this.settings.playbackRate) *
+          this.calibrationFactor;
+
+        if (firstSegWord) {
+          this.currentWordIdx = firstSegWord.wordIndexInSentence;
+          this.callbacks.onPositionChange(
+            this.currentSentenceIdx,
+            this.currentWordIdx
+          );
+        }
+
+        let segBoundarySeen = false;
+        const segStartedAt = performance.now();
+
+        this.clearTimers();
+        this.fallbackTimer = window.setInterval(() => {
+          if (
+            activeToken !== this.runToken ||
+            !this.isPlaying ||
+            segBoundarySeen
+          ) {
+            return;
+          }
+          const elapsedSec = (performance.now() - segStartedAt) / 1000;
+          const ratio = Math.min(
+            0.98,
+            elapsedSec / Math.max(0.3, segExpectedSec)
+          );
+          const targetWeight = segWeightStart + ratio * segTotalWeight;
+          const matched = segWords.find((w) => w.cumWeightEnd >= targetWeight);
+          if (matched && matched.wordIndexInSentence !== this.currentWordIdx) {
+            this.currentWordIdx = matched.wordIndexInSentence;
+            this.callbacks.onPositionChange(
+              this.currentSentenceIdx,
+              this.currentWordIdx
+            );
+          }
+        }, 65);
+
+        utterance.onboundary = (event) => {
+          if (activeToken !== this.runToken || !this.isPlaying) return;
+          if (event.name && event.name !== "word") return;
+          const ratio = Math.min(
+            1,
+            (event.charIndex || 0) / Math.max(1, seg.text.length)
+          );
+          const targetWeight = segWeightStart + ratio * segTotalWeight;
+          const matched = segWords.find((w) => w.cumWeightEnd >= targetWeight);
+          if (matched) {
+            segBoundarySeen = true;
+            this.currentWordIdx = matched.wordIndexInSentence;
+            this.callbacks.onPositionChange(
+              this.currentSentenceIdx,
+              this.currentWordIdx
+            );
+          }
+        };
+
+        utterance.onend = () => {
+          if (activeToken !== this.runToken || !this.isPlaying) return;
+          this.clearTimers();
+          speakSegmentAt(segIdx + 1);
+        };
+
+        utterance.onerror = (ev) => {
+          if (activeToken !== this.runToken) return;
+          this.clearTimers();
+          if (ev.error === "interrupted" || ev.error === "canceled") return;
+          this.callbacks.onNotice(
+            `Device voice error (${ev.error}). Try switching to Studio AI Voice in Voice Settings.`
+          );
+          this.stopInternal(true);
+        };
+
+        window.setTimeout(() => {
+          if (activeToken !== this.runToken || !this.isPlaying) return;
+          synth.speak(utterance);
+        }, 25);
+      };
+
+      speakSegmentAt(0);
+      return;
+    }
+
+    const activeLang = taggedSegments[0]?.language || sentence.language;
     const chosenVoice = pickVoiceForLanguage(
-      sentence.language,
+      activeLang,
       voiceStatus,
       this.settings.preferredVoices
     );
 
-    if (!chosenVoice && (sentence.language === "ur" || sentence.language === "ar")) {
+    if (!chosenVoice && (activeLang === "ur" || activeLang === "ar")) {
       // Seamlessly use Built-in Natural Voice when device lacks an OS Urdu/Arabic voice
       void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
       return;
     }
 
-    const utterance = new SpeechSynthesisUtterance(spokenText);
-    utterance.lang = chosenVoice?.lang || getBcp47ForLanguage(sentence.language);
+    const utteranceText =
+      activeLang === "ar"
+        ? spokenText
+            .replace(/\u06A9/g, "\u0643")
+            .replace(/[\u06C1\u06BE]/g, "\u0647")
+            .replace(/\u06C3/g, "\u0629")
+            .replace(/[\u06CC\u06D2]/g, "\u064A")
+            .replace(/\u06D4/g, ".")
+        : spokenText;
+
+    const utterance = new SpeechSynthesisUtterance(utteranceText);
+    utterance.lang = chosenVoice?.lang || getBcp47ForLanguage(activeLang);
     if (chosenVoice) {
       utterance.voice = chosenVoice;
     }
@@ -522,14 +672,22 @@ export class HybridTtsController {
 
   private async getStudioAudioUrl(
     text: string,
-    language: MonolingualCode
+    language: MonolingualCode,
+    segments?: TtsScriptSegment[]
   ): Promise<string> {
     const selectedVoice =
       this.settings.preferredAiVoices?.[language] ||
       this.settings.studioVoice ||
       "Kore";
     const provider = this.settings.cloudTtsProvider || "auto";
-    const key = `${provider}:${selectedVoice}:${language}:${text}`;
+    const payloadSegments =
+      segments && segments.length > 0
+        ? segments.map((s) => ({ language: s.language, text: s.text }))
+        : undefined;
+    const segKey = payloadSegments
+      ? payloadSegments.map((s) => `${s.language}:${s.text}`).join("|")
+      : text;
+    const key = `${provider}:${selectedVoice}:${language}:${segKey}`;
     const cached = this.audioCache.get(key);
     if (cached) return cached;
 
@@ -545,6 +703,7 @@ export class HybridTtsController {
           language,
           voiceName: selectedVoice,
           provider,
+          segments: payloadSegments,
         }),
       });
       const data = await response.json();
@@ -576,7 +735,12 @@ export class HybridTtsController {
   ): Promise<void> {
     this.callbacks.onLoadingAudioChange(true);
     try {
-      const url = await this.getStudioAudioUrl(spokenText, sentence.language);
+      const activeSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
+      const url = await this.getStudioAudioUrl(
+        spokenText,
+        sentence.language,
+        activeSegments
+      );
       if (activeToken !== this.runToken || !this.isPlaying) return;
 
       this.callbacks.onLoadingAudioChange(false);
@@ -584,9 +748,12 @@ export class HybridTtsController {
       // Prefetch next sentence in background for gapless reading
       const nextSentence = this.sentences[this.currentSentenceIdx + 1];
       if (nextSentence && nextSentence.text.trim()) {
-        this.getStudioAudioUrl(nextSentence.text, nextSentence.language).catch(
-          () => {}
-        );
+        const nextSegments = sliceTtsSegmentsFromWord(nextSentence, 0);
+        this.getStudioAudioUrl(
+          nextSentence.text,
+          nextSentence.language,
+          nextSegments
+        ).catch(() => {});
       }
 
       const audio = new Audio(url);

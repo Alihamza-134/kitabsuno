@@ -112,8 +112,8 @@ const OCR_SYSTEM_INSTRUCTION = [
   "You are a high-speed, precision multilingual book OCR engine for Urdu (Nastaliq and Naskh), Arabic, and English.",
   "Transcribe EVERY readable line of the main page content in exact natural reading order from top to bottom, preserving clean paragraph breaks.",
   "Rules:",
-  "1. Urdu: preserve authentic Urdu characters (ٹ ڈ ڑ ں ے ہ ھ گ چ پ ژ ک ی ۔ ، ؟). Never swap Urdu ک/ی/ہ/ے with Arabic forms unless the text is Arabic.",
-  "2. Arabic: preserve exact Arabic spelling and clear diacritics.",
+  "1. Urdu: preserve authentic Urdu characters (ٹ ڈ ڑ ں ے ہ ھ گ چ پ ژ ک ی ۔ ، ؟) for Urdu text.",
+  "2. Arabic: whenever a paragraph, heading, Quranic verse, Hadith, salawat, or dua is in Arabic (even inside an Urdu book), write it using authentic Arabic Unicode letters (ه ي ك ة ى — NOT Urdu ہ ی ک ے) and preserve all visible Arabic diacritics (َ ِ ُ ً ٍ ٌ ْ ّ). Tag Arabic paragraphs with language 'ar'.",
   "3. English: join hyphenated line-breaks cleanly.",
   "4. Reading order: RTL for Urdu/Arabic, LTR for English. Join wrapped lines within a paragraph with a single space.",
   "5. Omit decorative borders, isolated running page numbers, and website watermark headers/footers or URLs (e.g. www.KitaboSunnat.com, archive.org) so they do not interrupt reading.",
@@ -177,18 +177,281 @@ const DEEP_MALE_VOICES = new Set([
   "Enceladus",
 ]);
 
+const STRICT_URDU_RE =
+  /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698\u06D3]/;
+const ARABIC_SPECIFIC_CHAR_RE =
+  /[\u0629\u0649\u064A\u0643\u0647\u0623\u0625\u0624\u064B-\u0652\u0670]/;
+const ARABIC_DIACRITIC_RE = /[\u064B-\u0652\u0670]/g;
+const URDU_WORD_RE =
+  /(?:^|[\s،۔؟!()«»"':])(کے|کی|کا|کو|سے|میں|پر|نے|اور|یہ|وہ|ہے|ہیں|تھا|تھی|تھے|ہو|گا|گی|گے|کر|کہ|نہیں|بھی|تک|جب|اب|جو|جس|جن|ہوتا|ہوتی|ہوتے|رہا|رہی|رہے|گیا|گئی|گئے|والا|والے|والی|لیے|دیا|سکتے|کرتی|کرتا|از|ڈاکٹر|سیکرٹری|لیکن|کیونکہ|تاکہ|اگر|مگر|اپنے|اپنی|اپنا)(?=$|[\s،۔؟!()«»"':])/g;
+const ARABIC_WORD_RE =
+  /(?:^|[\s،۔؟!()«»"':])(بسم|اللہ|الله|للہ|لله|الرحمن|الرحيم|الرحیم|الحمد|رب|الذي|الذی|التي|التی|أشهد|أشہد|اشہد|محمدا|عبدہ|عبده|رسولہ|رسوله|وصفیہ|وخلیلہ|علیہ|عليه|وسلم|صلى|تعالى|رضي|رحمه|وحدہ|وحده|لاشریک|لاشريك|الصالحات|العالمين|العالمین|إنما|الأعمال|بالنيات|سبحان|السلام|عليكم|علیکم|وبركاته|أعوذ|بالله|الشيطان|الرجيم|الرجیم|صدق|العظيم|العظیم|بنعمته|تتم|أدى|الرسالة|وبلغ|الأمانة|ونصح|الأمة|فصلى|تسليما|كثيرا|کثیرا|الہ|إله)(?=$|[\s،۔؟!()«»"':])/g;
+
+const ALIF_MAQSURA_WORDS = new Set([
+  "على",
+  "علی",
+  "إلى",
+  "إلی",
+  "الی",
+  "صلى",
+  "صلی",
+  "فصلى",
+  "فصلی",
+  "تعالى",
+  "تعالی",
+  "حتى",
+  "حتی",
+  "أدى",
+  "أدی",
+  "ادی",
+  "سوى",
+  "سوی",
+  "لدى",
+  "لدی",
+  "متى",
+  "متی",
+  "بلى",
+  "بلی",
+  "أعلى",
+  "أعلی",
+  "أولى",
+  "أولی",
+  "أخرى",
+  "أخری",
+  "هدى",
+  "ہدی",
+  "عيسى",
+  "عیسی",
+  "موسى",
+  "موسی",
+  "مصطفى",
+  "مصطفی",
+]);
+
+function normalizeArabicForTts(text: string): string {
+  let out = text
+    .replace(/\uFDFA/g, "صلى الله عليه وسلم")
+    .replace(/\u0612/g, "رحمه الله")
+    .replace(/\u0613/g, "رضي الله عنه")
+    .replace(/\u0610/g, "عليه السلام")
+    .replace(/\u06D4/g, ".")
+    .replace(/\u06A9/g, "\u0643")
+    .replace(/[\u06C1\u06BE]/g, "\u0647")
+    .replace(/\u06C3/g, "\u0629")
+    .replace(/[\u06CC\u06D2]/g, "\u064A");
+
+  out = out.replace(/[\u0600-\u06FF]+/g, (word) => {
+    const bare = word.replace(/[\u064B-\u0652\u0670]/g, "");
+    if (ALIF_MAQSURA_WORDS.has(bare) && word.endsWith("\u064A")) {
+      return word.slice(0, -1) + "\u0649";
+    }
+    return word;
+  });
+
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function normalizeUrduForTts(text: string): string {
+  return text
+    .replace(/\uFDFA/g, "صلی اللہ علیہ وسلم")
+    .replace(/\u0612/g, "رحمہ اللہ")
+    .replace(/\u0613/g, "رضی اللہ عنہ")
+    .replace(/\u0610/g, "علیہ السلام")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function classifyArabicScriptRun(
+  text: string,
+  hint?: "ur" | "ar" | "en"
+): "ur" | "ar" {
+  const strictHits = (text.match(new RegExp(STRICT_URDU_RE.source, "g")) || [])
+    .length;
+  const urduWordHits = (text.match(URDU_WORD_RE) || []).length;
+  const arabicCharHits = (
+    text.match(new RegExp(ARABIC_SPECIFIC_CHAR_RE.source, "g")) || []
+  ).length;
+  const arabicWordHits = (text.match(ARABIC_WORD_RE) || []).length;
+
+  if (strictHits > 0 || urduWordHits > 0) {
+    if (strictHits === 0 && arabicCharHits + arabicWordHits > urduWordHits * 2) {
+      return "ar";
+    }
+    return "ur";
+  }
+  if (arabicCharHits > 0 || arabicWordHits > 0) {
+    return "ar";
+  }
+  if (hint === "ar") return "ar";
+  if (hint === "ur") return "ur";
+  return /[\u06C1\u06CC\u06A9]/.test(text) ? "ur" : "ar";
+}
+
+function splitArabicScriptIntoUrArSubsegments(
+  text: string,
+  hint?: "ur" | "ar" | "en"
+): Array<{ lang: "ur" | "ar"; text: string }> {
+  // Split at clause boundaries (: ، ؛ quotes parentheses) first so Arabic quotes inside Urdu get ar-SA
+  const clauses = text
+    .split(/(?<=[،؛:()«»"'])\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const rawSegments: Array<{ lang: "ur" | "ar"; text: string }> = [];
+
+  for (const clause of clauses) {
+    const clauseLang = classifyArabicScriptRun(clause, hint);
+    // Check if an Urdu clause embeds a multi-word Arabic-diacritic/Arabic-letter quote inline
+    if (clauseLang === "ur") {
+      const tokens = clause.split(/\s+/).filter(Boolean);
+      const tokenLangs: Array<"ur" | "ar" | "neutral"> = tokens.map((tok) => {
+        if (STRICT_URDU_RE.test(tok) || new RegExp(URDU_WORD_RE.source).test(` ${tok} `)) {
+          return "ur";
+        }
+        const diacriticCount = (tok.match(ARABIC_DIACRITIC_RE) || []).length;
+        if (
+          diacriticCount >= 2 ||
+          ARABIC_SPECIFIC_CHAR_RE.test(tok) ||
+          new RegExp(ARABIC_WORD_RE.source).test(` ${tok} `)
+        ) {
+          return "ar";
+        }
+        return "neutral";
+      });
+
+      // Bridge single neutral words (e.g. رب, في, من) surrounded by Arabic tokens
+      for (let k = 1; k < tokenLangs.length - 1; k++) {
+        if (
+          tokenLangs[k] === "neutral" &&
+          tokenLangs[k - 1] === "ar" &&
+          tokenLangs[k + 1] === "ar"
+        ) {
+          tokenLangs[k] = "ar";
+        }
+      }
+
+      // Split inline Arabic when it's a real Arabic phrase (>= 3 words, >= 2 words with harakat, or single word with >= 3 harakat)
+      let i = 0;
+      while (i < tokens.length) {
+        if (tokenLangs[i] === "ar") {
+          let j = i + 1;
+          while (j < tokens.length && tokenLangs[j] === "ar") j++;
+          const spanLen = j - i;
+          const spanText = tokens.slice(i, j).join(" ");
+          const spanDiacritics = (spanText.match(/[\u064B-\u0652]/g) || []).length;
+          if (
+            spanLen >= 3 ||
+            (spanLen >= 2 && spanDiacritics >= 2) ||
+            (spanLen === 1 && spanDiacritics >= 3)
+          ) {
+            rawSegments.push({
+              lang: "ar",
+              text: spanText,
+            });
+            i = j;
+            continue;
+          }
+        }
+        let j = i + 1;
+        while (j < tokens.length && tokenLangs[j] !== "ar") j++;
+        const piece = tokens.slice(i, j).join(" ");
+        rawSegments.push({ lang: "ur", text: piece });
+        i = j;
+      }
+    } else {
+      rawSegments.push({ lang: clauseLang, text: clause });
+    }
+  }
+
+  return rawSegments;
+}
+
+interface TtsSegment {
+  lang: "ur" | "ar" | "en";
+  text: string;
+}
+
+function segmentTextByLanguage(
+  text: string,
+  hint?: "ur" | "ar" | "en"
+): TtsSegment[] {
+  const expanded = text
+    .replace(/\uFDFA/g, " صلى الله عليه وسلم ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!expanded) return [];
+
+  // Split into Latin/English runs vs Arabic-script runs (keeping numbers/punctuation with neighbors)
+  const rawChunks = expanded
+    .split(/([A-Za-z][A-Za-z0-9''\-.,!?;:()/ ]*[A-Za-z0-9]|[A-Za-z]+)/g)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const segments: TtsSegment[] = [];
+  for (const chunk of rawChunks) {
+    const hasArabicScript = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(
+      chunk
+    );
+    const hasLatin = /[A-Za-z]/.test(chunk);
+
+    if (hasLatin && !hasArabicScript) {
+      segments.push({ lang: "en", text: chunk });
+    } else if (hasArabicScript) {
+      const subSegs = splitArabicScriptIntoUrArSubsegments(chunk, hint);
+      segments.push(...subSegs);
+    } else {
+      // Punctuation / numbers only: attach to previous segment or use hint
+      if (segments.length > 0) {
+        segments[segments.length - 1].text += ` ${chunk}`;
+      } else {
+        segments.push({ lang: hint || "en", text: chunk });
+      }
+    }
+  }
+
+  // Merge adjacent segments of the same language & normalize text per language
+  const merged: TtsSegment[] = [];
+  for (const seg of segments) {
+    const clean =
+      seg.lang === "ar"
+        ? normalizeArabicForTts(seg.text)
+        : seg.lang === "ur"
+          ? normalizeUrduForTts(seg.text)
+          : seg.text.trim();
+    if (!clean || !/[\p{L}\p{N}]/u.test(clean)) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.lang === seg.lang) {
+      prev.text = `${prev.text} ${clean}`.trim();
+    } else {
+      merged.push({ lang: seg.lang, text: clean });
+    }
+  }
+
+  return merged;
+}
+
 function detectTtsLangFromText(
   text: string,
   hint?: string
 ): "ur" | "ar" | "en" {
-  if (hint === "ur" || hint === "ar" || hint === "en") return hint;
-  if (/[\u0679\u0688\u0691\u06BA\u06BE\u06C1\u06D2\u06AF\u0686\u067E\u0698]/.test(text)) {
-    return "ur";
+  const safeHint =
+    hint === "ur" || hint === "ar" || hint === "en" ? hint : undefined;
+  const hasArabicScript = /[\u0600-\u06FF]/.test(text);
+  const hasLatin = /[A-Za-z]/.test(text);
+  if (hasArabicScript) {
+    return classifyArabicScriptRun(text, safeHint);
   }
-  if (/[\u0600-\u06FF]/.test(text)) {
-    return "ar";
-  }
-  return "en";
+  if (hasLatin) return "en";
+  return safeHint || "en";
+}
+
+function escapeXmlForSsml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 function pickNeuralVoice(lang: "ur" | "ar" | "en", geminiVoice: string): string {
@@ -202,16 +465,16 @@ function pickNeuralVoice(lang: "ur" | "ar" | "en", geminiVoice: string): string 
   return isMale ? "en-US-AndrewNeural" : "en-US-JennyNeural";
 }
 
-async function synthesizeWithNeuralTts(
+async function synthesizeNeuralSegmentBuffer(
   text: string,
   neuralVoice: string
-): Promise<{ audioBase64: string; mimeType: string }> {
+): Promise<Buffer> {
   const tts = new MsEdgeTTS();
   await tts.setMetadata(
     neuralVoice,
     OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
   );
-  const { audioStream } = tts.toStream(text);
+  const { audioStream } = tts.toStream(escapeXmlForSsml(text));
 
   return await new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -248,12 +511,29 @@ async function synthesizeWithNeuralTts(
         reject(new Error("Empty neural TTS audio."));
         return;
       }
-      resolve({
-        audioBase64: buf.toString("base64"),
-        mimeType: "audio/mpeg",
-      });
+      resolve(buf);
     });
   });
+}
+
+async function synthesizeWithNeuralTts(
+  segments: TtsSegment[],
+  chosenVoice: string
+): Promise<{ audioBase64: string; mimeType: string; voicesUsed: string[] }> {
+  const voicesUsed: string[] = [];
+  const buffers = await Promise.all(
+    segments.map(async (seg) => {
+      const voice = pickNeuralVoice(seg.lang, chosenVoice);
+      if (!voicesUsed.includes(voice)) voicesUsed.push(voice);
+      return synthesizeNeuralSegmentBuffer(seg.text, voice);
+    })
+  );
+  const combined = Buffer.concat(buffers);
+  return {
+    audioBase64: combined.toString("base64"),
+    mimeType: "audio/mpeg",
+    voicesUsed,
+  };
 }
 
 function pickGoogleCloudVoice(
@@ -623,23 +903,82 @@ async function startServer() {
 
   app.post("/api/tts", async (req, res) => {
     try {
-      const { text, language, voiceName, provider } = req.body as {
-        text?: string;
-        language?: "ur" | "ar" | "en";
-        voiceName?: string;
-        provider?: "auto" | "google_cloud" | "gemini" | "neural";
-      };
+      const { text, language, voiceName, provider, segments: rawInputSegments } =
+        req.body as {
+          text?: string;
+          language?: "ur" | "ar" | "en";
+          voiceName?: string;
+          provider?: "auto" | "google_cloud" | "gemini" | "neural";
+          segments?: Array<{ language?: string; text?: string }>;
+        };
 
       const trimmed = (text || "").trim();
-      if (!trimmed) {
+      if (!trimmed && (!Array.isArray(rawInputSegments) || rawInputSegments.length === 0)) {
         res.status(400).json({ error: "text is required." });
         return;
       }
 
       const chosenVoice = (voiceName || "").trim() || "Kore";
       const requestedProvider = provider || "auto";
-      const detectedLang = detectTtsLangFromText(trimmed, language);
-      const cacheKey = `${requestedProvider}:${chosenVoice}:${detectedLang}:${trimmed}`;
+      const baseText =
+        trimmed ||
+        (Array.isArray(rawInputSegments)
+          ? rawInputSegments.map((s) => String(s?.text || "").trim()).filter(Boolean).join(" ")
+          : "");
+      const detectedLang = detectTtsLangFromText(baseText, language);
+
+      // Build segments from pre-tagged client segments when provided, otherwise segment server-side
+      const clientTaggedSegments: TtsSegment[] = [];
+      if (Array.isArray(rawInputSegments) && rawInputSegments.length > 0) {
+        for (const item of rawInputSegments) {
+          const rawSegText = String(item?.text || "").trim();
+          if (!rawSegText || !/[\p{L}\p{N}]/u.test(rawSegText)) continue;
+          const segLang: "ur" | "ar" | "en" =
+            item?.language === "ar" || item?.language === "ur" || item?.language === "en"
+              ? item.language
+              : detectTtsLangFromText(rawSegText, detectedLang);
+          const normalizedSeg =
+            segLang === "ar"
+              ? normalizeArabicForTts(rawSegText)
+              : segLang === "ur"
+                ? normalizeUrduForTts(rawSegText)
+                : rawSegText.replace(/\s+/g, " ").trim();
+          if (!normalizedSeg || !/[\p{L}\p{N}]/u.test(normalizedSeg)) continue;
+          const prev = clientTaggedSegments[clientTaggedSegments.length - 1];
+          if (prev && prev.lang === segLang) {
+            prev.text = `${prev.text} ${normalizedSeg}`.trim();
+          } else {
+            clientTaggedSegments.push({ lang: segLang, text: normalizedSeg });
+          }
+        }
+      }
+
+      const serverSegments =
+        clientTaggedSegments.length > 0
+          ? clientTaggedSegments
+          : segmentTextByLanguage(baseText, detectedLang);
+
+      const effectiveSegments: TtsSegment[] =
+        serverSegments.length > 0
+          ? serverSegments
+          : [
+              {
+                lang: detectedLang,
+                text:
+                  detectedLang === "ar"
+                    ? normalizeArabicForTts(baseText)
+                    : detectedLang === "ur"
+                      ? normalizeUrduForTts(baseText)
+                      : baseText,
+              },
+            ];
+      const normalizedWholeText = effectiveSegments.map((s) => s.text).join(" ");
+      const isMixedSegments =
+        new Set(effectiveSegments.map((s) => s.lang)).size > 1;
+      const segmentSignature = effectiveSegments
+        .map((s) => `${s.lang}:${s.text}`)
+        .join("|");
+      const cacheKey = `v3:${requestedProvider}:${chosenVoice}:${detectedLang}:${segmentSignature}`;
       const cached = ttsAudioCache.get(cacheKey);
       if (cached) {
         res.json(cached);
@@ -649,12 +988,13 @@ async function startServer() {
       // Google Cloud Text-to-Speech (WaveNet / Neural2) when selected or configured in auto
       if (
         (requestedProvider === "google_cloud" || requestedProvider === "auto") &&
-        process.env.GOOGLE_CLOUD_TTS_API_KEY
+        process.env.GOOGLE_CLOUD_TTS_API_KEY &&
+        !isMixedSegments
       ) {
         try {
           const gcp = await synthesizeWithGoogleCloudTts(
-            trimmed,
-            detectedLang,
+            normalizedWholeText,
+            effectiveSegments[0]?.lang || detectedLang,
             chosenVoice
           );
           const payload = {
@@ -677,6 +1017,13 @@ async function startServer() {
       ) {
         try {
           const ai = getGeminiClient();
+          const speechStyle = isMixedSegments
+            ? "Multilingual book narrator fluent in Classical/Modern Standard Arabic (Fusha), Pakistani Urdu, and English. Pronounce Arabic phrases with clear Fusha articulation, Urdu naturally, and English cleanly."
+            : detectedLang === "ar"
+              ? "Clear, articulate Classical and Modern Standard Arabic (Fusha) pronunciation with crisp vowel and consonant articulation."
+              : detectedLang === "ur"
+                ? "Clear, natural Pakistani Urdu narration."
+                : "Clear, articulate English narration.";
           let response;
           try {
             response = await ai.models.generateContent({
@@ -684,7 +1031,12 @@ async function startServer() {
               contents: [
                 {
                   role: "user",
-                  parts: [{ text: trimmed }],
+                  parts: [
+                    {
+                      text: normalizedWholeText,
+                      speechMetadata: { style: speechStyle },
+                    },
+                  ],
                 },
               ],
               config: {
@@ -707,7 +1059,7 @@ async function startServer() {
                 contents: [
                   {
                     role: "user",
-                    parts: [{ text: trimmed }],
+                    parts: [{ text: normalizedWholeText }],
                   },
                 ],
                 config: {
@@ -731,18 +1083,24 @@ async function startServer() {
             res.json(payload);
             return;
           }
-        } catch {
-          // Fall through seamlessly to built-in Neural Voice
+        } catch (geminiTtsErr) {
+          console.warn(
+            "[KitabSuno TTS] Gemini TTS unavailable, falling back to multi-language Neural TTS:",
+            geminiTtsErr instanceof Error ? geminiTtsErr.message : geminiTtsErr
+          );
         }
       }
 
-      // Built-in Natural Neural Voice (Urdu ur-PK, Arabic ar-SA, English en-US)
+      // Built-in Natural Neural Voice with per-segment language switching (ar-SA / ur-PK / en-US)
       try {
-        const neuralVoice = pickNeuralVoice(detectedLang, chosenVoice);
-        const neural = await synthesizeWithNeuralTts(trimmed, neuralVoice);
+        const neural = await synthesizeWithNeuralTts(
+          effectiveSegments,
+          chosenVoice
+        );
         const payload = {
-          ...neural,
-          provider: `neural:${neuralVoice}`,
+          audioBase64: neural.audioBase64,
+          mimeType: neural.mimeType,
+          provider: `neural:${neural.voicesUsed.join("+")}`,
         };
         setTtsCache(cacheKey, payload);
         res.json(payload);
@@ -752,7 +1110,7 @@ async function startServer() {
       }
 
       const builtin = await synthesizeWithBuiltinFallbackTts(
-        trimmed,
+        normalizedWholeText,
         detectedLang
       );
       const payload = {

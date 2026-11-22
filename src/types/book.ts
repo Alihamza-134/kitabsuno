@@ -8,6 +8,7 @@ export interface WordToken {
   cleanText: string;
   isSpeakable: boolean;
   isLatin: boolean;
+  scriptTag?: MonolingualCode;
   charStart: number;
   charEnd: number;
   weight: number;
@@ -19,6 +20,13 @@ export interface WordToken {
   globalWordIndex: number;
 }
 
+export interface TtsScriptSegment {
+  language: MonolingualCode;
+  text: string;
+  startWordIndex: number;
+  endWordIndex: number;
+}
+
 export interface SentenceChunk {
   id: string;
   paragraphIndex: number;
@@ -27,6 +35,7 @@ export interface SentenceChunk {
   language: MonolingualCode;
   dir: "rtl" | "ltr";
   words: WordToken[];
+  ttsSegments?: TtsScriptSegment[];
   totalWeight: number;
   estimatedDurationSec: number;
 }
