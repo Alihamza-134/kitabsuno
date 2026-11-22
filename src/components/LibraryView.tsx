@@ -1,8 +1,11 @@
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Camera,
   FileText,
+  FolderOpen,
+  LayoutGrid,
+  List,
   Moon,
   Plus,
   Search,
@@ -51,6 +54,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [filterLang, setFilterLang] = useState<"all" | LanguageCode>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [isDragging, setIsDragging] = useState(false);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [showDiagnosticModal, setShowDiagnosticModal] = useState(false);
@@ -72,40 +76,55 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setShowPasteModal(false);
   };
 
-  const filteredBooks = books.filter((b) => {
-    if (filterLang !== "all" && b.primaryLanguage !== filterLang) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        b.title.toLowerCase().includes(q) ||
-        b.rawText.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const countsByLang = useMemo(() => {
+    return {
+      all: books.length,
+      ur: books.filter((b) => b.primaryLanguage === "ur").length,
+      ar: books.filter((b) => b.primaryLanguage === "ar").length,
+      en: books.filter((b) => b.primaryLanguage === "en").length,
+    };
+  }, [books]);
+
+  const filteredBooks = useMemo(() => {
+    return books.filter((b) => {
+      if (filterLang !== "all" && b.primaryLanguage !== filterLang) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        return (
+          b.title.toLowerCase().includes(q) ||
+          b.rawText.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [books, filterLang, searchQuery]);
+
+  const resumeBook = useMemo(() => {
+    const withProgress = books.filter(
+      (b) => (b.lastRead?.progressPct || 0) > 0 && (b.lastRead?.progressPct || 0) < 100
+    );
+    if (withProgress.length === 0) return null;
+    return [...withProgress].sort(
+      (a, b) => (b.lastRead?.updatedAt || 0) - (a.lastRead?.updatedAt || 0)
+    )[0];
+  }, [books]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#0C0F12] text-zinc-900 dark:text-slate-100">
-      {/* Compact 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 border-b border-zinc-200/80 dark:border-slate-800/80 bg-[#FAF9F6]/90 dark:bg-[#0C0F12]/90 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-baseline gap-2.5 whitespace-nowrap shrink-0">
-            <span className="text-lg font-bold tracking-tight">KitabSuno</span>
-            <span
-              dir="rtl"
-              className="font-arabic-naskh text-sm text-teal-700 dark:text-teal-400 font-medium"
-            >
-              کتاب سنو
-            </span>
-          </div>
+    <div className="min-h-screen flex flex-col bg-[#EEF1F5] dark:bg-[#0D1117] text-slate-900 dark:text-slate-100">
+      {/* 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 h-13 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#141922]/95 backdrop-blur-md">
+        <div className="h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+            KitabSuno
+          </span>
 
           <nav
-            aria-label="Language filter"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-600 dark:text-slate-400"
+            aria-label="Document categories"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400"
           >
             {(
               [
-                { id: "all", label: "All Books" },
+                { id: "all", label: "All Documents" },
                 { id: "ur", label: "Urdu" },
                 { id: "ar", label: "Arabic" },
                 { id: "en", label: "English" },
@@ -115,10 +134,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setFilterLang(item.id)}
-                className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                className={`py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                   filterLang === item.id
-                    ? "text-zinc-900 dark:text-white border-teal-700 dark:border-teal-400"
-                    : "border-transparent hover:text-zinc-900 dark:hover:text-white"
+                    ? "text-teal-700 dark:text-teal-400 border-teal-700 dark:border-teal-400 font-semibold"
+                    : "border-transparent hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
                 {item.label}
@@ -126,376 +145,695 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </nav>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowDiagnosticModal(true)}
-              aria-label="Voice Diagnostic"
-              title="Voice Diagnostic"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-slate-300 hover:bg-zinc-200/60 dark:hover:bg-slate-800/70 transition-colors"
-            >
-              <Stethoscope className="w-5 h-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label={
-                theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
-              }
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-600 dark:text-slate-300 hover:bg-zinc-200/60 dark:hover:bg-slate-800/70 transition-colors"
-            >
-              {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={Boolean(extractionProgress)}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-zinc-950 text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Upload</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={Boolean(extractionProgress)}
+            className="min-h-[38px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Open Document</span>
+          </button>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
-        {/* Upload & Quick Import Area */}
-        <section
-          aria-label="Add document"
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            handleFiles(e.dataTransfer.files);
-          }}
-          className={`rounded-2xl border transition-colors p-5 sm:p-7 ${
-            isDragging
-              ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30"
-              : "border-zinc-200/90 dark:border-slate-800 bg-gradient-to-br from-[#F4F1EA] to-[#ECE7DD]/70 dark:from-[#151A20] dark:to-[#11151B]"
-          }`}
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-            <div className="space-y-2 max-w-2xl">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance">
-                Read and listen to Urdu, Arabic, and English books
-              </h1>
-              <p className="text-sm sm:text-base text-zinc-600 dark:text-slate-300 leading-relaxed">
-                Upload PDF, DOCX, TXT, or a scanned photo. Nastaliq Urdu and
-                Arabic pages are extracted cleanly with line-by-line reading
-                order and synchronized word highlighting.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
+      <div className="flex-1 flex min-h-0">
+        {/* WPS / Acrobat Left Workspace Rail */}
+        <aside className="hidden lg:flex w-60 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-[#141922] p-4">
+          <div className="space-y-6">
+            <div className="space-y-1.5">
+              <div className="px-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Quick Actions
+              </div>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={Boolean(extractionProgress)}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-zinc-950 text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
+                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors disabled:opacity-50"
               >
-                <Upload className="w-4 h-4" />
-                <span>PDF / Word / Photo</span>
+                <FolderOpen className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                <span className="truncate">Open PDF / DOCX</span>
               </button>
-
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
                 disabled={Boolean(extractionProgress)}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-zinc-300 dark:border-slate-700 bg-white dark:bg-[#1B222A] hover:bg-zinc-50 dark:hover:bg-slate-800 text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
+                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors disabled:opacity-50"
               >
-                <Camera className="w-4 h-4" />
-                <span>Scan Page</span>
+                <Camera className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
+                <span className="truncate">Scan Book Page</span>
               </button>
-
               <button
                 type="button"
                 onClick={() => setShowPasteModal(true)}
                 disabled={Boolean(extractionProgress)}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-zinc-300 dark:border-slate-700 bg-white dark:bg-[#1B222A] hover:bg-zinc-50 dark:hover:bg-slate-800 text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
+                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors disabled:opacity-50"
               >
-                <FileText className="w-4 h-4" />
-                <span>Paste Text</span>
+                <FileText className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
+                <span className="truncate">New Text Document</span>
               </button>
             </div>
-          </div>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.docx,.txt,image/*"
-            className="hidden"
-            onChange={(e) => {
-              handleFiles(e.target.files);
-              e.target.value = "";
-            }}
-          />
-          <input
-            ref={cameraInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            className="hidden"
-            onChange={(e) => {
-              handleFiles(e.target.files);
-              e.target.value = "";
-            }}
-          />
-
-          {/* Extraction / OCR Progress */}
-          {extractionProgress && (
-            <div className="mt-5 pt-5 border-t border-zinc-200 dark:border-slate-800 space-y-2">
-              <div className="flex items-center justify-between text-xs sm:text-sm font-medium">
-                <span>{extractionProgress.stage}</span>
-                <span className="font-mono-tabular text-zinc-600 dark:text-slate-400">
-                  {extractionProgress.currentPage}/{extractionProgress.totalPages}
-                </span>
+            <div className="space-y-1">
+              <div className="px-2.5 pb-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Library Shelves
               </div>
-              <div className="h-2 w-full rounded-full bg-zinc-200 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
-                  style={{
-                    width: `${Math.max(
-                      12,
-                      Math.round(
-                        (extractionProgress.currentPage /
-                          Math.max(1, extractionProgress.totalPages)) *
-                          100
-                      )
-                    )}%`,
-                  }}
-                />
-              </div>
-              <p className="text-xs text-zinc-600 dark:text-slate-400">
-                {extractionProgress.detail}
-              </p>
-            </div>
-          )}
-
-          {/* Error Notice */}
-          {uploadError && (
-            <div
-              role="alert"
-              className="mt-5 p-3.5 rounded-xl border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-sm flex items-start justify-between gap-3"
-            >
-              <span>{uploadError}</span>
-              <button
-                type="button"
-                onClick={onClearError}
-                aria-label="Dismiss error"
-                className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg hover:bg-red-200/50 dark:hover:bg-red-900/40"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-        </section>
-
-        {/* Library Controls & Filter Bar */}
-        <section className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold tracking-tight">
-                Your Library
-              </h2>
-              <span className="text-xs text-zinc-500 dark:text-slate-400 font-mono-tabular">
-                {filteredBooks.length} {filteredBooks.length === 1 ? "book" : "books"}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Mobile Language Filter */}
-              <div className="flex md:hidden items-center gap-1 p-1 rounded-xl bg-zinc-200/70 dark:bg-slate-800/80">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "ur", label: "Urdu" },
-                    { id: "ar", label: "Arabic" },
-                    { id: "en", label: "English" },
-                  ] as const
-                ).map((item) => (
+              {(
+                [
+                  { id: "all", label: "All Documents", count: countsByLang.all },
+                  { id: "ur", label: "Urdu Books", count: countsByLang.ur },
+                  { id: "ar", label: "Arabic Books", count: countsByLang.ar },
+                  { id: "en", label: "English Books", count: countsByLang.en },
+                ] as const
+              ).map((shelf) => {
+                const active = filterLang === shelf.id;
+                return (
                   <button
-                    key={item.id}
+                    key={shelf.id}
                     type="button"
-                    onClick={() => setFilterLang(item.id)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                      filterLang === item.id
-                        ? "bg-white dark:bg-slate-900 text-zinc-900 dark:text-white shadow-xs"
-                        : "text-zinc-600 dark:text-slate-400"
+                    onClick={() => setFilterLang(shelf.id)}
+                    className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-sm flex items-center justify-between transition-colors ${
+                      active
+                        ? "bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 font-semibold"
+                        : "text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70"
                     }`}
                   >
-                    {item.label}
+                    <span className="truncate">{shelf.label}</span>
+                    <span className="font-mono-tabular text-xs text-slate-500 dark:text-slate-400">
+                      {shelf.count}
+                    </span>
                   </button>
-                ))}
-              </div>
-
-              {/* Search */}
-              <div className="relative flex-1 sm:flex-initial sm:w-64">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search library..."
-                  className="w-full min-h-[44px] pl-9 pr-3 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-[#151A20] text-sm placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
-                />
-              </div>
-            </div>
-          </div>
-
-          {filteredBooks.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-slate-800 py-14 px-6 text-center space-y-2">
-              <BookOpen className="w-8 h-8 mx-auto text-zinc-400 dark:text-slate-500" />
-              <p className="text-sm font-medium text-zinc-700 dark:text-slate-300">
-                No matching books found
-              </p>
-              <p className="text-xs text-zinc-500 dark:text-slate-400">
-                Upload a PDF, DOCX, photo, or clear your filter to view saved
-                books.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredBooks.map((book) => {
-                const isRtlTitle =
-                  book.primaryLanguage === "ur" ||
-                  book.primaryLanguage === "ar";
-                const progressPct = Math.round(book.lastRead?.progressPct || 0);
-                const snippet = book.rawText.slice(0, 120).replace(/\s+/g, " ");
-
-                return (
-                  <article
-                    key={book.id}
-                    className="group relative flex flex-col justify-between rounded-2xl border border-zinc-200/90 dark:border-slate-800 bg-white dark:bg-[#151A20] hover:border-teal-600/50 dark:hover:border-teal-400/50 hover:shadow-[0_6px_22px_rgba(0,0,0,0.06)] dark:hover:shadow-[0_6px_24px_rgba(0,0,0,0.35)] transition-all overflow-hidden"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onOpenBook(book)}
-                      className="text-left p-4 sm:p-5 flex-1 flex items-start gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                    >
-                      {/* Authentic Page Thumbnail or Typographic Spine */}
-                      <div className="w-16 h-22 shrink-0 rounded-xl overflow-hidden border border-zinc-200 dark:border-slate-700 bg-[#F3F1EC] dark:bg-[#0C0F12] flex items-center justify-center">
-                        {book.coverDataUrl ? (
-                          <img
-                            src={book.coverDataUrl}
-                            alt=""
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover object-top"
-                          />
-                        ) : (
-                          <span
-                            className={`text-sm font-semibold text-zinc-500 dark:text-slate-400 ${
-                              isRtlTitle ? "font-arabic-naskh" : "font-prose-en"
-                            }`}
-                          >
-                            {book.primaryLanguage === "ur"
-                              ? "اردو"
-                              : book.primaryLanguage === "ar"
-                                ? "عربي"
-                                : "Aa"}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <h3
-                          dir="auto"
-                          className={`font-semibold text-base text-zinc-900 dark:text-slate-100 line-clamp-2 ${
-                            isRtlTitle ? "font-arabic-naskh text-right" : ""
-                          }`}
-                        >
-                          {book.title}
-                        </h3>
-
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-slate-400">
-                          <span>{formatLanguageLabel(book.primaryLanguage)}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="uppercase">{book.sourceType}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular">
-                            {book.pages.length}{" "}
-                            {book.pages.length === 1 ? "page" : "pages"}
-                          </span>
-                          {progressPct > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono-tabular text-teal-700 dark:text-teal-400 font-medium">
-                                {progressPct}% read
-                              </span>
-                            </>
-                          )}
-                        </div>
-
-                        <p
-                          dir="auto"
-                          className="text-xs text-zinc-600 dark:text-slate-400 line-clamp-2 pt-0.5 leading-relaxed"
-                        >
-                          {snippet}
-                        </p>
-                      </div>
-                    </button>
-
-                    <div className="px-5 pb-4 pt-2 flex items-center justify-between gap-2 border-t border-zinc-100 dark:border-slate-800/70">
-                      <button
-                        type="button"
-                        onClick={() => onOpenBook(book)}
-                        className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-colors"
-                      >
-                        {progressPct > 0 ? "Continue Reading" : "Open Book"}
-                      </button>
-
-                      {confirmDeleteId === book.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await onDeleteBook(book.id);
-                              setConfirmDeleteId(null);
-                            }}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-medium"
-                          >
-                            Confirm
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[36px] px-2.5 rounded-lg text-xs text-zinc-500 hover:bg-zinc-100 dark:hover:bg-slate-800"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(book.id)}
-                          aria-label={`Delete ${book.title}`}
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Hairline reading progress indicator */}
-                    <div className="h-1 w-full bg-zinc-100 dark:bg-slate-800">
-                      <div
-                        className="h-full bg-teal-600 dark:bg-teal-400 transition-all"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                  </article>
                 );
               })}
             </div>
-          )}
-        </section>
-      </main>
+          </div>
+
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
+            <button
+              type="button"
+              onClick={() => setShowDiagnosticModal(true)}
+              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
+            >
+              <Stethoscope className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="truncate">Voice Diagnostic</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-2.5 transition-colors"
+            >
+              {theme === "dark" ? (
+                <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="w-4 h-4 text-slate-600 shrink-0" />
+              )}
+              <span className="truncate">
+                {theme === "dark" ? "Light Workspace" : "Dark Workspace"}
+              </span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Workspace Canvas */}
+        <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6">
+          <div className="max-w-5xl mx-auto space-y-6">
+            {/* Quick Import & Drop Zone */}
+            <section
+              aria-label="Open or import document"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                handleFiles(e.dataTransfer.files);
+              }}
+              className={`rounded-xl border transition-colors p-5 sm:p-6 ${
+                isDragging
+                  ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30"
+                  : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922]"
+              }`}
+            >
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+                <div className="space-y-1.5 max-w-2xl">
+                  <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-balance text-slate-900 dark:text-white">
+                    Document Reader & Voice Workspace
+                  </h1>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Drop a PDF, DOCX, TXT, or scanned page here. Read original
+                    pages side-by-side with Nastaliq Urdu, Arabic, and English
+                    word-sync audio.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={Boolean(extractionProgress)}
+                    className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>PDF / Word / Photo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    disabled={Boolean(extractionProgress)}
+                    className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1B222C] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Scan Page</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowPasteModal(true)}
+                    disabled={Boolean(extractionProgress)}
+                    className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1B222C] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>Paste Text</span>
+                  </button>
+                </div>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.docx,.txt,image/*"
+                className="hidden"
+                onChange={(e) => {
+                  handleFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  handleFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+
+              {extractionProgress && (
+                <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs sm:text-sm font-medium">
+                    <span>{extractionProgress.stage}</span>
+                    <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
+                      {extractionProgress.currentPage}/{extractionProgress.totalPages}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
+                      style={{
+                        width: `${Math.max(
+                          12,
+                          Math.round(
+                            (extractionProgress.currentPage /
+                              Math.max(1, extractionProgress.totalPages)) *
+                              100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {extractionProgress.detail}
+                  </p>
+                </div>
+              )}
+
+              {uploadError && (
+                <div
+                  role="alert"
+                  className="mt-4 p-3 rounded-lg border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-sm flex items-start justify-between gap-3"
+                >
+                  <span>{uploadError}</span>
+                  <button
+                    type="button"
+                    onClick={onClearError}
+                    aria-label="Dismiss error"
+                    className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md hover:bg-red-200/50 dark:hover:bg-red-900/40"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Continue Reading Spotlight */}
+            {resumeBook && (
+              <section
+                aria-label="Continue reading"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-14 shrink-0 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#0D1117] flex items-center justify-center">
+                    {resumeBook.coverDataUrl ? (
+                      <img
+                        src={resumeBook.coverDataUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover object-top"
+                      />
+                    ) : (
+                      <BookOpen className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                    )}
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                      Continue Reading
+                    </div>
+                    <div
+                      dir="auto"
+                      className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate"
+                    >
+                      {resumeBook.title}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span>{formatLanguageLabel(resumeBook.primaryLanguage)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">
+                        Page {(resumeBook.lastRead?.pageIndex || 0) + 1} of{" "}
+                        {resumeBook.pages.length}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular text-teal-700 dark:text-teal-400 font-medium">
+                        {Math.round(resumeBook.lastRead?.progressPct || 0)}%
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenBook(resumeBook)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  Resume Book
+                </button>
+              </section>
+            )}
+
+            {/* Recent Documents Bar & List/Grid */}
+            <section className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
+                      Recent Documents
+                    </h2>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                      {filteredBooks.length}{" "}
+                      {filteredBooks.length === 1 ? "file" : "files"}
+                    </span>
+                  </div>
+
+                  {/* Mobile quick utilities */}
+                  <div className="flex lg:hidden items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiagnosticModal(true)}
+                      aria-label="Voice Diagnostic"
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] text-slate-700 dark:text-slate-300"
+                    >
+                      <Stethoscope className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleTheme}
+                      aria-label={
+                        theme === "dark"
+                          ? "Switch to light mode"
+                          : "Switch to dark mode"
+                      }
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] text-slate-700 dark:text-slate-300"
+                    >
+                      {theme === "dark" ? (
+                        <Sun className="w-4 h-4" />
+                      ) : (
+                        <Moon className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Mobile Language Filter */}
+                  <div className="flex md:hidden items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "ur", label: "Urdu" },
+                        { id: "ar", label: "Arabic" },
+                        { id: "en", label: "English" },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setFilterLang(item.id)}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                          filterLang === item.id
+                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                            : "text-slate-600 dark:text-slate-400"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Search */}
+                  <div className="relative flex-1 sm:flex-initial sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search documents..."
+                      className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                    />
+                  </div>
+
+                  {/* Grid / List View Switch */}
+                  <div
+                    role="group"
+                    aria-label="Library view mode"
+                    className="flex items-center gap-0.5 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("grid")}
+                      aria-label="Grid view"
+                      title="Grid view"
+                      className={`min-h-[32px] min-w-[34px] flex items-center justify-center rounded-md transition-colors ${
+                        viewMode === "grid"
+                          ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950"
+                          : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      <LayoutGrid className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("list")}
+                      aria-label="List view"
+                      title="List view"
+                      className={`min-h-[32px] min-w-[34px] flex items-center justify-center rounded-md transition-colors ${
+                        viewMode === "list"
+                          ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950"
+                          : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      <List className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {filteredBooks.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 bg-white/60 dark:bg-[#141922]/60 py-14 px-6 text-center space-y-2.5">
+                  <BookOpen className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-500" />
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    No documents found
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Open a PDF, DOCX, photo, or clear your search filter to view
+                    your library.
+                  </p>
+                </div>
+              ) : viewMode === "list" ? (
+                /* Acrobat / WPS Detail Table View */
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#181F2A] text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 px-4">Document</th>
+                          <th className="py-2.5 px-3">Language</th>
+                          <th className="py-2.5 px-3">Type</th>
+                          <th className="py-2.5 px-3 text-right">Pages</th>
+                          <th className="py-2.5 px-3 text-right">Progress</th>
+                          <th className="py-2.5 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {filteredBooks.map((book) => {
+                          const isRtlTitle =
+                            book.primaryLanguage === "ur" ||
+                            book.primaryLanguage === "ar";
+                          const progressPct = Math.round(
+                            book.lastRead?.progressPct || 0
+                          );
+                          return (
+                            <tr
+                              key={book.id}
+                              className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                            >
+                              <td className="py-2.5 px-4 max-w-xs sm:max-w-md">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenBook(book)}
+                                  className="flex items-center gap-3 text-left w-full group"
+                                >
+                                  <div className="w-8 h-10 shrink-0 rounded-sm overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#0D1117] flex items-center justify-center">
+                                    {book.coverDataUrl ? (
+                                      <img
+                                        src={book.coverDataUrl}
+                                        alt=""
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover object-top"
+                                      />
+                                    ) : (
+                                      <FileText className="w-4 h-4 text-slate-400" />
+                                    )}
+                                  </div>
+                                  <span
+                                    dir="auto"
+                                    className={`font-medium text-slate-900 dark:text-slate-100 group-hover:text-teal-700 dark:group-hover:text-teal-400 truncate ${
+                                      isRtlTitle ? "font-arabic-naskh" : ""
+                                    }`}
+                                  >
+                                    {book.title}
+                                  </span>
+                                </button>
+                              </td>
+                              <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {formatLanguageLabel(book.primaryLanguage)}
+                              </td>
+                              <td className="py-2.5 px-3 text-xs uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                {book.sourceType}
+                              </td>
+                              <td className="py-2.5 px-3 text-xs text-right font-mono-tabular text-slate-600 dark:text-slate-300">
+                                {book.pages.length}
+                              </td>
+                              <td className="py-2.5 px-3 text-xs text-right font-mono-tabular text-teal-700 dark:text-teal-400 font-medium">
+                                {progressPct}%
+                              </td>
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenBook(book)}
+                                    className="min-h-[34px] px-3 rounded-md text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40"
+                                  >
+                                    Open
+                                  </button>
+                                  {confirmDeleteId === book.id ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          await onDeleteBook(book.id);
+                                          setConfirmDeleteId(null);
+                                        }}
+                                        className="min-h-[32px] px-2.5 rounded-md bg-red-600 text-white text-xs font-medium"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="min-h-[32px] px-2 rounded-md text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(book.id)}
+                                      aria-label={`Delete ${book.title}`}
+                                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                /* Document Grid View */
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {filteredBooks.map((book) => {
+                    const isRtlTitle =
+                      book.primaryLanguage === "ur" ||
+                      book.primaryLanguage === "ar";
+                    const progressPct = Math.round(
+                      book.lastRead?.progressPct || 0
+                    );
+                    const snippet = book.rawText
+                      .slice(0, 120)
+                      .replace(/\s+/g, " ");
+
+                    return (
+                      <article
+                        key={book.id}
+                        className="group relative flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] hover:border-teal-600/60 dark:hover:border-teal-400/50 transition-colors overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenBook(book)}
+                          className="text-left p-4 flex-1 flex items-start gap-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                        >
+                          {/* Authentic Page Sheet Thumbnail */}
+                          <div className="w-16 h-22 shrink-0 rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#0D1117] flex items-center justify-center shadow-[0_1px_3px_rgba(15,23,42,0.08)]">
+                            {book.coverDataUrl ? (
+                              <img
+                                src={book.coverDataUrl}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover object-top"
+                              />
+                            ) : (
+                              <span
+                                className={`text-sm font-semibold text-slate-500 dark:text-slate-400 ${
+                                  isRtlTitle
+                                    ? "font-arabic-naskh"
+                                    : "font-prose-en"
+                                }`}
+                              >
+                                {book.primaryLanguage === "ur"
+                                  ? "اردو"
+                                  : book.primaryLanguage === "ar"
+                                    ? "عربي"
+                                    : "Aa"}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <h3
+                              dir="auto"
+                              className={`font-semibold text-base text-slate-900 dark:text-slate-100 line-clamp-2 ${
+                                isRtlTitle ? "font-arabic-naskh text-right" : ""
+                              }`}
+                            >
+                              {book.title}
+                            </h3>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                              <span>
+                                {formatLanguageLabel(book.primaryLanguage)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="uppercase">{book.sourceType}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular">
+                                {book.pages.length}{" "}
+                                {book.pages.length === 1 ? "page" : "pages"}
+                              </span>
+                              {progressPct > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono-tabular text-teal-700 dark:text-teal-400 font-medium">
+                                    {progressPct}% read
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <p
+                              dir="auto"
+                              className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 pt-0.5 leading-relaxed"
+                            >
+                              {snippet}
+                            </p>
+                          </div>
+                        </button>
+
+                        <div className="px-4 pb-3 pt-2 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/80">
+                          <button
+                            type="button"
+                            onClick={() => onOpenBook(book)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-colors"
+                          >
+                            {progressPct > 0 ? "Continue Reading" : "Open Book"}
+                          </button>
+
+                          {confirmDeleteId === book.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteBook(book.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="min-h-[34px] px-2.5 rounded-md bg-red-600 text-white text-xs font-medium"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="min-h-[34px] px-2.5 rounded-md text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(book.id)}
+                              aria-label={`Delete ${book.title}`}
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="h-1 w-full bg-slate-100 dark:bg-slate-800">
+                          <div
+                            className="h-full bg-teal-600 dark:bg-teal-400 transition-all"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </main>
+      </div>
 
       {/* Paste / Write Text Modal */}
       {showPasteModal && (
@@ -507,16 +845,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <form
             onSubmit={handlePasteSubmit}
-            className="w-full sm:max-w-xl bg-white dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-zinc-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col"
+            className="w-full sm:max-w-xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col"
           >
-            <div className="w-10 h-1.5 bg-zinc-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">Add Text to Library</h2>
               <button
                 type="button"
                 onClick={() => setShowPasteModal(false)}
                 aria-label="Close modal"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-zinc-100 dark:hover:bg-slate-800"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -524,7 +862,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             <div className="space-y-3 overflow-y-auto">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Title
                 </label>
                 <input
@@ -533,12 +871,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   value={pasteTitle}
                   onChange={(e) => setPasteTitle(e.target.value)}
                   placeholder="Book or article title"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-[#0C0F12] text-sm focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                  className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-sm focus:outline-none focus:ring-2 focus:ring-teal-600/40"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Text (Urdu, Arabic, English, or mixed)
                 </label>
                 <textarea
@@ -548,7 +886,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   value={pasteBody}
                   onChange={(e) => setPasteBody(e.target.value)}
                   placeholder="Paste Urdu, Arabic, or English text here..."
-                  className="w-full p-3.5 rounded-xl border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-[#0C0F12] text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                  className="w-full p-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600/40"
                 />
               </div>
             </div>
@@ -557,13 +895,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPasteModal(false)}
-                className="min-h-[44px] px-4 rounded-xl text-sm font-medium text-zinc-600 dark:text-slate-300 hover:bg-zinc-100 dark:hover:bg-slate-800"
+                className="min-h-[42px] px-4 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-zinc-950 text-white text-sm font-semibold"
+                className="min-h-[42px] px-5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-sm font-semibold"
               >
                 Save & Read
               </button>
@@ -583,9 +921,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-zinc-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
           >
-            <div className="w-10 h-1.5 bg-zinc-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             <VoiceDiagnosticView
               settings={settings}
               onUpdateSettings={onUpdateSettings}

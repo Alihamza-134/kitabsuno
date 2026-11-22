@@ -312,17 +312,17 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   }, [isScanned, textBoxes, activeSentenceText, activeWordText]);
 
   return (
-    <div className="space-y-2.5">
-      {/* Subtle Page Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-slate-400">
-          <span className="font-medium text-zinc-800 dark:text-slate-200">
-            Original Page {pageNumber}
+    <div className="space-y-2">
+      {/* Compact Adobe/WPS Sheet Control Strip */}
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#141922]">
+        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+          <span className="font-semibold text-slate-900 dark:text-slate-100 font-mono-tabular">
+            Page {pageNumber}
           </span>
           {isScanned && (
             <>
               <span aria-hidden="true">·</span>
-              <span>Scanned View</span>
+              <span>Scanned Sheet</span>
             </>
           )}
         </div>
@@ -331,18 +331,20 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           <button
             type="button"
             onClick={() =>
-              setZoom((z) => Math.max(0.85, Number((z - 0.2).toFixed(2))))
+              setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))
             }
             aria-label="Zoom out"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-[#151A20] text-zinc-700 dark:text-slate-300 hover:bg-zinc-100 dark:hover:bg-slate-800 transition-colors"
+            title="Zoom out"
+            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setZoom(1)}
-            aria-label="Reset zoom to 100%"
-            className="min-h-[40px] px-2.5 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-[#151A20] text-xs font-mono-tabular text-zinc-700 dark:text-slate-300 hover:bg-zinc-100 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
+            aria-label="Fit width (100%)"
+            title="Fit width (100%)"
+            className="min-h-[34px] px-2.5 rounded-md text-xs font-mono-tabular text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <span>{Math.round(zoom * 100)}%</span>
             {zoom !== 1 && <RotateCcw className="w-3 h-3 opacity-60" />}
@@ -350,35 +352,37 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           <button
             type="button"
             onClick={() =>
-              setZoom((z) => Math.min(2.0, Number((z + 0.2).toFixed(2))))
+              setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))
             }
             aria-label="Zoom in"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-[#151A20] text-zinc-700 dark:text-slate-300 hover:bg-zinc-100 dark:hover:bg-slate-800 transition-colors"
+            title="Zoom in"
+            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Original Book Sheet Frame */}
+      {/* Authentic Paper Sheet Frame */}
       <div
         ref={containerRef}
-        className="relative w-full min-h-[260px] overflow-x-auto rounded-2xl border border-zinc-200/90 dark:border-slate-800 bg-white shadow-[0_2px_18px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_24px_rgba(0,0,0,0.45)]"
+        className="desk-scroll relative w-full min-h-[280px] overflow-x-auto rounded-md border border-slate-300/90 dark:border-slate-700/80 bg-white shadow-[0_2px_16px_rgba(15,23,42,0.09)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)]"
       >
         {isRendering && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 backdrop-blur-[1px]">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/85 backdrop-blur-[1px]">
             <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
           </div>
         )}
 
         {renderError ? (
-          <div className="p-8 text-center text-sm text-zinc-600 bg-white">
+          <div className="p-8 text-center text-sm text-slate-600 bg-white">
             {renderError}
           </div>
         ) : imageDataUrl ? (
           <img
             src={imageDataUrl}
             alt={`Original page ${pageNumber}`}
+            referrerPolicy="no-referrer"
             style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: "none" }}
             className="block mx-auto h-auto select-none bg-white"
           />

@@ -161,6 +161,32 @@ function setTtsCache(
   ttsAudioCache.set(key, val);
 }
 
+let geminiTtsCooldownUntil = 0;
+
+function parseGeminiRetryDelayMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err);
+  const match = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+  if (match) {
+    const sec = Number(match[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.min(sec * 1000, 6 * 60 * 60 * 1000);
+    }
+  }
+  return 30 * 60 * 1000;
+}
+
+function isQuotaOrRateLimitError(err: unknown): boolean {
+  const normalized = normalizeGeminiError(err);
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    normalized.status === 429 ||
+    normalized.code === "RESOURCE_EXHAUSTED" ||
+    msg.includes("quota") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("429")
+  );
+}
+
 const DEEP_MALE_VOICES = new Set([
   "Charon",
   "Fenrir",
@@ -1010,11 +1036,14 @@ async function startServer() {
         }
       }
 
-      // Gemini Studio AI Voice (when auto or gemini selected)
-      if (
-        (requestedProvider === "auto" || requestedProvider === "gemini") &&
-        process.env.GEMINI_API_KEY
-      ) {
+      // Gemini Studio AI Voice (skip during active quota cooldown, and prefer multi-language Neural in auto mode for mixed scripts)
+      const shouldTryGeminiTts =
+        Boolean(process.env.GEMINI_API_KEY) &&
+        Date.now() >= geminiTtsCooldownUntil &&
+        (requestedProvider === "gemini" ||
+          (requestedProvider === "auto" && !isMixedSegments));
+
+      if (shouldTryGeminiTts) {
         try {
           const ai = getGeminiClient();
           const speechStyle = isMixedSegments
@@ -1084,10 +1113,13 @@ async function startServer() {
             return;
           }
         } catch (geminiTtsErr) {
-          console.warn(
-            "[KitabSuno TTS] Gemini TTS unavailable, falling back to multi-language Neural TTS:",
-            geminiTtsErr instanceof Error ? geminiTtsErr.message : geminiTtsErr
-          );
+          if (isQuotaOrRateLimitError(geminiTtsErr)) {
+            geminiTtsCooldownUntil =
+              Date.now() + parseGeminiRetryDelayMs(geminiTtsErr);
+          } else {
+            geminiTtsCooldownUntil = Date.now() + 60 * 1000;
+          }
+          // Fall through cleanly to multi-language Neural TTS without noisy error spam
         }
       }
 

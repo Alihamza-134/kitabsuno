@@ -154,7 +154,7 @@ export default function App() {
 
   if (isLoadingLibrary) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAF9F6] dark:bg-[#0C0F12] text-zinc-600 dark:text-slate-400 text-sm">
+      <div className="min-h-screen flex items-center justify-center bg-[#EEF1F5] dark:bg-[#0D1117] text-slate-600 dark:text-slate-400 text-sm">
         Loading library...
       </div>
     );

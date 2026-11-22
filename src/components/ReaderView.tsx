@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,12 +11,17 @@ import {
   Eye,
   FileText,
   Loader2,
+  Minus,
   Moon,
+  PanelLeft,
+  PanelRight,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Search,
   SlidersHorizontal,
   Stethoscope,
   Sun,
@@ -112,12 +118,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     errorMessage: null as string | null,
   });
 
-  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
-  const [settingsSubPage, setSettingsSubPage] = useState<"main" | "diagnostic">(
-    "main"
+  // WPS / Adobe workspace panes
+  const [showLeftPane, setShowLeftPane] = useState(() =>
+    typeof window !== "undefined"
+      ? window.innerWidth >= 1024 && book.pages.length > 1
+      : false
   );
+  const [leftPaneTab, setLeftPaneTab] = useState<"pages" | "find">("pages");
+  const [findQuery, setFindQuery] = useState("");
+  const [showInspector, setShowInspector] = useState(false);
+  const [inspectorSubPage, setInspectorSubPage] = useState<
+    "main" | "diagnostic"
+  >("main");
   const [showEditModal, setShowEditModal] = useState(false);
-  const [showPageJump, setShowPageJump] = useState(false);
   const [jumpInput, setJumpInput] = useState(String(currentPageIndex + 1));
 
   const [editedPages, setEditedPages] = useState<BookPage[]>(book.pages);
@@ -125,7 +138,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [onDemandPreviewUrl, setOnDemandPreviewUrl] = useState<string | null>(
     null
   );
-  const [rescanningPageIdx, setRescanningPageIdx] = useState<number | null>(null);
+  const [rescanningPageIdx, setRescanningPageIdx] = useState<number | null>(
+    null
+  );
   const [editError, setEditError] = useState<string | null>(null);
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -143,6 +158,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
   const manualScrollTimerRef = useRef<number | null>(null);
+  const deskScrollRef = useRef<HTMLDivElement | null>(null);
   const ttsRef = useRef<HybridTtsController | null>(null);
   const schedulerRef = useRef<PdfOcrScheduler | null>(null);
   const progressTimerRef = useRef<number | null>(null);
@@ -157,8 +173,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   localPagesRef.current = localPages;
   const currentPageIndexRef = useRef(currentPageIndex);
   currentPageIndexRef.current = currentPageIndex;
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
 
   // Refresh device voices
   useEffect(() => {
@@ -200,7 +214,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // Background Priority + Batched OCR Scheduler for scanned PDFs
   useEffect(() => {
     const hasPending = book.pages.some(
-      (p) => p.ocrStatus === "pending" || p.ocrStatus === "error"
+      (p) => p.ocrStatus === "pending" || p.ocrStatus === "processing" || p.ocrStatus === "error"
     );
     if (!hasPending && !book.hasStoredPdfBlob) return;
 
@@ -282,7 +296,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           setCurrentPageIndex(nextIdx);
           setActiveSentenceIdx(0);
           setActiveWordIdx(0);
-          window.scrollTo({ top: 0, behavior: "smooth" });
+          deskScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         } else {
           onSaveProgress(book.id, {
             pageIndex: curIdx,
@@ -344,7 +358,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [ttsPreparedSentences, currentPageIndex, currentPage?.ocrStatus]);
 
-  // Whenever user switches to a page that is pending OCR, prioritize it immediately!
+  // Whenever user switches to a page that is pending OCR, prioritize it immediately
   useEffect(() => {
     if (!currentPage) return;
     if (
@@ -408,7 +422,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [showEditModal, editingPageIdx, editedPages, book.hasStoredPdfBlob]);
 
-  // Smart Auto-Scroll
+  // Smart Auto-Scroll inside Reading Desk
   const activeWordToken =
     parsed.sentences[activeSentenceIdx]?.words[activeWordIdx];
   const activeWordId = activeWordToken?.id;
@@ -426,9 +440,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       `[data-word-id="${activeWordId}"]`
     );
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const vh = window.innerHeight;
-    if (rect.top < vh * 0.22 || rect.bottom > vh * 0.72) {
+    const desk = deskScrollRef.current;
+    if (desk) {
+      const deskRect = desk.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      if (
+        elRect.top < deskRect.top + deskRect.height * 0.18 ||
+        elRect.bottom > deskRect.bottom - deskRect.height * 0.22
+      ) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    } else {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }, [activeWordId, isPlaying, settings.autoScroll, manualScrollPaused]);
@@ -462,8 +484,42 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setActiveSentenceIdx(0);
     setActiveWordIdx(0);
     ttsRef.current?.setCursorSilently(0, 0);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    deskScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  // Keyboard shortcuts for desktop PDF reading (ArrowLeft/Right, PageUp/Down, Space)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable ||
+        showEditModal
+      ) {
+        return;
+      }
+      if (e.key === "PageDown" || (e.key === "ArrowRight" && !e.altKey)) {
+        if (currentPageIndexRef.current < localPagesRef.current.length - 1) {
+          e.preventDefault();
+          handleGoToPage(currentPageIndexRef.current + 1);
+        }
+      } else if (e.key === "PageUp" || (e.key === "ArrowLeft" && !e.altKey)) {
+        if (currentPageIndexRef.current > 0) {
+          e.preventDefault();
+          handleGoToPage(currentPageIndexRef.current - 1);
+        }
+      } else if (e.key === " ") {
+        e.preventDefault();
+        ttsRef.current?.togglePlayPause();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showEditModal]);
 
   const handleCycleSpeed = () => {
     const idx = SPEED_STEPS.indexOf(settings.playbackRate);
@@ -545,6 +601,30 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setShowEditModal(false);
   };
 
+  const findResults = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return [];
+    const matches: Array<{
+      pageIndex: number;
+      pageNumber: number;
+      snippet: string;
+    }> = [];
+    for (let idx = 0; idx < localPages.length; idx++) {
+      const txt = localPages[idx].text || "";
+      const pos = txt.toLowerCase().indexOf(q);
+      if (pos >= 0) {
+        const start = Math.max(0, pos - 32);
+        const end = Math.min(txt.length, pos + q.length + 64);
+        matches.push({
+          pageIndex: idx,
+          pageNumber: localPages[idx].pageNumber,
+          snippet: txt.slice(start, end).replace(/\s+/g, " ").trim(),
+        });
+      }
+    }
+    return matches;
+  }, [findQuery, localPages]);
+
   const pageProgressPct =
     parsed.totalWords > 0 && activeWordToken
       ? Math.min(
@@ -591,34 +671,776 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const activeSentence =
     parsed.sentences[activeSentenceIdx] || parsed.sentences[0];
 
-  return (
-    <div
-      onWheel={handleUserScrollIntent}
-      onTouchMove={handleUserScrollIntent}
-      className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#0C0F12] text-zinc-900 dark:text-slate-100"
-    >
-      {/* Compact Sticky Top Bar (52px) */}
-      <header className="sticky top-0 z-30 h-[52px] border-b border-zinc-200/80 dark:border-slate-800/80 bg-[#FAF9F6]/90 dark:bg-[#0C0F12]/90 backdrop-blur-md">
-        <div className="max-w-5xl mx-auto h-full px-2 sm:px-6 flex items-center justify-between gap-2">
+  const inspectorBody = (
+    <div className="space-y-5">
+      {inspectorSubPage === "diagnostic" ? (
+        <VoiceDiagnosticView
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+          onBack={() => setInspectorSubPage("main")}
+        />
+      ) : (
+        <>
+          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+            <h2 className="text-base font-semibold">Reader & Voice Inspector</h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowInspector(false);
+                setInspectorSubPage("main");
+              }}
+              aria-label="Close inspector"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  theme: settings.theme === "dark" ? "light" : "dark",
+                })
+              }
+              className="min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-medium"
+            >
+              <span>{settings.theme === "dark" ? "Dark Mode" : "Light Mode"}</span>
+              {settings.theme === "dark" ? (
+                <Moon className="w-4 h-4 text-teal-400" />
+              ) : (
+                <Sun className="w-4 h-4 text-amber-600" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  autoScroll: !settings.autoScroll,
+                })
+              }
+              className={`min-h-[44px] px-3 rounded-lg border flex items-center justify-between text-xs font-medium ${
+                settings.autoScroll
+                  ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
+                  : "border-slate-200 dark:border-slate-700"
+              }`}
+            >
+              <span>Auto-Scroll</span>
+              {settings.autoScroll && <Check className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {/* Font Size */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                Reader Text Size
+              </span>
+              <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                {settings.fontSize}px
+              </span>
+            </div>
+            <input
+              type="range"
+              min={16}
+              max={30}
+              step={1}
+              value={settings.fontSize}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  fontSize: Number(e.target.value),
+                })
+              }
+              className="w-full accent-teal-700 dark:accent-teal-400"
+            />
+          </div>
+
+          {/* Urdu Font Selection */}
+          <div className="space-y-1.5">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Urdu Script Face
+            </span>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, urduFont: "nastaliq" })
+                }
+                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+                  settings.urduFont === "nastaliq"
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                نستعلیق · Nastaliq
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, urduFont: "naskh" })
+                }
+                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+                  settings.urduFont === "naskh"
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                نسخ · Naskh
+              </button>
+            </div>
+          </div>
+
+          {/* OCR Speed vs Accuracy */}
+          <div className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Scanned PDF OCR Engine
+            </span>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, ocrSpeedMode: "fast" })
+                }
+                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+                  settings.ocrSpeedMode === "fast"
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                Fast Batch
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, ocrSpeedMode: "accurate" })
+                }
+                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+                  settings.ocrSpeedMode === "accurate"
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                Strict Nastaliq
+              </button>
+            </div>
+          </div>
+
+          {/* Voice Engine Switch */}
+          <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Read-Aloud Voice Engine
+            </span>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, voiceMode: "studio" })
+                }
+                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+                  settings.voiceMode === "studio"
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                Cloud Natural
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, voiceMode: "device" })
+                }
+                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+                  settings.voiceMode === "device"
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                Local Device
+              </button>
+            </div>
+
+            {settings.voiceMode === "studio" ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Synthesis Provider
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: "auto", label: "Auto Best", sub: "Smart routing" },
+                        {
+                          id: "google_cloud",
+                          label: "Google Cloud",
+                          sub: "WaveNet/Neural2",
+                        },
+                        {
+                          id: "gemini",
+                          label: "Gemini AI",
+                          sub: "30 voices",
+                        },
+                        {
+                          id: "neural",
+                          label: "Built-in Neural",
+                          sub: "ur-PK / ar-SA",
+                        },
+                      ] as Array<{
+                        id: CloudTtsProvider;
+                        label: string;
+                        sub: string;
+                      }>
+                    ).map((opt) => {
+                      const active =
+                        (settings.cloudTtsProvider || "auto") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              cloudTtsProvider: opt.id,
+                            })
+                          }
+                          className={`min-h-[42px] px-2.5 py-1.5 rounded-lg border text-left transition-colors ${
+                            active
+                              ? "border-teal-600 bg-teal-50/80 dark:bg-teal-950/35 text-slate-900 dark:text-white"
+                              : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1117] text-slate-700 dark:text-slate-300"
+                          }`}
+                        >
+                          <div className="text-xs font-semibold">{opt.label}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {opt.sub}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {settings.cloudTtsProvider === "google_cloud" &&
+                    cloudTtsStatus &&
+                    !cloudTtsStatus.hasGoogleCloudTts && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        Add <code className="font-mono">GOOGLE_CLOUD_TTS_API_KEY</code>{" "}
+                        in server Secrets for WaveNet; Built-in Neural handles
+                        playback automatically meanwhile.
+                      </p>
+                    )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                      AI Narrator Voice
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isPreviewingVoice}
+                      onClick={async () => {
+                        setPreviewError(null);
+                        setIsPreviewingVoice(true);
+                        try {
+                          previewAudioRef.current?.pause();
+                          const audio = await previewAiVoice(
+                            settings.studioVoice,
+                            settings.cloudTtsProvider || "auto"
+                          );
+                          previewAudioRef.current = audio;
+                        } catch (err) {
+                          setPreviewError(
+                            err instanceof Error
+                              ? err.message
+                              : "Voice preview failed."
+                          );
+                        } finally {
+                          setIsPreviewingVoice(false);
+                        }
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                    >
+                      {isPreviewingVoice ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>Test {settings.studioVoice}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+                    {(
+                      [
+                        "Warm & Clear",
+                        "Deep & Calm",
+                        "Bright & Lively",
+                        "Soft & Gentle",
+                      ] as const
+                    ).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setActiveVoiceCategory(cat)}
+                        className={`min-h-[32px] px-2 rounded-md text-[11px] font-medium transition-colors ${
+                          activeVoiceCategory === cat
+                            ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                            : "text-slate-600 dark:text-slate-400"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto desk-scroll pr-0.5">
+                    {ALL_AI_VOICES.filter(
+                      (v) => v.category === activeVoiceCategory
+                    ).map((v) => {
+                      const selected = settings.studioVoice === v.id;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              studioVoice: v.id,
+                            })
+                          }
+                          className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-colors flex items-center justify-between gap-1.5 ${
+                            selected
+                              ? "border-teal-600 bg-teal-50/80 dark:bg-teal-950/35 text-slate-900 dark:text-white"
+                              : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1117] text-slate-800 dark:text-slate-200"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold truncate">
+                              {v.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {v.tone}
+                            </div>
+                          </div>
+                          {selected && (
+                            <Check className="w-3.5 h-3.5 shrink-0 text-teal-700 dark:text-teal-400" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {previewError && (
+                    <p className="text-xs text-red-600 dark:text-red-400">
+                      {previewError}
+                    </p>
+                  )}
+                </div>
+
+                {/* Per-Language AI Overrides */}
+                <div className="space-y-2 pt-1">
+                  {(
+                    [
+                      { code: "ur", label: "Urdu AI Voice" },
+                      { code: "ar", label: "Arabic AI Voice" },
+                      { code: "en", label: "English AI Voice" },
+                    ] as const
+                  ).map((langItem) => (
+                    <div key={langItem.code}>
+                      <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        {langItem.label}
+                      </label>
+                      <select
+                        value={
+                          settings.preferredAiVoices?.[langItem.code] || ""
+                        }
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            ...settings,
+                            preferredAiVoices: {
+                              ...(settings.preferredAiVoices || {}),
+                              [langItem.code]: e.target.value || undefined,
+                            },
+                          })
+                        }
+                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+                      >
+                        <option value="">Default ({settings.studioVoice})</option>
+                        {ALL_AI_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} ({v.tone})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">
+                    Device OS Voice Status
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Urdu
+                      </div>
+                      <div
+                        className={`font-medium font-mono-tabular ${
+                          voiceStatus.hasUrduVoice
+                            ? "text-teal-700 dark:text-teal-400"
+                            : "text-amber-700 dark:text-amber-400"
+                        }`}
+                      >
+                        {voiceStatus.hasUrduVoice
+                          ? `${voiceStatus.urVoices.length} ready`
+                          : "Missing"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Arabic
+                      </div>
+                      <div
+                        className={`font-medium font-mono-tabular ${
+                          voiceStatus.hasArabicVoice
+                            ? "text-teal-700 dark:text-teal-400"
+                            : "text-amber-700 dark:text-amber-400"
+                        }`}
+                      >
+                        {voiceStatus.hasArabicVoice
+                          ? `${voiceStatus.arVoices.length} ready`
+                          : "Missing"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        English
+                      </div>
+                      <div
+                        className={`font-medium font-mono-tabular ${
+                          voiceStatus.hasEnglishVoice
+                            ? "text-teal-700 dark:text-teal-400"
+                            : "text-amber-700 dark:text-amber-400"
+                        }`}
+                      >
+                        {voiceStatus.hasEnglishVoice
+                          ? `${voiceStatus.enVoices.length} ready`
+                          : "Missing"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {(
+                  [
+                    { code: "ur", label: "Urdu OS Voice", list: voiceStatus.urVoices },
+                    { code: "ar", label: "Arabic OS Voice", list: voiceStatus.arVoices },
+                    { code: "en", label: "English OS Voice", list: voiceStatus.enVoices },
+                  ] as const
+                ).map(
+                  (group) =>
+                    group.list.length > 0 && (
+                      <div key={group.code}>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          {group.label}
+                        </label>
+                        <select
+                          value={settings.preferredVoices[group.code] || ""}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              ...settings,
+                              preferredVoices: {
+                                ...settings.preferredVoices,
+                                [group.code]: e.target.value || undefined,
+                              },
+                            })
+                          }
+                          className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+                        >
+                          <option value="">Automatic Best Match</option>
+                          {group.list.map((v) => (
+                            <option key={v.name} value={v.name}>
+                              {v.name} ({v.lang})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setInspectorSubPage("diagnostic")}
+              className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <Stethoscope className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                <span>Voice Diagnostic & Check</span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-slate-400" />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const leftSidebarContent = (
+    <div className="flex flex-col h-full min-h-0">
+      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 flex-1">
           <button
             type="button"
-            onClick={() => {
-              ttsRef.current?.pause();
-              onBackToLibrary();
-            }}
-            aria-label="Back to library"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-zinc-200/60 dark:hover:bg-slate-800/70 transition-colors shrink-0"
+            onClick={() => setLeftPaneTab("pages")}
+            className={`min-h-[32px] px-2 rounded-md text-xs font-medium transition-colors ${
+              leftPaneTab === "pages"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-600 dark:text-slate-400"
+            }`}
           >
-            <ArrowLeft className="w-5 h-5" />
+            Pages ({localPages.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setLeftPaneTab("find")}
+            className={`min-h-[32px] px-2 rounded-md text-xs font-medium transition-colors ${
+              leftPaneTab === "find"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-600 dark:text-slate-400"
+            }`}
+          >
+            Find
+          </button>
+        </div>
 
-          <div className="min-w-0 flex-1 text-center px-2">
-            <h1 dir="auto" className="text-sm sm:text-base font-semibold truncate">
+        <button
+          type="button"
+          onClick={() => setShowLeftPane(false)}
+          aria-label="Close pages sidebar"
+          className="lg:hidden min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {leftPaneTab === "pages" ? (
+        <div className="flex-1 overflow-y-auto desk-scroll p-2.5 space-y-2">
+          {localPages.map((pg, idx) => {
+            const isActive = idx === currentPageIndex;
+            const thumbImg =
+              pg.imageDataUrl || (idx === 0 ? book.coverDataUrl : undefined);
+            const isOcrPending =
+              pg.ocrStatus === "pending" || pg.ocrStatus === "processing";
+            const snippet = (pg.text || "").slice(0, 90).replace(/\s+/g, " ");
+
+            return (
+              <button
+                key={pg.pageNumber}
+                type="button"
+                onClick={() => {
+                  handleGoToPage(idx);
+                  if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                    setShowLeftPane(false);
+                  }
+                }}
+                className={`w-full text-left rounded-lg border p-2 transition-colors flex flex-col gap-1.5 ${
+                  isActive
+                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/35 dark:border-teal-400"
+                    : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10151D] hover:border-slate-300 dark:hover:border-slate-700"
+                }`}
+              >
+                <div className="w-full h-24 rounded-sm overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181F2A] flex items-center justify-center p-2">
+                  {thumbImg ? (
+                    <img
+                      src={thumbImg}
+                      alt={`Page ${pg.pageNumber}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain bg-white"
+                    />
+                  ) : snippet ? (
+                    <p
+                      dir="auto"
+                      className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-4 w-full"
+                    >
+                      {snippet}
+                    </p>
+                  ) : (
+                    <BookOpen className="w-4 h-4 text-slate-300 dark:text-slate-600" />
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] px-0.5">
+                  <span
+                    className={`font-mono-tabular font-semibold ${
+                      isActive
+                        ? "text-teal-800 dark:text-teal-300"
+                        : "text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    Page {pg.pageNumber}
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {isOcrPending ? "OCR..." : pg.isScanned ? "Scan" : "Text"}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col min-h-0 p-2.5 space-y-2.5">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              dir="auto"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              placeholder="Search in book..."
+              className="w-full min-h-[38px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-xs focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+            />
+          </div>
+
+          <div className="flex-1 overflow-y-auto desk-scroll space-y-1.5">
+            {!findQuery.trim() ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 px-1 py-4 text-center">
+                Type Urdu, Arabic, or English words to locate matching pages.
+              </p>
+            ) : findResults.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 px-1 py-4 text-center">
+                No matches found in loaded pages.
+              </p>
+            ) : (
+              findResults.map((res) => (
+                <button
+                  key={res.pageIndex}
+                  type="button"
+                  onClick={() => {
+                    handleGoToPage(res.pageIndex);
+                    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                      setShowLeftPane(false);
+                    }
+                  }}
+                  className={`w-full text-left p-2.5 rounded-lg border text-xs space-y-1 transition-colors ${
+                    res.pageIndex === currentPageIndex
+                      ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/35"
+                      : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10151D] hover:border-slate-300 dark:hover:border-slate-700"
+                  }`}
+                >
+                  <div className="font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
+                    Page {res.pageNumber}
+                  </div>
+                  <p
+                    dir="auto"
+                    className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed"
+                  >
+                    {res.snippet}
+                  </p>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="h-dvh flex flex-col overflow-hidden bg-[#E6EAF0] dark:bg-[#090D12] text-slate-900 dark:text-slate-100">
+      {/* Adobe / WPS Top Document Bar + Action Ribbon */}
+      <header className="shrink-0 z-30 bg-white dark:bg-[#141922] border-b border-slate-200 dark:border-slate-800">
+        {/* Primary Row (44px mobile, 46px desktop) */}
+        <div className="h-11 px-2 sm:px-4 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                ttsRef.current?.pause();
+                onBackToLibrary();
+              }}
+              aria-label="Back to library"
+              className="min-h-[38px] px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Library</span>
+            </button>
+
+            <span
+              className="hidden sm:inline-block h-4 w-px bg-slate-200 dark:bg-slate-700 shrink-0"
+              aria-hidden="true"
+            />
+
+            <button
+              type="button"
+              onClick={() => setShowLeftPane((v) => !v)}
+              aria-label="Toggle pages and find sidebar"
+              title="Pages & Find"
+              className={`md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors shrink-0 ${
+                showLeftPane
+                  ? "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              <PanelLeft className="w-4 h-4" />
+            </button>
+
+            <h1
+              dir="auto"
+              className="text-xs sm:text-sm font-semibold truncate text-slate-900 dark:text-white px-1"
+            >
               {book.title}
             </h1>
+
+            <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
+              ·
+            </span>
+            <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+              {formatLanguageLabel(parsed.primaryLanguage)}
+            </span>
+            <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
+              ·
+            </span>
+            <span className="hidden md:inline text-xs font-mono-tabular text-teal-700 dark:text-teal-400 font-medium whitespace-nowrap shrink-0">
+              {bookProgressPct}%
+            </span>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {/* Mobile compact Original / Text toggle */}
+            {hasOriginalVisual && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    preferredViewMode:
+                      effectiveViewMode === "original" ? "text" : "original",
+                  })
+                }
+                className="md:hidden min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1B222C] text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+              >
+                {effectiveViewMode === "original" ? (
+                  <>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Text</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>PDF</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -626,44 +1448,82 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 setShowEditModal(true);
               }}
               aria-label="Edit text or re-scan OCR"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-700 dark:text-slate-300 hover:bg-zinc-200/60 dark:hover:bg-slate-800/70 transition-colors"
+              title="Edit Text & OCR"
+              className="min-h-[38px] px-2.5 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
             >
               <Edit3 className="w-4 h-4" />
+              <span className="hidden sm:inline">Edit / OCR</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setShowSettingsSheet(true)}
-              aria-label="Display and voice settings"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-700 dark:text-slate-300 hover:bg-zinc-200/60 dark:hover:bg-slate-800/70 transition-colors"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  theme: settings.theme === "dark" ? "light" : "dark",
+                })
+              }
+              aria-label={
+                settings.theme === "dark"
+                  ? "Switch to light mode"
+                  : "Switch to dark mode"
+              }
+              className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              {settings.theme === "dark" ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowInspector((v) => !v)}
+              aria-label="Toggle reader and voice inspector"
+              title="Reader & Voice Settings"
+              className={`min-h-[38px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                showInspector
+                  ? "bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300"
+                  : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 md:hidden" />
+              <PanelRight className="w-4 h-4 hidden md:inline" />
+              <span className="hidden sm:inline">Tools</span>
             </button>
           </div>
         </div>
-      </header>
 
-      {/* Main Reading Canvas */}
-      <main
-        className={`flex-1 w-full mx-auto px-4 sm:px-8 pt-4 pb-36 space-y-5 ${
-          effectiveViewMode === "split" ? "max-w-6xl" : "max-w-3xl"
-        }`}
-      >
-        {/* Multi-page Navigator & Background OCR Status */}
-        {localPages.length > 1 && (
-          <div className="rounded-2xl border border-zinc-200 dark:border-slate-800 bg-[#F3F1EC]/70 dark:bg-[#151A20] p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                disabled={currentPageIndex === 0}
-                onClick={() => handleGoToPage(currentPageIndex - 1)}
-                className="min-h-[44px] px-3.5 rounded-xl border border-zinc-200 dark:border-slate-700 bg-white dark:bg-[#1B222A] text-xs font-medium flex items-center gap-1 disabled:opacity-40"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                <span>Prev</span>
-              </button>
+        {/* Desktop & Tablet Adobe/WPS Action Ribbon (42px) */}
+        <div className="hidden md:flex h-[42px] px-4 items-center justify-between gap-3 bg-[#F8FAFC] dark:bg-[#10151D] overflow-x-auto desk-scroll">
+          {/* Left: Sidebar Toggle + Page Jump */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowLeftPane((v) => !v)}
+              aria-label="Toggle thumbnails and find pane"
+              className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                showLeftPane
+                  ? "bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700"
+                  : "text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+              }`}
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+              <span>Pages</span>
+            </button>
 
-              {showPageJump ? (
+            {localPages.length > 1 && (
+              <div className="flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={currentPageIndex === 0}
+                  onClick={() => handleGoToPage(currentPageIndex - 1)}
+                  aria-label="Previous page"
+                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-35"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -671,7 +1531,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     if (Number.isFinite(num) && num >= 1) {
                       handleGoToPage(num - 1);
                     }
-                    setShowPageJump(false);
                   }}
                   className="flex items-center gap-1.5"
                 >
@@ -681,62 +1540,233 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     max={localPages.length}
                     value={jumpInput}
                     onChange={(e) => setJumpInput(e.target.value)}
-                    autoFocus
-                    className="w-20 min-h-[42px] px-2.5 rounded-lg border border-teal-600 bg-white dark:bg-[#0C0F12] text-center text-xs font-mono-tabular"
+                    onBlur={() => {
+                      const num = Number(jumpInput);
+                      if (Number.isFinite(num) && num >= 1) {
+                        handleGoToPage(num - 1);
+                      } else {
+                        setJumpInput(String(currentPageIndex + 1));
+                      }
+                    }}
+                    aria-label="Current page number"
+                    className="w-12 h-7 px-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-center text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-teal-600/40"
                   />
-                  <button
-                    type="submit"
-                    className="min-h-[42px] px-3 rounded-lg bg-teal-700 text-white dark:bg-teal-400 dark:text-zinc-950 text-xs font-semibold"
-                  >
-                    Go
-                  </button>
+                  <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                    / {localPages.length}
+                  </span>
                 </form>
-              ) : (
                 <button
                   type="button"
-                  onClick={() => setShowPageJump(true)}
-                  className="min-h-[44px] px-3 rounded-xl text-xs font-medium font-mono-tabular hover:bg-zinc-200/60 dark:hover:bg-slate-800 transition-colors"
+                  disabled={currentPageIndex >= localPages.length - 1}
+                  onClick={() => handleGoToPage(currentPageIndex + 1)}
+                  aria-label="Next page"
+                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-35"
                 >
-                  Page {currentPageIndex + 1} / {localPages.length}
+                  <ChevronRight className="w-4 h-4" />
                 </button>
-              )}
+              </div>
+            )}
+          </div>
+
+          {/* Center: View Mode Switcher + Typography Stepper */}
+          <div className="flex items-center gap-3 shrink-0">
+            {hasOriginalVisual && (
+              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-800/90">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      preferredViewMode: "original",
+                    })
+                  }
+                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    effectiveViewMode === "original"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Original PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ ...settings, preferredViewMode: "text" })
+                  }
+                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    effectiveViewMode === "text"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Reader Text</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ ...settings, preferredViewMode: "split" })
+                  }
+                  className={`min-h-[28px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    effectiveViewMode === "split"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span>Split Desk</span>
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    fontSize: Math.max(16, settings.fontSize - 1),
+                  })
+                }
+                aria-label="Decrease text size"
+                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-xs font-mono-tabular text-slate-600 dark:text-slate-300 w-9 text-center">
+                {settings.fontSize}px
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    fontSize: Math.min(30, settings.fontSize + 1),
+                  })
+                }
+                aria-label="Increase text size"
+                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
 
               <button
                 type="button"
-                disabled={currentPageIndex >= localPages.length - 1}
-                onClick={() => handleGoToPage(currentPageIndex + 1)}
-                className="min-h-[44px] px-3.5 rounded-xl border border-zinc-200 dark:border-slate-700 bg-white dark:bg-[#1B222A] text-xs font-medium flex items-center gap-1 disabled:opacity-40"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    urduFont:
+                      settings.urduFont === "nastaliq" ? "naskh" : "nastaliq",
+                  })
+                }
+                className="ml-1 min-h-[28px] px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141922] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
               >
-                <span>Next</span>
-                <ChevronRight className="w-4 h-4" />
+                {settings.urduFont === "nastaliq" ? "Nastaliq" : "Naskh"}
               </button>
             </div>
+          </div>
 
-            {hasPendingBackgroundOcr && (
-              <div className="pt-2 border-t border-zinc-200/80 dark:border-slate-800 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-zinc-600 dark:text-slate-300 font-mono-tabular">
-                    Background OCR: {ocrStatus.completedCount} /{" "}
-                    {ocrStatus.totalCount} pages ready
-                  </span>
-                  <div className="flex items-center gap-2">
+          {/* Right: Background OCR Status (if running) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {hasPendingBackgroundOcr ? (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-mono-tabular text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  OCR {ocrStatus.completedCount}/{ocrStatus.totalCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    ocrStatus.isPaused
+                      ? schedulerRef.current?.resume()
+                      : schedulerRef.current?.pause()
+                  }
+                  className="min-h-[26px] px-2 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-[11px] font-medium whitespace-nowrap"
+                >
+                  {ocrStatus.isPaused ? "Resume" : "Pause"}
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                {parsed.totalWords} words
+              </span>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main 3-Pane Reader Body */}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {/* Desktop Left Thumbnails / Find Sidebar */}
+        {showLeftPane && (
+          <aside className="hidden lg:flex w-60 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-[#141922] flex-col min-h-0">
+            {leftSidebarContent}
+          </aside>
+        )}
+
+        {/* Mobile Left Drawer Overlay */}
+        {showLeftPane && (
+          <div
+            className="lg:hidden fixed inset-0 z-40 flex bg-black/40 backdrop-blur-[1px]"
+            onClick={() => setShowLeftPane(false)}
+          >
+            <aside
+              onClick={(e) => e.stopPropagation()}
+              className="w-72 max-w-[85vw] h-full bg-[#F8FAFC] dark:bg-[#141922] border-r border-slate-200 dark:border-slate-800 shadow-xl flex flex-col"
+            >
+              {leftSidebarContent}
+            </aside>
+          </div>
+        )}
+
+        {/* Center Document Desk */}
+        <main
+          ref={deskScrollRef}
+          onWheel={handleUserScrollIntent}
+          onTouchMove={handleUserScrollIntent}
+          className="flex-1 min-w-0 overflow-y-auto desk-scroll px-3 sm:px-6 lg:px-8 py-4 sm:py-6"
+        >
+          <div
+            className={`mx-auto space-y-5 ${
+              effectiveViewMode === "split" ? "max-w-6xl" : "max-w-3xl"
+            }`}
+          >
+            {/* Mobile Page & Background OCR Bar (non-sticky inside scroll container) */}
+            {(localPages.length > 1 || hasPendingBackgroundOcr) && (
+              <div className="md:hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] p-2.5 space-y-2">
+                {localPages.length > 1 && (
+                  <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          ...settings,
-                          ocrSpeedMode:
-                            settings.ocrSpeedMode === "fast"
-                              ? "accurate"
-                              : "fast",
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-[#1B222A] font-medium"
+                      disabled={currentPageIndex === 0}
+                      onClick={() => handleGoToPage(currentPageIndex - 1)}
+                      className="min-h-[38px] px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1 disabled:opacity-40"
                     >
-                      {settings.ocrSpeedMode === "fast"
-                        ? "Fast Mode"
-                        : "Strict Nastaliq"}
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>Prev</span>
                     </button>
+
+                    <span className="text-xs font-mono-tabular font-semibold">
+                      Page {currentPageIndex + 1} / {localPages.length}
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={currentPageIndex >= localPages.length - 1}
+                      onClick={() => handleGoToPage(currentPageIndex + 1)}
+                      className="min-h-[38px] px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1 disabled:opacity-40"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {hasPendingBackgroundOcr && (
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-xs">
+                    <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                      OCR: {ocrStatus.completedCount}/{ocrStatus.totalCount} ready
+                    </span>
                     <button
                       type="button"
                       onClick={() =>
@@ -744,454 +1774,416 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           ? schedulerRef.current?.resume()
                           : schedulerRef.current?.pause()
                       }
-                      className="px-2.5 py-1 rounded-lg bg-zinc-900 text-white dark:bg-slate-100 dark:text-zinc-950 font-medium"
+                      className="px-2.5 py-1 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 font-medium"
                     >
                       {ocrStatus.isPaused ? "Resume" : "Pause"}
                     </button>
                   </div>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
-                    style={{
-                      width: `${Math.round(
-                        (ocrStatus.completedCount /
-                          Math.max(1, ocrStatus.totalCount)) *
-                          100
-                      )}%`,
-                    }}
-                  />
-                </div>
-                {ocrStatus.errorMessage && (
-                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                    {ocrStatus.errorMessage}
-                  </p>
                 )}
               </div>
             )}
-          </div>
-        )}
 
-        {/* Document Metadata + Original/Text/Split View Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-zinc-200/70 dark:border-slate-800/80">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-slate-400">
-            <span>{formatLanguageLabel(parsed.primaryLanguage)}</span>
-            {parsed.totalWords > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular">
-                  {parsed.totalWords} words
-                </span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular text-teal-700 dark:text-teal-400 font-medium">
-              {bookProgressPct}% book
-            </span>
-          </div>
-
-          {hasOriginalVisual && (
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-zinc-200/70 dark:bg-slate-800/80">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    preferredViewMode: "original",
-                  })
-                }
-                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                  effectiveViewMode === "original"
-                    ? "bg-white dark:bg-slate-900 text-zinc-900 dark:text-white shadow-xs"
-                    : "text-zinc-600 dark:text-slate-400"
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Original</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, preferredViewMode: "text" })
-                }
-                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                  effectiveViewMode === "text"
-                    ? "bg-white dark:bg-slate-900 text-zinc-900 dark:text-white shadow-xs"
-                    : "text-zinc-600 dark:text-slate-400"
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Text</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, preferredViewMode: "split" })
-                }
-                className={`hidden md:flex min-h-[34px] px-2.5 rounded-lg text-xs font-medium items-center gap-1.5 whitespace-nowrap transition-colors ${
-                  effectiveViewMode === "split"
-                    ? "bg-white dark:bg-slate-900 text-zinc-900 dark:text-white shadow-xs"
-                    : "text-zinc-600 dark:text-slate-400"
-                }`}
-              >
-                <Columns2 className="w-3.5 h-3.5" />
-                <span>Split</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Voice Notice Banner */}
-        {notice && (
-          <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-xs sm:text-sm text-amber-950 dark:text-amber-100 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
-              <div className="space-y-1.5">
-                <p>{notice}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSettings({ ...settings, voiceMode: "studio" })
-                    }
-                    className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-900 text-white dark:bg-amber-400 dark:text-zinc-950 text-xs font-semibold"
-                  >
-                    Use Built-in Natural Voice
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowSettingsSheet(true)}
-                    className="min-h-[36px] px-3 py-1 rounded-lg border border-amber-400/60 dark:border-amber-700 text-xs font-medium"
-                  >
-                    Voice Settings
-                  </button>
-                </div>
+            {/* OCR Background Error */}
+            {hasPendingBackgroundOcr && ocrStatus.errorMessage && (
+              <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                {ocrStatus.errorMessage}
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label="Dismiss notice"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-amber-200/40 dark:hover:bg-amber-900/40 shrink-0"
+            )}
+
+            {/* Voice Notice Banner */}
+            {notice && (
+              <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 p-3.5 text-xs sm:text-sm text-amber-950 dark:text-amber-100 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
+                  <div className="space-y-1.5">
+                    <p>{notice}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ ...settings, voiceMode: "studio" })
+                        }
+                        className="min-h-[34px] px-3 py-1 rounded-md bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold"
+                      >
+                        Use Cloud Natural Voice
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowInspector(true)}
+                        className="min-h-[34px] px-3 py-1 rounded-md border border-amber-400/60 dark:border-amber-700 text-xs font-medium"
+                      >
+                        Voice Settings
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  aria-label="Dismiss notice"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-amber-200/40 dark:hover:bg-amber-900/40 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Paper Sheets: Original PDF, Reader Text, or Split Desk */}
+            <div
+              className={
+                effectiveViewMode === "split"
+                  ? "grid grid-cols-1 lg:grid-cols-2 gap-6 items-start"
+                  : "space-y-5"
+              }
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+              {(effectiveViewMode === "original" ||
+                effectiveViewMode === "split") &&
+                hasOriginalVisual && (
+                  <div className="space-y-4">
+                    <OriginalPageViewer
+                      bookId={book.id}
+                      hasStoredPdfBlob={book.hasStoredPdfBlob}
+                      pageNumber={currentPage?.pageNumber || 1}
+                      imageDataUrl={currentPage?.imageDataUrl}
+                      isScanned={currentPage?.isScanned}
+                      activeSentenceText={activeSentence?.text}
+                      activeWordText={activeWordToken?.text}
+                    />
 
-        {/* Reading Content: Original Page View, Text View, or Split View */}
-        <div
-          className={
-            effectiveViewMode === "split"
-              ? "grid grid-cols-1 lg:grid-cols-2 gap-6 items-start"
-              : "space-y-5"
-          }
-        >
-          {(effectiveViewMode === "original" ||
-            effectiveViewMode === "split") &&
-            hasOriginalVisual && (
-              <div className="space-y-4">
-                <OriginalPageViewer
-                  bookId={book.id}
-                  hasStoredPdfBlob={book.hasStoredPdfBlob}
-                  pageNumber={currentPage?.pageNumber || 1}
-                  imageDataUrl={currentPage?.imageDataUrl}
-                  isScanned={currentPage?.isScanned}
-                  activeSentenceText={activeSentence?.text}
-                  activeWordText={activeWordToken?.text}
-                />
-
-                {/* Synchronized Spoken-Word Strip when viewing Original Page */}
-                {effectiveViewMode === "original" && (
-                  <section
-                    aria-label="Synchronized reading caption"
-                    className="rounded-2xl border border-zinc-200/90 dark:border-slate-800 bg-white dark:bg-[#151A20] shadow-[0_2px_12px_rgba(0,0,0,0.04)] p-4 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-slate-400">
-                      <span className="font-medium text-zinc-700 dark:text-slate-300">
-                        {isCurrentPageLoadingOcr
-                          ? "Preparing audio text for this page..."
-                          : isPlaying
-                            ? "Now Reading"
-                            : "Tap any word to listen from there"}
-                      </span>
-                      {parsed.sentences.length > 1 && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={activeSentenceIdx === 0}
-                            onClick={() => {
-                              const prev = Math.max(0, activeSentenceIdx - 1);
-                              if (isPlaying) {
-                                ttsRef.current?.playFrom(prev, 0);
-                              } else {
-                                ttsRef.current?.setCursorSilently(prev, 0);
-                              }
-                            }}
-                            aria-label="Previous sentence"
-                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg hover:bg-zinc-100 dark:hover:bg-slate-800 disabled:opacity-35"
-                          >
-                            <ChevronLeft className="w-4 h-4" />
-                          </button>
-                          <span className="font-mono-tabular px-1">
-                            {activeSentenceIdx + 1}/{parsed.sentences.length}
+                    {/* Synchronized Spoken-Word Strip when viewing Original PDF */}
+                    {effectiveViewMode === "original" && (
+                      <section
+                        aria-label="Synchronized reading caption"
+                        className="rounded-md border border-slate-300/90 dark:border-slate-700/80 bg-white dark:bg-[#141922] shadow-[0_2px_12px_rgba(15,23,42,0.06)] p-4 sm:p-5 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {isCurrentPageLoadingOcr
+                              ? "Extracting text for audio sync..."
+                              : isPlaying
+                                ? "Reading Aloud"
+                                : "Tap any word to listen from there"}
                           </span>
-                          <button
-                            type="button"
-                            disabled={
-                              activeSentenceIdx >= parsed.sentences.length - 1
-                            }
-                            onClick={() => {
-                              const next = Math.min(
-                                parsed.sentences.length - 1,
-                                activeSentenceIdx + 1
-                              );
-                              if (isPlaying) {
-                                ttsRef.current?.playFrom(next, 0);
-                              } else {
-                                ttsRef.current?.setCursorSilently(next, 0);
-                              }
-                            }}
-                            aria-label="Next sentence"
-                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg hover:bg-zinc-100 dark:hover:bg-slate-800 disabled:opacity-35"
-                          >
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
+                          {parsed.sentences.length > 1 && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={activeSentenceIdx === 0}
+                                onClick={() => {
+                                  const prev = Math.max(
+                                    0,
+                                    activeSentenceIdx - 1
+                                  );
+                                  if (isPlaying) {
+                                    ttsRef.current?.playFrom(prev, 0);
+                                  } else {
+                                    ttsRef.current?.setCursorSilently(prev, 0);
+                                  }
+                                }}
+                                aria-label="Previous sentence"
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                              >
+                                <ChevronLeft className="w-4 h-4" />
+                              </button>
+                              <span className="font-mono-tabular px-1">
+                                {activeSentenceIdx + 1}/
+                                {parsed.sentences.length}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={
+                                  activeSentenceIdx >=
+                                  parsed.sentences.length - 1
+                                }
+                                onClick={() => {
+                                  const next = Math.min(
+                                    parsed.sentences.length - 1,
+                                    activeSentenceIdx + 1
+                                  );
+                                  if (isPlaying) {
+                                    ttsRef.current?.playFrom(next, 0);
+                                  } else {
+                                    ttsRef.current?.setCursorSilently(next, 0);
+                                  }
+                                }}
+                                aria-label="Next sentence"
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      )}
+
+                        {isCurrentPageLoadingOcr ? (
+                          <div className="flex items-center gap-2 py-2 text-xs text-slate-500 dark:text-slate-400">
+                            <Loader2 className="w-4 h-4 animate-spin text-teal-700 dark:text-teal-400" />
+                            <span>
+                              Extracting Nastaliq/Arabic/English text in the
+                              background...
+                            </span>
+                          </div>
+                        ) : activeSentence ? (
+                          <p
+                            dir={activeSentence.dir}
+                            style={{
+                              fontSize: `${Math.min(24, settings.fontSize)}px`,
+                            }}
+                            className={`${getParagraphFontClass(
+                              activeSentence.language,
+                              activeSentence.dir
+                            )} text-slate-900 dark:text-slate-100`}
+                          >
+                            {activeSentence.words.map((word) => {
+                              const isWordActive =
+                                word.wordIndexInSentence === activeWordIdx;
+                              return (
+                                <React.Fragment key={word.id}>
+                                  <span
+                                    role="button"
+                                    tabIndex={0}
+                                    dir={
+                                      word.isLatin &&
+                                      activeSentence.dir === "rtl"
+                                        ? "ltr"
+                                        : undefined
+                                    }
+                                    style={
+                                      word.isLatin &&
+                                      activeSentence.dir === "rtl"
+                                        ? { unicodeBidi: "isolate" }
+                                        : undefined
+                                    }
+                                    onClick={() =>
+                                      ttsRef.current?.playFrom(
+                                        activeSentence.sentenceIndex,
+                                        word.wordIndexInSentence
+                                      )
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        ttsRef.current?.playFrom(
+                                          activeSentence.sentenceIndex,
+                                          word.wordIndexInSentence
+                                        );
+                                      }
+                                    }}
+                                    className={`word-token cursor-pointer px-1 py-0.5 select-text ${
+                                      isWordActive
+                                        ? "bg-teal-700 text-white dark:bg-teal-400 dark:text-slate-950 font-medium"
+                                        : "hover:bg-slate-200/70 dark:hover:bg-slate-800/80"
+                                    }`}
+                                  >
+                                    {word.text}
+                                  </span>{" "}
+                                </React.Fragment>
+                              );
+                            })}
+                          </p>
+                        ) : null}
+                      </section>
+                    )}
+                  </div>
+                )}
+
+              {(effectiveViewMode === "text" ||
+                effectiveViewMode === "split") && (
+                <div className="relative rounded-md overflow-clip border border-slate-300/90 dark:border-slate-700/80 bg-white dark:bg-[#141922] shadow-[0_2px_16px_rgba(15,23,42,0.08)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)] px-6 sm:px-11 py-7 sm:py-10 min-h-[560px]">
+                  {hasOriginalVisual && (
+                    <BackgroundPageCanvas
+                      bookId={book.id}
+                      hasStoredPdfBlob={book.hasStoredPdfBlob}
+                      pageNumber={currentPage?.pageNumber || 1}
+                      imageDataUrl={currentPage?.imageDataUrl}
+                    />
+                  )}
+
+                  <div className="relative z-10">
+                    {/* Subtle Paper Header */}
+                    <div className="flex items-center justify-between gap-2 pb-4 mb-6 border-b border-slate-100 dark:border-slate-800 text-xs text-slate-400 dark:text-slate-500">
+                      <span className="font-mono-tabular">
+                        Page {currentPage?.pageNumber || 1}
+                      </span>
+                      <span>
+                        {formatLanguageLabel(parsed.primaryLanguage)}
+                      </span>
                     </div>
 
                     {isCurrentPageLoadingOcr ? (
-                      <div className="flex items-center gap-2 py-2 text-xs text-zinc-500 dark:text-slate-400">
-                        <Loader2 className="w-4 h-4 animate-spin text-teal-700 dark:text-teal-400" />
-                        <span>
-                          Extracting Nastaliq/Arabic/English audio text in the
-                          background...
-                        </span>
+                      <div className="py-16 text-center space-y-3">
+                        <Loader2 className="w-7 h-7 mx-auto animate-spin text-teal-700 dark:text-teal-400" />
+                        <p className="text-sm font-semibold">
+                          Reading Page {currentPage?.pageNumber} with OCR...
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Prioritizing this page now so you can read and listen
+                          right away.
+                        </p>
                       </div>
-                    ) : activeSentence ? (
-                      <p
-                        dir={activeSentence.dir}
-                        style={{
-                          fontSize: `${Math.min(24, settings.fontSize)}px`,
-                        }}
-                        className={`${getParagraphFontClass(
-                          activeSentence.language,
-                          activeSentence.dir
-                        )} text-zinc-900 dark:text-slate-100`}
-                      >
-                        {activeSentence.words.map((word) => {
-                          const isWordActive =
-                            word.wordIndexInSentence === activeWordIdx;
-                          return (
-                            <React.Fragment key={word.id}>
-                              <span
-                                role="button"
-                                tabIndex={0}
-                                dir={
-                                  word.isLatin && activeSentence.dir === "rtl"
-                                    ? "ltr"
-                                    : undefined
-                                }
-                                style={
-                                  word.isLatin && activeSentence.dir === "rtl"
-                                    ? { unicodeBidi: "isolate" }
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  ttsRef.current?.playFrom(
-                                    activeSentence.sentenceIndex,
-                                    word.wordIndexInSentence
-                                  )
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    ttsRef.current?.playFrom(
-                                      activeSentence.sentenceIndex,
-                                      word.wordIndexInSentence
-                                    );
-                                  }
-                                }}
-                                className={`word-token cursor-pointer px-1 py-0.5 select-text ${
-                                  isWordActive
-                                    ? "bg-teal-700 text-white dark:bg-teal-400 dark:text-zinc-950 font-medium"
-                                    : "hover:bg-zinc-200/70 dark:hover:bg-slate-800/80"
-                                }`}
-                              >
-                                {word.text}
-                              </span>{" "}
-                            </React.Fragment>
+                    ) : parsed.paragraphs.length === 0 ? (
+                      <div className="py-16 text-center space-y-2 text-sm text-slate-500 dark:text-slate-400">
+                        <p>No readable text on this page.</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPageIdx(currentPageIndex);
+                            setShowEditModal(true);
+                          }}
+                          className="min-h-[38px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          Edit or Re-scan Page
+                        </button>
+                      </div>
+                    ) : (
+                      <article className="space-y-6">
+                        {parsed.paragraphs.map((para) => {
+                          const fontClass = getParagraphFontClass(
+                            para.language,
+                            para.dir
                           );
-                        })}
-                      </p>
-                    ) : null}
-                  </section>
-                )}
-              </div>
-            )}
-
-          {(effectiveViewMode === "text" || effectiveViewMode === "split") && (
-            <div
-              className={`relative rounded-2xl overflow-clip ${
-                hasOriginalVisual
-                  ? "border border-zinc-200/80 dark:border-slate-800/80 bg-[#FAF9F6] dark:bg-[#0C0F12] p-5 sm:p-7 min-h-[420px]"
-                  : ""
-              }`}
-            >
-              {hasOriginalVisual && (
-                <BackgroundPageCanvas
-                  bookId={book.id}
-                  hasStoredPdfBlob={book.hasStoredPdfBlob}
-                  pageNumber={currentPage?.pageNumber || 1}
-                  imageDataUrl={currentPage?.imageDataUrl}
-                />
-              )}
-
-              <div className="relative z-10">
-                {isCurrentPageLoadingOcr ? (
-                  <div className="rounded-2xl border border-zinc-200/90 dark:border-slate-800/90 bg-white/85 dark:bg-[#151A20]/85 backdrop-blur-xs p-8 text-center space-y-3">
-                    <Loader2 className="w-7 h-7 mx-auto animate-spin text-teal-700 dark:text-teal-400" />
-                    <p className="text-sm font-semibold">
-                      Reading Page {currentPage?.pageNumber} with OCR...
-                    </p>
-                    <p className="text-xs text-zinc-500 dark:text-slate-400">
-                      Prioritizing this page now so you can read and listen right
-                      away.
-                    </p>
-                  </div>
-                ) : (
-                  <article className="space-y-6">
-                    {parsed.paragraphs.map((para) => {
-                      const fontClass = getParagraphFontClass(
-                        para.language,
-                        para.dir
-                      );
-
-                    return (
-                      <p
-                        key={para.id}
-                        dir={para.dir}
-                        style={{ fontSize: `${settings.fontSize}px` }}
-                        className={`${fontClass} text-zinc-900 dark:text-slate-100 transition-all`}
-                      >
-                        {para.sentences.map((sentence) => {
-                          const isSentenceActive =
-                            sentence.sentenceIndex === activeSentenceIdx;
 
                           return (
-                            <span
-                              key={sentence.id}
-                              className={`rounded-xl px-1 py-0.5 transition-colors ${
-                                isSentenceActive
-                                  ? "bg-teal-600/[0.06] dark:bg-teal-400/[0.08]"
-                                  : ""
-                              }`}
+                            <p
+                              key={para.id}
+                              dir={para.dir}
+                              style={{ fontSize: `${settings.fontSize}px` }}
+                              className={`${fontClass} text-slate-900 dark:text-slate-100 transition-all`}
                             >
-                              {sentence.words.map((word) => {
-                                const isWordActive =
-                                  isSentenceActive &&
-                                  word.wordIndexInSentence === activeWordIdx;
+                              {para.sentences.map((sentence) => {
+                                const isSentenceActive =
+                                  sentence.sentenceIndex === activeSentenceIdx;
 
                                 return (
-                                  <React.Fragment key={word.id}>
-                                    <span
-                                      data-word-id={word.id}
-                                      role="button"
-                                      tabIndex={0}
-                                      dir={
-                                        word.isLatin && para.dir === "rtl"
-                                          ? "ltr"
-                                          : undefined
-                                      }
-                                      style={
-                                        word.isLatin && para.dir === "rtl"
-                                          ? { unicodeBidi: "isolate" }
-                                          : undefined
-                                      }
-                                      onClick={() =>
-                                        ttsRef.current?.playFrom(
-                                          sentence.sentenceIndex,
-                                          word.wordIndexInSentence
-                                        )
-                                      }
-                                      onKeyDown={(e) => {
-                                        if (
-                                          e.key === "Enter" ||
-                                          e.key === " "
-                                        ) {
-                                          e.preventDefault();
-                                          ttsRef.current?.playFrom(
-                                            sentence.sentenceIndex,
-                                            word.wordIndexInSentence
-                                          );
-                                        }
-                                      }}
-                                      className={`word-token cursor-pointer px-1 py-0.5 select-text ${
-                                        isWordActive
-                                          ? "bg-teal-700 text-white dark:bg-teal-400 dark:text-zinc-950 font-medium"
-                                          : "hover:bg-zinc-200/70 dark:hover:bg-slate-800/80"
-                                      }`}
-                                    >
-                                      {word.text}
-                                    </span>{" "}
-                                  </React.Fragment>
+                                  <span
+                                    key={sentence.id}
+                                    className={`rounded-md px-0.5 py-0.5 transition-colors ${
+                                      isSentenceActive
+                                        ? "bg-teal-600/[0.06] dark:bg-teal-400/[0.08]"
+                                        : ""
+                                    }`}
+                                  >
+                                    {sentence.words.map((word) => {
+                                      const isWordActive =
+                                        isSentenceActive &&
+                                        word.wordIndexInSentence ===
+                                          activeWordIdx;
+
+                                      return (
+                                        <React.Fragment key={word.id}>
+                                          <span
+                                            data-word-id={word.id}
+                                            role="button"
+                                            tabIndex={0}
+                                            dir={
+                                              word.isLatin &&
+                                              para.dir === "rtl"
+                                                ? "ltr"
+                                                : undefined
+                                            }
+                                            style={
+                                              word.isLatin &&
+                                              para.dir === "rtl"
+                                                ? { unicodeBidi: "isolate" }
+                                                : undefined
+                                            }
+                                            onClick={() =>
+                                              ttsRef.current?.playFrom(
+                                                sentence.sentenceIndex,
+                                                word.wordIndexInSentence
+                                              )
+                                            }
+                                            onKeyDown={(e) => {
+                                              if (
+                                                e.key === "Enter" ||
+                                                e.key === " "
+                                              ) {
+                                                e.preventDefault();
+                                                ttsRef.current?.playFrom(
+                                                  sentence.sentenceIndex,
+                                                  word.wordIndexInSentence
+                                                );
+                                              }
+                                            }}
+                                            className={`word-token cursor-pointer px-1 py-0.5 select-text ${
+                                              isWordActive
+                                                ? "bg-teal-700 text-white dark:bg-teal-400 dark:text-slate-950 font-medium"
+                                                : "hover:bg-slate-200/70 dark:hover:bg-slate-800/80"
+                                            }`}
+                                          >
+                                            {word.text}
+                                          </span>{" "}
+                                        </React.Fragment>
+                                      );
+                                    })}
+                                  </span>
                                 );
                               })}
-                            </span>
+                            </p>
                           );
                         })}
-                      </p>
-                    );
-                  })}
-                  </article>
-                )}
-              </div>
+                      </article>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Bottom Page Next/Prev Quick Row */}
-        {localPages.length > 1 && !isCurrentPageLoadingOcr && (
-          <div className="pt-6 border-t border-zinc-200 dark:border-slate-800 flex items-center justify-between gap-3">
-            <button
-              type="button"
-              disabled={currentPageIndex === 0}
-              onClick={() => handleGoToPage(currentPageIndex - 1)}
-              className="min-h-[44px] px-4 rounded-xl border border-zinc-200 dark:border-slate-800 text-sm font-medium flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Previous Page</span>
-            </button>
-            <button
-              type="button"
-              disabled={currentPageIndex >= localPages.length - 1}
-              onClick={() => handleGoToPage(currentPageIndex + 1)}
-              className="min-h-[44px] px-4 rounded-xl bg-zinc-900 text-white dark:bg-slate-100 dark:text-zinc-950 text-sm font-medium flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <span>Next Page</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
+            {/* Bottom Page Turn Row */}
+            {localPages.length > 1 && !isCurrentPageLoadingOcr && (
+              <div className="pt-2 pb-4 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  disabled={currentPageIndex === 0}
+                  onClick={() => handleGoToPage(currentPageIndex - 1)}
+                  className="min-h-[42px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Previous Page</span>
+                </button>
+                <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                  Page {currentPageIndex + 1} of {localPages.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPageIndex >= localPages.length - 1}
+                  onClick={() => handleGoToPage(currentPageIndex + 1)}
+                  className="min-h-[42px] px-4 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 hover:bg-slate-800 dark:hover:bg-white transition-colors"
+                >
+                  <span>Next Page</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
           </div>
-        )}
-      </main>
+        </main>
 
-      {/* Follow Reading button when scrolled away */}
+        {/* Desktop Right Docked Inspector Panel */}
+        {showInspector && (
+          <aside className="hidden lg:flex w-[340px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922] flex-col min-h-0">
+            <div className="flex-1 overflow-y-auto desk-scroll p-5">
+              {inspectorBody}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Follow Reading Floating Prompt */}
       {isPlaying && settings.autoScroll && manualScrollPaused && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-30">
+        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-30">
           <button
             type="button"
             onClick={handleJumpToCenter}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-zinc-900 text-white dark:bg-slate-100 dark:text-zinc-950 text-xs font-semibold shadow-lg transition-transform active:scale-95"
+            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 text-xs font-semibold shadow-lg transition-transform active:scale-95"
           >
             Follow Reading
           </button>
         </div>
       )}
 
-      {/* Compact Sticky Bottom Audio Player (64px) */}
-      <footer className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-[#151A20]/95 backdrop-blur-md border-t border-zinc-200 dark:border-slate-800 pb-safe">
-        <div className="relative w-full h-1.5 bg-zinc-200 dark:bg-slate-800">
+      {/* Docked Audio Transport & Status Bar (52px, never overlaps text) */}
+      <footer className="shrink-0 z-30 bg-white dark:bg-[#141922] border-t border-slate-200 dark:border-slate-800 pb-safe">
+        <div className="relative w-full h-1.5 bg-slate-200 dark:bg-slate-800">
           <div
             className="absolute inset-y-0 left-0 bg-teal-600 dark:bg-teal-400 transition-all duration-150"
             style={{ width: `${pageProgressPct}%` }}
@@ -1207,28 +2199,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           />
         </div>
 
-        <div className="max-w-3xl mx-auto h-[60px] px-3 sm:px-6 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleCycleSpeed}
-            aria-label="Playback speed"
-            className="min-h-[44px] min-w-[52px] px-2 rounded-xl text-xs font-semibold font-mono-tabular text-zinc-700 dark:text-slate-200 hover:bg-zinc-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            {settings.playbackRate.toFixed(
-              settings.playbackRate % 1 === 0 ? 1 : 2
+        <div className="h-[50px] px-3 sm:px-5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={handleCycleSpeed}
+              aria-label="Playback speed"
+              className="min-h-[38px] min-w-[48px] px-2 rounded-lg text-xs font-semibold font-mono-tabular text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              {settings.playbackRate.toFixed(
+                settings.playbackRate % 1 === 0 ? 1 : 2
+              )}
+              x
+            </button>
+            {parsed.sentences.length > 0 && (
+              <span className="hidden md:inline text-xs font-mono-tabular text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                Sentence {Math.min(activeSentenceIdx + 1, parsed.sentences.length)} /{" "}
+                {parsed.sentences.length}
+              </span>
             )}
-            x
-          </button>
+          </div>
 
-          <div className="flex items-center gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => ttsRef.current?.skipSeconds(-10)}
               aria-label="Rewind 10 seconds"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-700 dark:text-slate-200 hover:bg-zinc-100 dark:hover:bg-slate-800 transition-colors relative"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative"
             >
-              <RotateCcw className="w-5 h-5" />
-              <span className="text-[9px] font-bold font-mono-tabular absolute mt-0.5">
+              <RotateCcw className="w-4 h-4" />
+              <span className="text-[8px] font-bold font-mono-tabular absolute mt-0.5">
                 10
               </span>
             </button>
@@ -1239,21 +2239,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               onClick={() => {
                 if (parsed.sentences.length === 0) {
                   setNotice(
-                    "No readable text was detected on this page. Try Next Page or tap Edit → Strict Re-scan."
+                    "No readable text was detected on this page. Try Next Page or Edit / OCR → Strict Re-scan."
                   );
                   return;
                 }
                 ttsRef.current?.togglePlayPause();
               }}
               aria-label={isPlaying ? "Pause reading" : "Play reading"}
-              className="w-12 h-12 rounded-full bg-teal-700 hover:bg-teal-800 dark:bg-teal-400 dark:hover:bg-teal-300 text-white dark:text-zinc-950 flex items-center justify-center shadow-sm active:scale-95 transition-transform disabled:opacity-50"
+              className="w-10 h-10 rounded-full bg-teal-700 hover:bg-teal-800 dark:bg-teal-400 dark:hover:bg-teal-300 text-white dark:text-slate-950 flex items-center justify-center shadow-xs active:scale-95 transition-transform disabled:opacity-50"
             >
               {isLoadingAudio ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : isPlaying ? (
-                <Pause className="w-5 h-5 fill-current" />
+                <Pause className="w-4 h-4 fill-current" />
               ) : (
-                <Play className="w-5 h-5 fill-current ml-0.5" />
+                <Play className="w-4 h-4 fill-current ml-0.5" />
               )}
             </button>
 
@@ -1261,10 +2261,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               type="button"
               onClick={() => ttsRef.current?.skipSeconds(10)}
               aria-label="Forward 10 seconds"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-zinc-700 dark:text-slate-200 hover:bg-zinc-100 dark:hover:bg-slate-800 transition-colors relative"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative"
             >
-              <RotateCw className="w-5 h-5" />
-              <span className="text-[9px] font-bold font-mono-tabular absolute mt-0.5">
+              <RotateCw className="w-4 h-4" />
+              <span className="text-[8px] font-bold font-mono-tabular absolute mt-0.5">
                 10
               </span>
             </button>
@@ -1272,576 +2272,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowSettingsSheet(true)}
+            onClick={() => setShowInspector((v) => !v)}
             aria-label="Voice engine settings"
-            className="min-h-[44px] px-2.5 rounded-xl text-xs font-medium text-zinc-700 dark:text-slate-200 hover:bg-zinc-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            className="min-h-[38px] px-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
             <Volume2 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-            <span className="hidden xs:inline">
-              {settings.voiceMode === "studio" ? "Cloud" : "Device"}
+            <span className="hidden sm:inline">
+              {settings.voiceMode === "studio"
+                ? `Cloud · ${settings.studioVoice}`
+                : "Device Voice"}
             </span>
           </button>
         </div>
       </footer>
 
-      {/* Display & Voice Settings Bottom Sheet */}
-      {showSettingsSheet && (
+      {/* Mobile / Tablet Inspector Sheet */}
+      {showInspector && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Display and voice settings"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          className="lg:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
           onClick={() => {
-            setShowSettingsSheet(false);
-            setSettingsSubPage("main");
+            setShowInspector(false);
+            setInspectorSubPage("main");
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-zinc-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
           >
-            <div className="w-10 h-1.5 bg-zinc-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
-
-            {settingsSubPage === "diagnostic" ? (
-              <VoiceDiagnosticView
-                settings={settings}
-                onUpdateSettings={onUpdateSettings}
-                onBack={() => setSettingsSubPage("main")}
-              />
-            ) : (
-              <>
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Reader & Voice Settings</h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSettingsSheet(false);
-                  setSettingsSubPage("main");
-                }}
-                aria-label="Close settings"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-zinc-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    theme: settings.theme === "dark" ? "light" : "dark",
-                  })
-                }
-                className="min-h-[48px] px-4 rounded-xl border border-zinc-200 dark:border-slate-700 flex items-center justify-between text-sm font-medium"
-              >
-                <span>{settings.theme === "dark" ? "Dark Mode" : "Light Mode"}</span>
-                {settings.theme === "dark" ? (
-                  <Moon className="w-4 h-4 text-teal-400" />
-                ) : (
-                  <Sun className="w-4 h-4 text-amber-600" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    autoScroll: !settings.autoScroll,
-                  })
-                }
-                className={`min-h-[48px] px-4 rounded-xl border flex items-center justify-between text-sm font-medium ${
-                  settings.autoScroll
-                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
-                    : "border-zinc-200 dark:border-slate-700"
-                }`}
-              >
-                <span>Auto-Scroll</span>
-                {settings.autoScroll && <Check className="w-4 h-4" />}
-              </button>
-            </div>
-
-            {/* Font Size */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="font-medium">Text Size</span>
-                <span className="font-mono-tabular text-zinc-500 dark:text-slate-400">
-                  {settings.fontSize}px
-                </span>
-              </div>
-              <input
-                type="range"
-                min={16}
-                max={30}
-                step={1}
-                value={settings.fontSize}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    ...settings,
-                    fontSize: Number(e.target.value),
-                  })
-                }
-                className="w-full accent-teal-700 dark:accent-teal-400"
-              />
-            </div>
-
-            {/* Urdu Font Selection */}
-            <div className="space-y-2">
-              <span className="block text-sm font-medium">Urdu Font Style</span>
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-100 dark:bg-slate-800/80">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, urduFont: "nastaliq" })
-                  }
-                  className={`min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
-                    settings.urduFont === "nastaliq"
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                      : "text-zinc-600 dark:text-slate-400"
-                  }`}
-                >
-                  نستعلیق · Nastaliq
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, urduFont: "naskh" })
-                  }
-                  className={`min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
-                    settings.urduFont === "naskh"
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                      : "text-zinc-600 dark:text-slate-400"
-                  }`}
-                >
-                  نسخ · Naskh
-                </button>
-              </div>
-            </div>
-
-            {/* OCR Speed vs Accuracy */}
-            <div className="space-y-2 pt-2 border-t border-zinc-200 dark:border-slate-800">
-              <span className="block text-sm font-medium">
-                Scanned PDF OCR Engine
-              </span>
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-100 dark:bg-slate-800/80">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, ocrSpeedMode: "fast" })
-                  }
-                  className={`min-h-[44px] rounded-lg text-xs sm:text-sm font-medium transition-colors ${
-                    settings.ocrSpeedMode === "fast"
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                      : "text-zinc-600 dark:text-slate-400"
-                  }`}
-                >
-                  Fast Batch (Recommended)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, ocrSpeedMode: "accurate" })
-                  }
-                  className={`min-h-[44px] rounded-lg text-xs sm:text-sm font-medium transition-colors ${
-                    settings.ocrSpeedMode === "accurate"
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                      : "text-zinc-600 dark:text-slate-400"
-                  }`}
-                >
-                  Strict Nastaliq
-                </button>
-              </div>
-            </div>
-
-            {/* Voice Engine Switch */}
-            <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-slate-800">
-              <span className="block text-sm font-medium">Voice Engine</span>
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-100 dark:bg-slate-800/80">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, voiceMode: "studio" })
-                  }
-                  className={`min-h-[44px] rounded-lg text-xs sm:text-sm font-medium transition-colors ${
-                    settings.voiceMode === "studio"
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                      : "text-zinc-600 dark:text-slate-400"
-                  }`}
-                >
-                  Cloud Natural Voice
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, voiceMode: "device" })
-                  }
-                  className={`min-h-[44px] rounded-lg text-xs sm:text-sm font-medium transition-colors ${
-                    settings.voiceMode === "device"
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                      : "text-zinc-600 dark:text-slate-400"
-                  }`}
-                >
-                  Local Device TTS
-                </button>
-              </div>
-
-              {settings.voiceMode === "studio" ? (
-                <div className="space-y-3">
-                  <p className="text-xs text-zinc-600 dark:text-slate-400 leading-relaxed">
-                    High-quality cloud voice synthesis for Urdu, Arabic, and
-                    English using Gemini Studio AI, Google Cloud Text-to-Speech
-                    (WaveNet/Neural2), and Built-in Neural voices.
-                  </p>
-
-                  {/* Cloud Provider Selector */}
-                  <div className="space-y-1.5">
-                    <span className="block text-xs font-medium text-zinc-600 dark:text-slate-400">
-                      Cloud Synthesis Provider
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(
-                        [
-                          {
-                            id: "auto",
-                            label: "Auto Best",
-                            sub: "Smart cloud routing",
-                          },
-                          {
-                            id: "google_cloud",
-                            label: "Google Cloud TTS",
-                            sub: "WaveNet & Neural2",
-                          },
-                          {
-                            id: "gemini",
-                            label: "Gemini Studio AI",
-                            sub: "30 expressive voices",
-                          },
-                          {
-                            id: "neural",
-                            label: "Built-in Neural",
-                            sub: "Instant ur-PK / ar-SA",
-                          },
-                        ] as Array<{
-                          id: CloudTtsProvider;
-                          label: string;
-                          sub: string;
-                        }>
-                      ).map((opt) => {
-                        const active =
-                          (settings.cloudTtsProvider || "auto") === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() =>
-                              onUpdateSettings({
-                                ...settings,
-                                cloudTtsProvider: opt.id,
-                              })
-                            }
-                            className={`min-h-[44px] px-3 py-2 rounded-xl border text-left transition-colors ${
-                              active
-                                ? "border-teal-600 bg-teal-50/80 dark:bg-teal-950/35 text-zinc-900 dark:text-white"
-                                : "border-zinc-200 dark:border-slate-800 bg-zinc-50/70 dark:bg-[#0C0F12] text-zinc-700 dark:text-slate-300"
-                            }`}
-                          >
-                            <div className="text-xs font-semibold">
-                              {opt.label}
-                            </div>
-                            <div className="text-[11px] text-zinc-500 dark:text-slate-400">
-                              {opt.sub}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {settings.cloudTtsProvider === "google_cloud" &&
-                      cloudTtsStatus &&
-                      !cloudTtsStatus.hasGoogleCloudTts && (
-                        <p className="text-[11px] text-zinc-500 dark:text-slate-400 leading-relaxed">
-                          Add <code className="font-mono">GOOGLE_CLOUD_TTS_API_KEY</code> in
-                          server Secrets to enable WaveNet voices directly; Built-in
-                          Neural Urdu/Arabic/English handles playback automatically
-                          in the meantime.
-                        </p>
-                      )}
-                  </div>
-
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-zinc-600 dark:text-slate-400">
-                        Default AI Narrator (30 Voices)
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isPreviewingVoice}
-                        onClick={async () => {
-                          setPreviewError(null);
-                          setIsPreviewingVoice(true);
-                          try {
-                            previewAudioRef.current?.pause();
-                            const audio = await previewAiVoice(
-                              settings.studioVoice,
-                              settings.cloudTtsProvider || "auto"
-                            );
-                            previewAudioRef.current = audio;
-                          } catch (err) {
-                            setPreviewError(
-                              err instanceof Error
-                                ? err.message
-                                : "Voice preview failed."
-                            );
-                          } finally {
-                            setIsPreviewingVoice(false);
-                          }
-                        }}
-                        className="min-h-[38px] px-3 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-400 dark:text-zinc-950 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                      >
-                        {isPreviewingVoice ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Volume2 className="w-3.5 h-3.5" />
-                        )}
-                        <span>Test {settings.studioVoice}</span>
-                      </button>
-                    </div>
-
-                    {/* 4-Category Tabs */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-slate-800/80">
-                      {(
-                        [
-                          "Warm & Clear",
-                          "Deep & Calm",
-                          "Bright & Lively",
-                          "Soft & Gentle",
-                        ] as const
-                      ).map((cat) => (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setActiveVoiceCategory(cat)}
-                          className={`min-h-[36px] px-2 rounded-lg text-[11px] font-medium transition-colors ${
-                            activeVoiceCategory === cat
-                              ? "bg-white dark:bg-slate-900 shadow-xs text-zinc-900 dark:text-white"
-                              : "text-zinc-600 dark:text-slate-400"
-                          }`}
-                        >
-                          {cat}
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Voices in Active Category */}
-                    <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
-                      {ALL_AI_VOICES.filter(
-                        (v) => v.category === activeVoiceCategory
-                      ).map((v) => {
-                        const selected = settings.studioVoice === v.id;
-                        return (
-                          <button
-                            key={v.id}
-                            type="button"
-                            onClick={() =>
-                              onUpdateSettings({
-                                ...settings,
-                                studioVoice: v.id,
-                              })
-                            }
-                            className={`min-h-[44px] px-3 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 ${
-                              selected
-                                ? "border-teal-600 bg-teal-50/80 dark:bg-teal-950/35 text-zinc-900 dark:text-white"
-                                : "border-zinc-200 dark:border-slate-800 bg-zinc-50/70 dark:bg-[#0C0F12] text-zinc-800 dark:text-slate-200 hover:border-zinc-300 dark:hover:border-slate-700"
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold truncate">
-                                {v.name}
-                              </div>
-                              <div className="text-[11px] text-zinc-500 dark:text-slate-400 truncate">
-                                {v.tone}
-                              </div>
-                            </div>
-                            {selected && (
-                              <Check className="w-3.5 h-3.5 shrink-0 text-teal-700 dark:text-teal-400" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {previewError && (
-                      <p className="text-xs text-red-600 dark:text-red-400">
-                        {previewError}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Per-Language AI Voice Overrides */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                    {(
-                      [
-                        { code: "ur", label: "Urdu AI Voice" },
-                        { code: "ar", label: "Arabic AI Voice" },
-                        { code: "en", label: "English AI Voice" },
-                      ] as const
-                    ).map((langItem) => (
-                      <div key={langItem.code}>
-                        <label className="block text-[11px] font-medium text-zinc-500 dark:text-slate-400 mb-1">
-                          {langItem.label}
-                        </label>
-                        <select
-                          value={
-                            settings.preferredAiVoices?.[langItem.code] || ""
-                          }
-                          onChange={(e) =>
-                            onUpdateSettings({
-                              ...settings,
-                              preferredAiVoices: {
-                                ...(settings.preferredAiVoices || {}),
-                                [langItem.code]: e.target.value || undefined,
-                              },
-                            })
-                          }
-                          className="w-full min-h-[40px] px-2.5 rounded-xl border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-[#0C0F12] text-xs"
-                        >
-                          <option value="">
-                            Default ({settings.studioVoice})
-                          </option>
-                          {ALL_AI_VOICES.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.name} ({v.tone})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="rounded-xl border border-zinc-200 dark:border-slate-800 p-3 space-y-2 text-xs">
-                    <div className="font-semibold text-zinc-800 dark:text-slate-200">
-                      Phone Voice Check
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <div className="text-zinc-500 dark:text-slate-400">
-                          Urdu
-                        </div>
-                        <div
-                          className={`font-medium ${
-                            voiceStatus.hasUrduVoice
-                              ? "text-teal-700 dark:text-teal-400"
-                              : "text-amber-700 dark:text-amber-400"
-                          }`}
-                        >
-                          {voiceStatus.hasUrduVoice
-                            ? `${voiceStatus.urVoices.length} ready`
-                            : "Not found"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-zinc-500 dark:text-slate-400">
-                          Arabic
-                        </div>
-                        <div
-                          className={`font-medium ${
-                            voiceStatus.hasArabicVoice
-                              ? "text-teal-700 dark:text-teal-400"
-                              : "text-amber-700 dark:text-amber-400"
-                          }`}
-                        >
-                          {voiceStatus.hasArabicVoice
-                            ? `${voiceStatus.arVoices.length} ready`
-                            : "Not found"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-zinc-500 dark:text-slate-400">
-                          English
-                        </div>
-                        <div
-                          className={`font-medium ${
-                            voiceStatus.hasEnglishVoice
-                              ? "text-teal-700 dark:text-teal-400"
-                              : "text-amber-700 dark:text-amber-400"
-                          }`}
-                        >
-                          {voiceStatus.hasEnglishVoice
-                            ? `${voiceStatus.enVoices.length} ready`
-                            : "Not found"}
-                        </div>
-                      </div>
-                    </div>
-
-                    {!voiceStatus.hasUrduVoice && (
-                      <p className="text-zinc-600 dark:text-slate-400 leading-relaxed pt-1 border-t border-zinc-200/70 dark:border-slate-800">
-                        Your device does not have an offline Urdu OS voice, so
-                        Urdu sentences automatically use the{" "}
-                        <strong>Built-in Natural Voice</strong> seamlessly.
-                      </p>
-                    )}
-                  </div>
-
-                  {(
-                    [
-                      { code: "ur", label: "Urdu Voice", list: voiceStatus.urVoices },
-                      { code: "ar", label: "Arabic Voice", list: voiceStatus.arVoices },
-                      { code: "en", label: "English Voice", list: voiceStatus.enVoices },
-                    ] as const
-                  ).map(
-                    (group) =>
-                      group.list.length > 0 && (
-                        <div key={group.code}>
-                          <label className="block text-xs font-medium text-zinc-600 dark:text-slate-400 mb-1">
-                            {group.label}
-                          </label>
-                          <select
-                            value={settings.preferredVoices[group.code] || ""}
-                            onChange={(e) =>
-                              onUpdateSettings({
-                                ...settings,
-                                preferredVoices: {
-                                  ...settings.preferredVoices,
-                                  [group.code]: e.target.value || undefined,
-                                },
-                              })
-                            }
-                            className="w-full min-h-[44px] px-3 rounded-xl border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-[#0C0F12] text-xs sm:text-sm"
-                          >
-                            <option value="">Automatic Best Match</option>
-                            {group.list.map((v) => (
-                              <option key={v.name} value={v.name}>
-                                {v.name} ({v.lang})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )
-                  )}
-                </div>
-              )}
-
-              {/* Voice Diagnostic Entry */}
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => setSettingsSubPage("diagnostic")}
-                  className="w-full min-h-[46px] px-4 rounded-xl border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-[#0C0F12] hover:bg-zinc-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs sm:text-sm font-medium transition-colors"
-                >
-                  <span className="flex items-center gap-2">
-                    <Stethoscope className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                    <span>Voice Diagnostic & Google Urdu TTS Check</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-zinc-400" />
-                </button>
-              </div>
-            </div>
-              </>
-            )}
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+            {inspectorBody}
           </div>
         </div>
       )}
@@ -1854,15 +2316,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           aria-label="Edit extracted text or re-scan OCR"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
         >
-          <div className="w-full sm:max-w-3xl bg-white dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-zinc-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[92vh] flex flex-col">
-            <div className="w-10 h-1.5 bg-zinc-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+          <div className="w-full sm:max-w-3xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[92vh] flex flex-col">
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
 
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-lg font-semibold">
                   Edit Text & OCR (Page {editedPages[editingPageIdx]?.pageNumber})
                 </h2>
-                <p className="text-xs text-zinc-500 dark:text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Fix OCR typos or re-scan this page in Strict Nastaliq mode.
                 </p>
               </div>
@@ -1870,14 +2332,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 type="button"
                 onClick={() => setShowEditModal(false)}
                 aria-label="Close editor"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-zinc-100 dark:hover:bg-slate-800"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {editError && (
-              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-200 text-xs">
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-200 text-xs">
                 {editError}
               </div>
             )}
@@ -1887,7 +2349,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onDemandPreviewUrl) && (
                 <div className="space-y-2 flex flex-col">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-zinc-500 dark:text-slate-400">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                       Original Scan (Page{" "}
                       {editedPages[editingPageIdx]?.pageNumber})
                     </span>
@@ -1895,7 +2357,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       type="button"
                       disabled={rescanningPageIdx !== null}
                       onClick={() => handleRescanPage(editingPageIdx)}
-                      className="min-h-[36px] px-3 rounded-lg bg-zinc-900 dark:bg-slate-100 text-white dark:text-zinc-950 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+                      className="min-h-[34px] px-3 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${
@@ -1911,7 +2373,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </span>
                     </button>
                   </div>
-                  <div className="rounded-xl border border-zinc-200 dark:border-slate-800 overflow-hidden bg-zinc-50 dark:bg-[#0C0F12] max-h-72 md:max-h-96 overflow-y-auto">
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-[#0D1117] max-h-72 md:max-h-96 overflow-y-auto">
                     <img
                       src={
                         editedPages[editingPageIdx]?.imageDataUrl ||
@@ -1919,6 +2381,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         ""
                       }
                       alt={`Scanned page ${editedPages[editingPageIdx]?.pageNumber}`}
+                      referrerPolicy="no-referrer"
                       className="w-full h-auto object-contain"
                     />
                   </div>
@@ -1933,7 +2396,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : "md:col-span-2"
                 }`}
               >
-                <label className="text-xs font-medium text-zinc-500 dark:text-slate-400">
+                <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Extracted Text
                 </label>
                 <textarea
@@ -1948,23 +2411,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       )
                     );
                   }}
-                  className="flex-1 w-full p-3.5 rounded-xl border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-[#0C0F12] text-sm sm:text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                  className="flex-1 w-full p-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-sm sm:text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-600/40"
                 />
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100 dark:border-slate-800">
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setShowEditModal(false)}
-                className="min-h-[44px] px-4 rounded-xl text-sm font-medium text-zinc-600 dark:text-slate-300 hover:bg-zinc-100 dark:hover:bg-slate-800"
+                className="min-h-[42px] px-4 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleSaveEdits}
-                className="min-h-[44px] px-5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-400 dark:text-zinc-950 text-white text-sm font-semibold"
+                className="min-h-[42px] px-5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-400 dark:text-slate-950 text-white text-sm font-semibold"
               >
                 Save Changes
               </button>
