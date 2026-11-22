@@ -237,6 +237,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     sentenceIndex: activeSentenceIdx,
     wordIndexInSentence: activeWordIdx,
   });
+  latestPosRef.current = {
+    pageIndex: currentPageIndex,
+    sentenceIndex: activeSentenceIdx,
+    wordIndexInSentence: activeWordIdx,
+  };
   const localPagesRef = useRef(localPages);
   localPagesRef.current = localPages;
   const currentPageIndexRef = useRef(currentPageIndex);
@@ -522,10 +527,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         withinPageRatio = (token.globalWordIndex + 1) / parsed.totalWords;
       }
     }
-    return Math.min(
-      100,
-      Math.round(((pIdx + withinPageRatio) / totalPages) * 100)
-    );
+    const rawPct = Math.round(((pIdx + withinPageRatio) / totalPages) * 100);
+    if (pIdx > 0 || sIdx > 0 || wIdx > 0) {
+      return Math.min(100, Math.max(1, rawPct));
+    }
+    return Math.min(100, rawPct);
   };
 
   // Initialize HybridTtsController

@@ -32,9 +32,20 @@ export default defineConfig(() => {
           theme_color: '#0F766E',
           background_color: '#EEF1F5',
           display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone'],
           orientation: 'any',
+          prefer_related_applications: false,
           start_url: '/',
           scope: '/',
+          screenshots: [
+            {
+              src: '/og-cover.png',
+              sizes: '1200x630',
+              type: 'image/png',
+              form_factor: 'wide',
+              label: 'KitabSuno Multilingual Book Reader & Audio Sync',
+            },
+          ],
           shortcuts: [
             {
               name: 'Open Document Library',
@@ -75,7 +86,7 @@ export default defineConfig(() => {
           globPatterns: [
             '**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}',
           ],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: /^\/pdfjs\/.*/i,

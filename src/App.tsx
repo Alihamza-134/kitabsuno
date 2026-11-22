@@ -23,6 +23,7 @@ import { LibraryView } from "./components/LibraryView";
 import { ReaderView } from "./components/ReaderView";
 import { DeviceSetupModal } from "./components/DeviceSetupModal";
 import { BrandMark } from "./components/BrandMark";
+import { PublicLegalPage } from "./components/PublicLegalPage";
 import {
   getDeviceReadinessSnapshot,
   shouldAutoOpenDeviceSetup,
@@ -52,7 +53,40 @@ export default function App() {
   const handledInstallRef = useRef(false);
   const booksRef = useRef<Book[]>(books);
   booksRef.current = books;
+  const pendingProgressSaveRef = useRef<Promise<void>>(Promise.resolve());
   const { justInstalled } = usePWAInstall();
+  const [legalRoute, setLegalRoute] = useState<"privacy" | "terms" | null>(() => {
+    if (typeof window === "undefined") return null;
+    const path = window.location.pathname.replace(/\/+$/, "");
+    if (path === "/privacy" || path === "/privacy-policy") return "privacy";
+    if (path === "/terms") return "terms";
+    return null;
+  });
+
+  useEffect(() => {
+    const onPopState = () => {
+      const path = window.location.pathname.replace(/\/+$/, "");
+      if (path === "/privacy" || path === "/privacy-policy") {
+        setLegalRoute("privacy");
+      } else if (path === "/terms") {
+        setLegalRoute("terms");
+      } else {
+        setLegalRoute(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const navigateLegal = useCallback((next: "privacy" | "terms" | null) => {
+    setLegalRoute(next);
+    if (typeof window !== "undefined") {
+      const targetUrl = next ? `/${next}` : "/";
+      if (window.location.pathname !== targetUrl) {
+        window.history.pushState({}, "", targetUrl);
+      }
+    }
+  }, []);
 
   // Sync Tailwind dark class and WCAG reduce-motion class on <html>
   useEffect(() => {
@@ -90,7 +124,7 @@ export default function App() {
 
   // One-shot startup check for device permissions & language voice packs
   useEffect(() => {
-    if (isLoadingLibrary || autoCheckedRef.current) return;
+    if (isLoadingLibrary || autoCheckedRef.current || legalRoute) return;
     let active = true;
 
     const timer = window.setTimeout(() => {
@@ -206,7 +240,9 @@ export default function App() {
 
   const handleBackToLibrary = useCallback(() => {
     setActiveBookTarget(null);
-    getAllBooks()
+    pendingProgressSaveRef.current
+      .catch(() => {})
+      .then(() => getAllBooks())
       .then((loaded) => setBooks(loaded))
       .catch(() => {});
   }, []);
@@ -237,7 +273,10 @@ export default function App() {
             : b
         )
       );
-      updateBookProgress(bookId, progress).catch(() => {});
+      pendingProgressSaveRef.current = pendingProgressSaveRef.current
+        .catch(() => {})
+        .then(() => updateBookProgress(bookId, progress))
+        .catch(() => {});
     },
     []
   );
@@ -266,6 +305,16 @@ export default function App() {
 
   const activeBook =
     books.find((b) => b.id === activeBookTarget?.bookId) || null;
+
+  if (legalRoute) {
+    return (
+      <PublicLegalPage
+        mode={legalRoute}
+        onNavigateHome={() => navigateLegal(null)}
+        onSwitchMode={(next) => navigateLegal(next)}
+      />
+    );
+  }
 
   if (isLoadingLibrary) {
     return (

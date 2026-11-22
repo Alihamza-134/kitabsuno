@@ -64,7 +64,14 @@ interface LibraryViewProps {
   onClearError: () => void;
 }
 
-type LibraryFilterTab = "all" | LanguageCode | "bookmarks";
+type LibraryFilterTab = "all" | "bookmarks";
+
+const BOOK_LANGUAGE_OPTIONS: Array<{ value: LanguageCode; label: string }> = [
+  { value: "ur", label: "Urdu" },
+  { value: "ar", label: "Arabic" },
+  { value: "en", label: "English" },
+  { value: "mixed", label: "Multilingual" },
+];
 
 interface LibraryBookmarkEntry {
   key: string;
@@ -224,43 +231,56 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   };
 
-  const countsByLang = useMemo(() => {
+  const handleChangeBookLanguage = async (
+    book: Book,
+    nextLanguage: LanguageCode
+  ) => {
+    if (!onUpdateBook || book.primaryLanguage === nextLanguage) return;
+    await onUpdateBook({
+      ...book,
+      primaryLanguage: nextLanguage,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const countsByTab = useMemo(() => {
     return {
       all: books.length,
-      ur: books.filter((b) => b.primaryLanguage === "ur").length,
-      ar: books.filter((b) => b.primaryLanguage === "ar").length,
-      en: books.filter((b) => b.primaryLanguage === "en").length,
       bookmarks: allBookmarks.length,
     };
-  }, [books, allBookmarks.length]);
+  }, [books.length, allBookmarks.length]);
 
   const filteredBooks = useMemo(() => {
-    return books.filter((b) => {
-      if (
-        filterLang !== "all" &&
-        filterLang !== "bookmarks" &&
-        b.primaryLanguage !== filterLang
-      ) {
-        return false;
-      }
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        return (
-          b.title.toLowerCase().includes(q) ||
-          b.rawText.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [books, filterLang, searchQuery]);
+    if (!searchQuery.trim()) return books;
+    const q = searchQuery.toLowerCase();
+    return books.filter(
+      (b) =>
+        b.title.toLowerCase().includes(q) ||
+        b.rawText.toLowerCase().includes(q)
+    );
+  }, [books, searchQuery]);
 
   const resumeBook = useMemo(() => {
-    const withProgress = books.filter(
-      (b) => (b.lastRead?.progressPct || 0) > 0 && (b.lastRead?.progressPct || 0) < 100
-    );
-    if (withProgress.length === 0) return null;
-    return [...withProgress].sort(
-      (a, b) => (b.lastRead?.updatedAt || 0) - (a.lastRead?.updatedAt || 0)
+    if (books.length === 0) return null;
+    const inProgress = books.filter((b) => {
+      const pct = b.lastRead?.progressPct || 0;
+      const hasCursor =
+        (b.lastRead?.pageIndex || 0) > 0 ||
+        (b.lastRead?.sentenceIndex || 0) > 0 ||
+        (b.lastRead?.wordIndexInSentence || 0) > 0;
+      return (pct > 0 && pct < 100) || (hasCursor && pct < 100);
+    });
+    if (inProgress.length > 0) {
+      return [...inProgress].sort(
+        (a, b) =>
+          Math.max(b.lastRead?.updatedAt || 0, b.updatedAt || 0) -
+          Math.max(a.lastRead?.updatedAt || 0, a.updatedAt || 0)
+      )[0];
+    }
+    return [...books].sort(
+      (a, b) =>
+        Math.max(b.lastRead?.updatedAt || 0, b.updatedAt || 0) -
+        Math.max(a.lastRead?.updatedAt || 0, a.updatedAt || 0)
     )[0];
   }, [books]);
 
@@ -681,7 +701,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {resumeBook && (
               <section
                 aria-label="Continue listening"
-                className="rounded-3xl border border-[#B2BFF0] dark:border-[#2C3759] bg-[#C4D0FA]/85 dark:bg-[#1A223A] p-5 sm:p-6 space-y-4"
+                className="rounded-3xl border border-[#B2BFF0] dark:border-[#2C3759] bg-[#C4D0FA]/90 dark:bg-[#1A223A] p-5 sm:p-6 space-y-4 shadow-[0_8px_28px_rgba(64,84,158,0.08)]"
               >
                 <div className="flex items-center justify-between gap-3">
                   <button
@@ -689,7 +709,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     onClick={() => onOpenBook(resumeBook)}
                     className="min-h-[36px] px-4 py-1.5 rounded-full bg-white/95 dark:bg-white/10 text-[#14171A] dark:text-white text-xs sm:text-sm font-semibold hover:bg-white transition-colors"
                   >
-                    Continue listening
+                    {(resumeBook.lastRead?.progressPct || 0) > 0 ||
+                    (resumeBook.lastRead?.pageIndex || 0) > 0 ||
+                    (resumeBook.lastRead?.sentenceIndex || 0) > 0
+                      ? "Continue listening"
+                      : "Ready to listen"}
                   </button>
                   <button
                     type="button"
@@ -705,7 +729,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenBook(resumeBook)}
-                    className="w-16 h-20 shrink-0 rounded-2xl overflow-hidden border border-white/60 dark:border-slate-700 bg-white dark:bg-[#0D1117] flex items-center justify-center shadow-xs"
+                    className="w-20 h-24 sm:w-24 sm:h-28 shrink-0 rounded-2xl overflow-hidden border border-white/75 dark:border-slate-700 bg-white dark:bg-[#0D1117] flex items-center justify-center shadow-sm"
                   >
                     {resumeBook.coverDataUrl ? (
                       <img
@@ -715,7 +739,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         className="w-full h-full object-cover object-top"
                       />
                     ) : (
-                      <BookOpen className="w-5 h-5 text-teal-700 dark:text-[#E5F463]" />
+                      <div className="w-full h-full bg-gradient-to-br from-[#FAF7EE] to-[#DDE7E1] dark:from-[#162122] dark:to-[#0F1419] flex flex-col items-center justify-center gap-1.5 px-2">
+                        <span className="text-base font-bold text-teal-800 dark:text-[#E5F463]">
+                          {resumeBook.primaryLanguage === "ur"
+                            ? "اردو"
+                            : resumeBook.primaryLanguage === "ar"
+                              ? "عربي"
+                              : "Aa"}
+                        </span>
+                        <span className="w-6 h-0.5 rounded-full bg-amber-500/80" />
+                      </div>
                     )}
                   </button>
                   <div className="min-w-0 flex-1 space-y-1.5">
@@ -723,7 +756,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="button"
                       onClick={() => onOpenBook(resumeBook)}
                       dir="auto"
-                      className="block text-left text-base sm:text-lg font-bold text-[#14171A] dark:text-white truncate w-full hover:underline underline-offset-4"
+                      className="block text-left text-base sm:text-lg font-bold text-[#14171A] dark:text-white line-clamp-2 w-full hover:underline underline-offset-4"
                     >
                       {resumeBook.title}
                     </button>
@@ -740,7 +773,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </span>
                     </div>
                     <div className="pt-1 flex items-center gap-3">
-                      <div className="h-2 flex-1 rounded-full bg-white/75 dark:bg-slate-800 overflow-hidden">
+                      <div className="h-2 flex-1 rounded-full bg-white/80 dark:bg-slate-800 overflow-hidden">
                         <div
                           className="h-full rounded-full bg-[#14171A] dark:bg-[#E5F463] transition-all"
                           style={{
@@ -755,9 +788,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         type="button"
                         onClick={() => onOpenBook(resumeBook)}
                         aria-label={`Play ${resumeBook.title}`}
-                        className="w-9 h-9 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] text-white dark:text-[#14171A] flex items-center justify-center shrink-0 transition-transform active:scale-95"
+                        className="w-10 h-10 rounded-full bg-[#14171A] hover:bg-[#262B30] dark:bg-[#E5F463] text-white dark:text-[#14171A] flex items-center justify-center shrink-0 transition-transform active:scale-95"
                       >
-                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
                       </button>
                     </div>
                   </div>
@@ -765,107 +798,69 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </section>
             )}
 
-            {/* Tactile Category Shelf Cards */}
-            <section aria-label="Browse by category" className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-600 dark:text-slate-400">
-                  Category Shelves
-                </h2>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
-                {(
-                  [
-                    {
-                      id: "all",
-                      label: "All Books",
-                      sub: "Full library",
-                      count: countsByLang.all,
-                    },
-                    {
-                      id: "ur",
-                      label: "Urdu",
-                      sub: "Nastaliq & Naskh",
-                      count: countsByLang.ur,
-                    },
-                    {
-                      id: "ar",
-                      label: "Arabic",
-                      sub: "Classical & Modern",
-                      count: countsByLang.ar,
-                    },
-                    {
-                      id: "en",
-                      label: "English",
-                      sub: "Books & Docs",
-                      count: countsByLang.en,
-                    },
-                    {
-                      id: "bookmarks",
-                      label: "Bookmarks",
-                      sub: "Saved sections",
-                      count: countsByLang.bookmarks,
-                    },
-                  ] as const
-                ).map((cat) => {
-                  const active = filterLang === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setFilterLang(cat.id)}
-                      className={`text-left rounded-2xl border p-3 transition-all flex flex-col justify-between gap-1.5 ${
-                        active
-                          ? "border-[#14171A] dark:border-[#E5F463] bg-[#E5F463] text-[#14171A] shadow-xs"
-                          : "border-[#E5E0D5] dark:border-slate-800 bg-white/90 dark:bg-[#151A20] text-[#14171A] dark:text-slate-100 hover:border-[#CFC8B8] dark:hover:border-slate-700"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-bold truncate">
-                          {cat.label}
-                        </span>
-                        <span
-                          className={`font-mono-tabular text-xs font-semibold px-2 py-0.5 rounded-full ${
-                            active
-                              ? "bg-[#14171A] text-white"
-                              : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-                          }`}
-                        >
-                          {cat.count}
-                        </span>
-                      </div>
-                      <span
-                        className={`text-[11px] truncate ${
-                          active
-                            ? "text-[#14171A]/75"
-                            : "text-slate-500 dark:text-slate-400"
-                        }`}
-                      >
-                        {cat.sub}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Saved Books / Bookmarks Section */}
+            {/* Saved Books / Bookmarks Section with Compact Tabs */}
             <section className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-baseline gap-2.5">
-                  <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#14171A] dark:text-white">
-                    {filterLang === "bookmarks" ? "Bookmarks" : "Saved Books"}
-                  </h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                    {filterLang === "bookmarks"
-                      ? `${filteredBookmarks.length} ${
-                          filteredBookmarks.length === 1
-                            ? "bookmark"
-                            : "bookmarks"
-                        }`
-                      : `${filteredBooks.length} ${
-                          filteredBooks.length === 1 ? "book" : "books"
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div
+                    role="tablist"
+                    aria-label="Library sections"
+                    className="inline-flex items-center gap-1 p-1 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20]"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={filterLang === "all"}
+                      onClick={() => setFilterLang("all")}
+                      className={`min-h-[36px] px-3.5 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors ${
+                        filterLang === "all"
+                          ? "bg-[#E5F463] text-[#14171A] shadow-xs"
+                          : "text-slate-600 dark:text-slate-300 hover:text-[#14171A] dark:hover:text-white"
+                      }`}
+                    >
+                      <span>All Books</span>
+                      <span
+                        className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full ${
+                          filterLang === "all"
+                            ? "bg-[#14171A] text-white"
+                            : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
                         }`}
-                  </span>
+                      >
+                        {countsByTab.all}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={filterLang === "bookmarks"}
+                      onClick={() => setFilterLang("bookmarks")}
+                      className={`min-h-[36px] px-3.5 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors ${
+                        filterLang === "bookmarks"
+                          ? "bg-[#E5F463] text-[#14171A] shadow-xs"
+                          : "text-slate-600 dark:text-slate-300 hover:text-[#14171A] dark:hover:text-white"
+                      }`}
+                    >
+                      <span>Bookmarks</span>
+                      <span
+                        className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full ${
+                          filterLang === "bookmarks"
+                            ? "bg-[#14171A] text-white"
+                            : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                        }`}
+                      >
+                        {countsByTab.bookmarks}
+                      </span>
+                    </button>
+                  </div>
+
+                  {searchQuery.trim() && (
+                    <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                      {filterLang === "bookmarks"
+                        ? `${filteredBookmarks.length} matching`
+                        : `${filteredBooks.length} matching`}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1106,7 +1101,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 </button>
                               </td>
                               <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                {formatLanguageLabel(book.primaryLanguage)}
+                                {onUpdateBook ? (
+                                  <select
+                                    aria-label={`Language for ${book.title}`}
+                                    value={book.primaryLanguage}
+                                    onChange={(e) =>
+                                      void handleChangeBookLanguage(
+                                        book,
+                                        e.target.value as LanguageCode
+                                      )
+                                    }
+                                    className="min-h-[32px] px-2.5 py-1 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white dark:bg-[#10151D] text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                                  >
+                                    {BOOK_LANGUAGE_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  formatLanguageLabel(book.primaryLanguage)
+                                )}
                               </td>
                               <td className="py-2.5 px-3 text-xs uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
                                 {book.sourceType}
@@ -1259,13 +1274,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         </button>
 
                         <div className="px-4 pb-3 pt-2 flex items-center justify-between gap-2 border-t border-[#EFECE3] dark:border-slate-800/80">
-                          <button
-                            type="button"
-                            onClick={() => onOpenBook(book)}
-                            className="min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#F4F1E8] hover:bg-[#E5F463] text-[#14171A] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-[#E5F463] dark:hover:text-[#14171A] transition-colors"
-                          >
-                            {progressPct > 0 ? "Continue" : "Open Book"}
-                          </button>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => onOpenBook(book)}
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#F4F1E8] hover:bg-[#E5F463] text-[#14171A] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-[#E5F463] dark:hover:text-[#14171A] transition-colors whitespace-nowrap"
+                            >
+                              {progressPct > 0 ? "Continue" : "Open Book"}
+                            </button>
+
+                            {onUpdateBook && (
+                              <select
+                                aria-label={`Language for ${book.title}`}
+                                title="Set book language for voice & font"
+                                value={book.primaryLanguage}
+                                onChange={(e) =>
+                                  void handleChangeBookLanguage(
+                                    book,
+                                    e.target.value as LanguageCode
+                                  )
+                                }
+                                className="min-h-[36px] max-w-[110px] px-2.5 py-1 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#10151D] text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+                              >
+                                {BOOK_LANGUAGE_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
 
                           {confirmDeleteId === book.id ? (
                             <div className="flex items-center gap-1">
@@ -1560,8 +1598,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           }`}
         >
           <Bookmark className="w-4 h-4" />
-          {countsByLang.bookmarks > 0 && (
-            <span className="font-mono-tabular">{countsByLang.bookmarks}</span>
+          {countsByTab.bookmarks > 0 && (
+            <span className="font-mono-tabular">{countsByTab.bookmarks}</span>
           )}
         </button>
 
