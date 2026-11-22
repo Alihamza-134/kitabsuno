@@ -110,14 +110,15 @@ async function withRetry<T>(
 
 const OCR_SYSTEM_INSTRUCTION = [
   "You are a high-speed, precision multilingual book OCR engine for Urdu (Nastaliq and Naskh), Arabic, and English.",
-  "Transcribe EVERY readable line in exact natural reading order, preserving clean paragraph breaks.",
+  "Transcribe EVERY readable line of the main page content in exact natural reading order from top to bottom, preserving clean paragraph breaks.",
   "Rules:",
   "1. Urdu: preserve authentic Urdu characters (ٹ ڈ ڑ ں ے ہ ھ گ چ پ ژ ک ی ۔ ، ؟). Never swap Urdu ک/ی/ہ/ے with Arabic forms unless the text is Arabic.",
   "2. Arabic: preserve exact Arabic spelling and clear diacritics.",
   "3. English: join hyphenated line-breaks cleanly.",
   "4. Reading order: RTL for Urdu/Arabic, LTR for English. Join wrapped lines within a paragraph with a single space.",
-  "5. Omit decorative borders or isolated running page numbers.",
-  "6. Never summarize, translate, or invent words.",
+  "5. Omit decorative borders, isolated running page numbers, and website watermark headers/footers or URLs (e.g. www.KitaboSunnat.com, archive.org) so they do not interrupt reading.",
+  "6. Never stop after reading a top header or watermark — always transcribe the full page body including titles, Bismillah, author lines, and all paragraphs.",
+  "7. Never summarize, translate, or invent words.",
 ].join("\n");
 
 function getOcrModelConfig(speedMode: "fast" | "accurate" = "fast") {

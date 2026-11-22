@@ -169,14 +169,111 @@ function resizeImageDataUrl(
   });
 }
 
-function looksGarbledOrEmpty(text: string): boolean {
+const URL_OR_DOMAIN_RE =
+  /(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|pk|in|edu|gov|info|io|co\.uk|org\.pk|me)\b/gi;
+
+export function stripWatermarksAndUrls(text: string): string {
+  return text
+    .replace(URL_OR_DOMAIN_RE, " ")
+    .replace(/[\d\u0660-\u0669\u06F0-\u06F9]+/g, " ")
+    .replace(/[^\p{L}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function hasUrlOrDomain(text: string): boolean {
+  URL_OR_DOMAIN_RE.lastIndex = 0;
+  return URL_OR_DOMAIN_RE.test(text);
+}
+
+export function isSparseOrWatermarkText(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 30) return true;
   const replacementCount = (trimmed.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
   if (replacementCount / trimmed.length > 0.08) return true;
   const readableLetters = (trimmed.match(/[\p{L}]/gu) || []).length;
   if (readableLetters < 15) return true;
+
+  // Scanned Islamic/Urdu PDFs (e.g. KitaboSunnat.com) frequently embed only a
+  // website URL, page number, or short header stamp as a text layer over a scanned image.
+  const bodyOnly = stripWatermarksAndUrls(trimmed);
+  const bodyLetters = (bodyOnly.match(/[\p{L}]/gu) || []).length;
+  const bodyWords = bodyOnly
+    ? bodyOnly.split(/\s+/).filter((w) => w.length >= 2).length
+    : 0;
+  if (bodyLetters < 50 || bodyWords < 10) return true;
+
   return false;
+}
+
+export async function pageHasEmbeddedImage(
+  page: pdfjsLib.PDFPageProxy
+): Promise<boolean> {
+  try {
+    const opList = await page.getOperatorList();
+    const imageOps = new Set<number>([
+      pdfjsLib.OPS.paintImageXObject,
+      pdfjsLib.OPS.paintInlineImageXObject,
+      pdfjsLib.OPS.paintImageMaskXObject,
+      pdfjsLib.OPS.paintImageXObjectRepeat,
+      pdfjsLib.OPS.paintImageMaskXObjectRepeat,
+      pdfjsLib.OPS.paintFormXObjectBegin,
+    ]);
+    return opList.fnArray.some((fn) => imageOps.has(fn));
+  } catch {
+    return false;
+  }
+}
+
+async function pageNeedsOcr(
+  page: pdfjsLib.PDFPageProxy,
+  extractedText: string
+): Promise<boolean> {
+  if (isSparseOrWatermarkText(extractedText)) return true;
+
+  const bodyOnly = stripWatermarksAndUrls(extractedText);
+  const bodyLetters = (bodyOnly.match(/[\p{L}]/gu) || []).length;
+  const bodyWords = bodyOnly
+    ? bodyOnly.split(/\s+/).filter((w) => w.length >= 2).length
+    : 0;
+
+  // If the embedded text layer is still relatively short (e.g. website address + header/footer)
+  // and the page renders an embedded raster/form image, treat it as a scanned page for OCR.
+  if (bodyLetters < 260 || bodyWords < 45) {
+    if (await pageHasEmbeddedImage(page)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function findRepeatingWatermarkPageNumbers(
+  pages: Array<{ pageNumber: number; text: string; isScanned?: boolean }>
+): Set<number> {
+  const counts = new Map<string, number[]>();
+  for (const p of pages) {
+    if (p.isScanned || !p.text) continue;
+    const trimmed = p.text.trim();
+    if (trimmed.length === 0 || trimmed.length > 450) continue;
+    const sig = trimmed
+      .replace(/[\d\u0660-\u0669\u06F0-\u06F9]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    if (!sig) continue;
+    const list = counts.get(sig) || [];
+    list.push(p.pageNumber);
+    counts.set(sig, list);
+  }
+
+  const flagged = new Set<number>();
+  for (const pageNums of counts.values()) {
+    if (pageNums.length >= 3) {
+      for (const n of pageNums) flagged.add(n);
+    }
+  }
+  return flagged;
 }
 
 interface TextItemLike {
@@ -311,7 +408,7 @@ export async function extractBookFromFile(
           const extractedText = reconstructPdfPageLines(
             textContent.items as TextItemLike[]
           );
-          const needsOcr = looksGarbledOrEmpty(extractedText);
+          const needsOcr = await pageNeedsOcr(page, extractedText);
           return {
             pageNumber: pNum,
             text: needsOcr ? "" : extractedText,
@@ -321,6 +418,21 @@ export async function extractBookFromFile(
         })
       );
       pages.push(...batchResults);
+    }
+
+    // Catch any repeating watermark/header text stamped identically across 3+ scanned pages
+    const watermarkPages = findRepeatingWatermarkPageNumbers(pages);
+    if (watermarkPages.size > 0) {
+      for (let i = 0; i < pages.length; i++) {
+        if (watermarkPages.has(pages[i].pageNumber)) {
+          pages[i] = {
+            ...pages[i],
+            text: "",
+            isScanned: true,
+            ocrStatus: "pending",
+          };
+        }
+      }
     }
 
     // Always save an in-memory copy of the PDF blob so OriginalPageViewer always renders cleanly

@@ -3,7 +3,12 @@ import type { Book, BookPage } from "../types/book";
 import {
   callGeminiOcr,
   callGeminiOcrBatch,
+  findRepeatingWatermarkPageNumbers,
+  hasUrlOrDomain,
+  isSparseOrWatermarkText,
+  pageHasEmbeddedImage,
   renderPdfPageToDataUrl,
+  stripWatermarksAndUrls,
 } from "./documentExtractor";
 import { loadBookFileBlob, updateBookPagesPatch } from "./storage";
 import { detectLanguage } from "./textProcessor";
@@ -62,6 +67,8 @@ export class PdfOcrScheduler {
 
   public async initAndStart(anchorPageNumber: number): Promise<void> {
     this.currentAnchorPage = anchorPageNumber;
+    await this.repairMisclassifiedWatermarkPages();
+
     const pendingCount = this.pages.filter(
       (p) => p.ocrStatus === "pending" || p.ocrStatus === "error"
     ).length;
@@ -174,6 +181,68 @@ export class PdfOcrScheduler {
     if (this.pdfDoc) {
       this.pdfDoc.cleanup().catch(() => {});
       this.pdfDoc = null;
+    }
+  }
+
+  private async repairMisclassifiedWatermarkPages(): Promise<void> {
+    const candidates = this.pages.filter(
+      (p) => !p.isScanned && p.ocrStatus === "done"
+    );
+    if (candidates.length === 0) return;
+
+    const repeatingPages = findRepeatingWatermarkPageNumbers(this.pages);
+    const toRepair = new Set<number>();
+    const urlCheckCandidates: BookPage[] = [];
+
+    for (const p of candidates) {
+      if (isSparseOrWatermarkText(p.text) || repeatingPages.has(p.pageNumber)) {
+        toRepair.add(p.pageNumber);
+      } else if (hasUrlOrDomain(p.text)) {
+        const bodyLetters = (
+          stripWatermarksAndUrls(p.text).match(/[\p{L}]/gu) || []
+        ).length;
+        if (bodyLetters < 260) {
+          urlCheckCandidates.push(p);
+        }
+      }
+    }
+
+    if (urlCheckCandidates.length > 0) {
+      try {
+        const pdf = await this.ensurePdfLoaded();
+        if (pdf && !this.destroyed) {
+          for (const p of urlCheckCandidates) {
+            if (this.destroyed) break;
+            const pdfPage = await pdf.getPage(p.pageNumber);
+            if (await pageHasEmbeddedImage(pdfPage)) {
+              toRepair.add(p.pageNumber);
+            }
+          }
+        }
+      } catch {
+        // Ignore PDF inspection failure
+      }
+    }
+
+    if (toRepair.size === 0 || this.destroyed) return;
+
+    const repairPatch = new Map<number, BookPage>();
+    for (const p of this.pages) {
+      if (toRepair.has(p.pageNumber)) {
+        repairPatch.set(p.pageNumber, {
+          ...p,
+          text: "",
+          isScanned: true,
+          ocrStatus: "pending",
+        });
+      }
+    }
+
+    this.applyLocalPatch(repairPatch);
+    try {
+      await updateBookPagesPatch(this.bookId, repairPatch);
+    } catch {
+      // Non-fatal persistence error
     }
   }
 
