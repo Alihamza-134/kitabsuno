@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -6,11 +6,17 @@ import {
   AlertTriangle,
   RefreshCw,
   Search,
+  Sparkles,
   Square,
   Volume2,
 } from "lucide-react";
 import type { DeviceVoiceStatus, ReaderSettings } from "../types/book";
-import { inspectDeviceVoices, previewAiVoice } from "../lib/ttsEngine";
+import {
+  getBcp47ForLanguage,
+  inspectDeviceVoices,
+  inspectDeviceVoicesAsync,
+  previewAiVoice,
+} from "../lib/ttsEngine";
 
 interface VoiceDiagnosticViewProps {
   settings: ReaderSettings;
@@ -44,10 +50,14 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
     Record<string, boolean>
   >({});
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
-  const [testingCloudUrdu, setTestingCloudUrdu] = useState(false);
+  const [testingBuiltInLang, setTestingBuiltInLang] = useState<
+    "ur" | "ar" | "en" | null
+  >(null);
+  const previewHandleRef = useRef<{ stop: () => void } | null>(null);
 
   const refreshVoices = () => {
     setVoiceStatus(inspectDeviceVoices());
+    void inspectDeviceVoicesAsync(1200).then((next) => setVoiceStatus(next));
   };
 
   useEffect(() => {
@@ -59,6 +69,8 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
           "voiceschanged",
           refreshVoices
         );
+        previewHandleRef.current?.stop();
+        previewHandleRef.current = null;
         try {
           window.speechSynthesis.cancel();
         } catch {
@@ -66,6 +78,10 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
         }
       };
     }
+    return () => {
+      previewHandleRef.current?.stop();
+      previewHandleRef.current = null;
+    };
   }, []);
 
   const googleUrduVoices = useMemo(
@@ -181,22 +197,58 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
     window.setTimeout(() => synth.speak(utterance), 35);
   };
 
-  const handleTestCloudUrdu = async () => {
+  const handleTestBuiltInVoice = async (lang: "ur" | "ar" | "en") => {
     setDiagMessage(null);
-    setTestingCloudUrdu(true);
+    stopSystemSpeech();
+    previewHandleRef.current?.stop();
+    previewHandleRef.current = null;
+    setTestingBuiltInLang(lang);
     try {
-      await previewAiVoice(
-        settings.preferredAiVoices?.ur || settings.studioVoice,
+      const handle = await previewAiVoice(
+        settings.preferredAiVoices?.[lang] || settings.studioVoice,
         settings.cloudTtsProvider || "auto",
-        SAMPLE_PHRASES.ur
+        SAMPLE_PHRASES[lang]
       );
+      previewHandleRef.current = handle;
     } catch (err) {
       setDiagMessage(
-        err instanceof Error ? err.message : "Cloud Urdu voice test failed."
+        err instanceof Error
+          ? err.message
+          : "Built-in App Voice test failed."
       );
     } finally {
-      setTestingCloudUrdu(false);
+      setTestingBuiltInLang(null);
     }
+  };
+
+  const handleTestOsFallbackLang = (lang: "ur" | "ar" | "en") => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setDiagMessage("Web Speech API is not available in this browser.");
+      return;
+    }
+    previewHandleRef.current?.stop();
+    previewHandleRef.current = null;
+    const synth = window.speechSynthesis;
+    try {
+      synth.cancel();
+    } catch {
+      // Ignore
+    }
+    setDiagMessage(null);
+    const utt = new SpeechSynthesisUtterance(SAMPLE_PHRASES[lang]);
+    utt.lang = getBcp47ForLanguage(lang);
+    utt.rate = settings.playbackRate || 1.0;
+    utt.onend = () => setSpeakingVoiceName(null);
+    utt.onerror = (ev) => {
+      setSpeakingVoiceName(null);
+      if (ev.error !== "canceled" && ev.error !== "interrupted") {
+        setDiagMessage(
+          `Device OS Speech (${utt.lang}) reported: ${ev.error}. Use App Built-in Voice above instead.`
+        );
+      }
+    };
+    setSpeakingVoiceName(`os-${lang}`);
+    synth.speak(utt);
   };
 
   const isPreferredVoice = (v: SpeechSynthesisVoice): boolean => {
@@ -234,6 +286,8 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
           type="button"
           onClick={() => {
             stopSystemSpeech();
+            previewHandleRef.current?.stop();
+            previewHandleRef.current = null;
             onBack();
           }}
           className="min-h-[44px] px-2 -ml-2 rounded-xl flex items-center gap-1.5 text-sm font-medium text-zinc-700 dark:text-slate-300 hover:bg-zinc-100 dark:hover:bg-slate-800"
@@ -259,6 +313,59 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
         </p>
       </div>
 
+      {/* App Built-in Voice Card (Works on Mobile Without OS Voice Downloads) */}
+      <section className="rounded-2xl border border-teal-200 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/25 p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="text-sm font-semibold text-teal-950 dark:text-teal-100">
+                App Voice (Built-in) —{" "}
+                {settings.voiceMode === "studio" ? "Active" : "Available"}
+              </div>
+              <p className="text-xs text-teal-900/80 dark:text-teal-300/90 leading-relaxed">
+                KitabSuno includes built-in Urdu, Arabic, and English voices that work
+                directly on Android &amp; iOS without needing phone TTS downloads.
+              </p>
+            </div>
+          </div>
+          {settings.voiceMode !== "studio" && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ ...settings, voiceMode: "studio" })
+              }
+              className="min-h-[34px] px-3 rounded-lg bg-teal-700 text-white dark:bg-teal-400 dark:text-zinc-950 text-xs font-semibold shrink-0"
+            >
+              Enable
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { code: "ur", label: "Test Built-in Urdu" },
+              { code: "ar", label: "Test Built-in Arabic" },
+              { code: "en", label: "Test Built-in English" },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.code}
+              type="button"
+              disabled={testingBuiltInLang !== null}
+              onClick={() => void handleTestBuiltInVoice(item.code)}
+              className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#151A20] border border-teal-300/80 dark:border-teal-800 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              <span>
+                {testingBuiltInLang === item.code ? "Playing..." : item.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
       {/* Google Urdu TTS Verification Card */}
       <section className="rounded-2xl border border-zinc-200 dark:border-slate-800 bg-zinc-50/70 dark:bg-[#0C0F12] p-4 space-y-3">
         <div className="flex items-start gap-3">
@@ -270,15 +377,21 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
           <div className="space-y-1 flex-1 min-w-0">
             <div className="text-sm font-semibold">
               {googleUrduVoices.length > 0
-                ? "Google Urdu TTS Installed"
+                ? "Google Urdu OS Voice Installed"
                 : voiceStatus.hasUrduVoice
                   ? "System Urdu Voice Detected"
-                  : "Google Urdu TTS Not Installed on Device"}
+                  : voiceStatus.allVoices.length === 0 &&
+                      (voiceStatus.isAndroid || voiceStatus.isIOS)
+                    ? "Device OS Voice List Hidden by Mobile Browser"
+                    : "Google Urdu OS Voice Not Listed"}
             </div>
             <p className="text-xs text-zinc-600 dark:text-slate-400 leading-relaxed">
               {primaryUrduVoice
                 ? `Detected: ${primaryUrduVoice.name} (${primaryUrduVoice.lang}). Tap below to verify pronunciation.`
-                : "No offline Urdu voice was reported by this device's Speech Synthesis engine. KitabSuno's built-in Cloud Natural Voice handles Urdu automatically, or you can install Google Urdu TTS on Android."}
+                : voiceStatus.allVoices.length === 0 &&
+                    (voiceStatus.isAndroid || voiceStatus.isIOS)
+                  ? "Many Android/iOS browsers hide the OS voice list even when enabled in phone settings. KitabSuno's App Voice (Built-in) works automatically, or you can test OS Speech directly below."
+                  : "No offline Urdu OS voice was reported. KitabSuno's App Voice (Built-in) handles Urdu automatically, or you can test OS speech / check Android TTS settings."}
             </p>
           </div>
         </div>
@@ -288,13 +401,23 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
           <div>
             <div className="text-zinc-500 dark:text-slate-400">Urdu OS</div>
             <div className="font-semibold font-mono-tabular">
-              {voiceStatus.urVoices.length}
+              {voiceStatus.urVoices.length > 0
+                ? voiceStatus.urVoices.length
+                : voiceStatus.allVoices.length === 0 &&
+                    (voiceStatus.isAndroid || voiceStatus.isIOS)
+                  ? "Auto"
+                  : 0}
             </div>
           </div>
           <div>
             <div className="text-zinc-500 dark:text-slate-400">Arabic OS</div>
             <div className="font-semibold font-mono-tabular">
-              {voiceStatus.arVoices.length}
+              {voiceStatus.arVoices.length > 0
+                ? voiceStatus.arVoices.length
+                : voiceStatus.allVoices.length === 0 &&
+                    (voiceStatus.isAndroid || voiceStatus.isIOS)
+                  ? "Auto"
+                  : 0}
             </div>
           </div>
           <div>
@@ -306,7 +429,7 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          {primaryUrduVoice && (
+          {primaryUrduVoice ? (
             <button
               type="button"
               onClick={() =>
@@ -325,27 +448,22 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
                   : "Test Google Urdu TTS"}
               </span>
             </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleTestOsFallbackLang("ur")}
+              className="min-h-[40px] px-3.5 rounded-xl border border-zinc-300 dark:border-slate-700 bg-white dark:bg-[#151A20] text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Test OS Urdu (ur-PK)</span>
+            </button>
           )}
-
-          <button
-            type="button"
-            disabled={testingCloudUrdu}
-            onClick={handleTestCloudUrdu}
-            className="min-h-[40px] px-3.5 rounded-xl border border-zinc-300 dark:border-slate-700 bg-white dark:bg-[#151A20] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <Volume2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-            <span>
-              {testingCloudUrdu
-                ? "Testing Cloud Urdu..."
-                : "Test Built-in Cloud Urdu"}
-            </span>
-          </button>
         </div>
 
         {!voiceStatus.hasUrduVoice && (
           <div className="pt-2 border-t border-zinc-200/80 dark:border-slate-800 text-[11px] text-zinc-600 dark:text-slate-400 space-y-1">
             <div className="font-semibold text-zinc-700 dark:text-slate-300">
-              How to install offline Google Urdu TTS (Android):
+              Optional: offline Google Urdu OS TTS (Android):
             </div>
             <p>
               1. Open Android <strong>Settings → System / Accessibility → Text-to-speech output</strong>
@@ -424,8 +542,25 @@ export const VoiceDiagnosticView: React.FC<VoiceDiagnosticViewProps> = ({
         </div>
 
         {filteredVoices.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-zinc-300 dark:border-slate-800 p-6 text-center text-xs text-zinc-500 dark:text-slate-400">
-            No matching system voices found on this device.
+          <div className="rounded-xl border border-dashed border-zinc-300 dark:border-slate-800 p-5 text-center space-y-3 text-xs text-zinc-500 dark:text-slate-400">
+            <p>
+              {voiceStatus.allVoices.length === 0 &&
+              (voiceStatus.isAndroid || voiceStatus.isIOS)
+                ? "This mobile browser hides the OS voice list, though your phone may still speak by language tag. KitabSuno Built-in Voice above works directly without OS voices."
+                : "No matching system voices found on this device."}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {(["ur", "ar", "en"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => handleTestOsFallbackLang(code)}
+                  className="min-h-[34px] px-3 rounded-lg border border-zinc-300 dark:border-slate-700 text-xs font-medium text-zinc-700 dark:text-slate-200 hover:bg-zinc-100 dark:hover:bg-slate-800"
+                >
+                  Test OS {code === "ur" ? "Urdu (ur-PK)" : code === "ar" ? "Arabic (ar-SA)" : "English (en-US)"}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">

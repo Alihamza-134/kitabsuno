@@ -1,5 +1,5 @@
 import type { Book, MonolingualCode } from "../types/book";
-import { inspectDeviceVoices } from "./ttsEngine";
+import { inspectDeviceVoicesAsync } from "./ttsEngine";
 
 export type DevicePlatform = "android" | "ios" | "windows" | "macos" | "linux";
 export type PermissionStateValue = "granted" | "denied" | "prompt" | "unsupported";
@@ -29,6 +29,7 @@ export interface DeviceReadinessSnapshot {
   languages: LanguageVoiceCheck[];
   missingLanguageCodes: MonolingualCode[];
   neededMissingCodes: MonolingualCode[];
+  osVoiceListHidden: boolean;
   attentionCount: number;
 }
 
@@ -272,7 +273,7 @@ export async function getDeviceReadinessSnapshot(
   const wakeLockSupported =
     typeof navigator !== "undefined" && "wakeLock" in navigator;
 
-  const voiceStatus = inspectDeviceVoices();
+  const voiceStatus = await inspectDeviceVoicesAsync();
 
   const countBooksUsing = (code: MonolingualCode) =>
     books.filter(
@@ -337,11 +338,17 @@ export async function getDeviceReadinessSnapshot(
     .filter((l) => !l.isInstalled && l.neededByBooksCount > 0)
     .map((l) => l.code);
 
+  const osVoiceListHidden =
+    voiceStatus.allVoices.length === 0 &&
+    (platform === "android" || platform === "ios");
+
   let attentionCount = 0;
   if (storageSupported && storagePersisted === false) attentionCount++;
   if (cameraPermission === "prompt" || cameraPermission === "denied")
     attentionCount++;
-  attentionCount += missingLanguageCodes.length;
+  if (!osVoiceListHidden) {
+    attentionCount += missingLanguageCodes.length;
+  }
 
   return {
     platform,
@@ -355,6 +362,7 @@ export async function getDeviceReadinessSnapshot(
     languages,
     missingLanguageCodes,
     neededMissingCodes,
+    osVoiceListHidden,
     attentionCount,
   };
 }
@@ -396,10 +404,10 @@ export function shouldAutoOpenDeviceSetup(
     // Ignore storage read error
   }
 
-  // Trigger automatically when installed as standalone mobile/desktop app OR on mobile/first visit with missing voices or unpersisted storage
+  // Trigger automatically when installed as standalone mobile/desktop app OR when storage/needed desktop voices need setup
   if (snapshot.isStandalone) return true;
-  if (snapshot.platform === "android" || snapshot.platform === "ios") {
-    return true;
+  if (snapshot.osVoiceListHidden) {
+    return snapshot.storagePersisted === false;
   }
   return (
     snapshot.neededMissingCodes.length > 0 ||

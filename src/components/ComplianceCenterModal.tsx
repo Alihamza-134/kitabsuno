@@ -98,12 +98,12 @@ export const ComplianceCenterModal: React.FC<ComplianceCenterModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="International Standards, Privacy & Accessibility Compliance"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-2xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 max-h-[90vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-2xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 pb-safe sm:pb-0 max-h-[88dvh] flex flex-col overflow-hidden"
       >
         <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-2.5 sm:hidden" />
 

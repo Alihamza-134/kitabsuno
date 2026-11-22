@@ -28,6 +28,7 @@ import {
   type DeviceReadinessSnapshot,
 } from "../lib/deviceReadiness";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
+import { getBcp47ForLanguage, previewAiVoice } from "../lib/ttsEngine";
 import { BrandMark } from "./BrandMark";
 
 interface DeviceSetupModalProps {
@@ -60,6 +61,7 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
     useState<MonolingualCode | null>(null);
 
   const voicesSectionRef = useRef<HTMLElement | null>(null);
+  const previewHandleRef = useRef<{ stop: () => void } | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const isOnline = useOnlineStatus();
@@ -68,9 +70,10 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
   const refreshSnapshot = useCallback(async () => {
     const next = await getDeviceReadinessSnapshot(books);
     setSnapshot(next);
-    // Auto-expand the first missing language so user immediately sees download steps
-    const firstMissing =
-      next.neededMissingCodes[0] || next.missingLanguageCodes[0] || null;
+    // Only auto-expand download steps when OS voice list is actually exposed and missing
+    const firstMissing = next.osVoiceListHidden
+      ? null
+      : next.neededMissingCodes[0] || next.missingLanguageCodes[0] || null;
     setExpandedStepsLang((curr) => curr ?? firstMissing);
   }, [books]);
 
@@ -99,6 +102,8 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
           // Ignore
         }
       }
+      previewHandleRef.current?.stop();
+      previewHandleRef.current = null;
       setPlayingSampleLang(null);
     };
   }, [isOpen, refreshSnapshot]);
@@ -211,7 +216,47 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
     }
   };
 
+  const handlePlayBuiltInSample = async (
+    lang: MonolingualCode,
+    sampleText: string
+  ) => {
+    previewHandleRef.current?.stop();
+    previewHandleRef.current = null;
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+    if (playingSampleLang === lang) {
+      setPlayingSampleLang(null);
+      return;
+    }
+    setPlayingSampleLang(lang);
+    setStatusMessage(null);
+    try {
+      const voiceId = settings.preferredAiVoices?.[lang] || settings.studioVoice;
+      const handle = await previewAiVoice(
+        voiceId,
+        settings.cloudTtsProvider || "auto",
+        sampleText
+      );
+      previewHandleRef.current = handle;
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error
+          ? err.message
+          : "Could not play built-in App Voice sample."
+      );
+    } finally {
+      setPlayingSampleLang((curr) => (curr === lang ? null : curr));
+    }
+  };
+
   const handlePlaySample = (lang: MonolingualCode, sampleText: string) => {
+    previewHandleRef.current?.stop();
+    previewHandleRef.current = null;
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     const synth = window.speechSynthesis;
     if (playingSampleLang === lang) {
@@ -227,11 +272,14 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
           v.lang.toLowerCase().startsWith(lang) &&
           v.name.toLowerCase().includes("google")
       ) || voices.find((v) => v.lang.toLowerCase().startsWith(lang));
-    if (!match) return;
 
     const utter = new SpeechSynthesisUtterance(sampleText);
-    utter.voice = match;
-    utter.lang = match.lang;
+    if (match) {
+      utter.voice = match;
+      utter.lang = match.lang;
+    } else {
+      utter.lang = getBcp47ForLanguage(lang);
+    }
     utter.onend = () => setPlayingSampleLang(null);
     utter.onerror = () => setPlayingSampleLang(null);
     setPlayingSampleLang(lang);
@@ -258,11 +306,11 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
       aria-modal="true"
       aria-labelledby="device-setup-title"
       onClick={handleRemindLater}
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] px-3 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#141922] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
+        className="w-full max-w-2xl max-h-[86dvh] flex flex-col rounded-2xl bg-white dark:bg-[#141922] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
@@ -589,13 +637,13 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
             </div>
           </section>
 
-          {/* Section 2: Required Language Voices */}
+          {/* Section 2: Voices (Built-in App Voice + Optional Device OS Voices) */}
           <section ref={voicesSectionRef} className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Languages className="w-4 h-4 text-teal-700 dark:text-teal-400" />
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Required Language Voice Packs (Urdu, Arabic, English)
+                  Built-in App Voice &amp; Device OS Voices
                 </h3>
               </div>
               <button
@@ -610,14 +658,43 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
               </button>
             </div>
 
+            <div className="rounded-xl border border-teal-200/90 dark:border-teal-900/70 bg-teal-50/70 dark:bg-teal-950/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs sm:text-sm font-semibold text-teal-950 dark:text-teal-200 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                  <span>KitabSuno Built-in Voice Included (Urdu, Arabic &amp; English)</span>
+                </div>
+                <p className="text-xs text-teal-900/80 dark:text-teal-300/90">
+                  {settings.voiceMode === "studio"
+                    ? "Active right now — no Android/iOS OS voice download needed when online. You can also save any page for offline playback inside the Reader."
+                    : "Switch to App Voice (Built-in) so Urdu, Arabic, and English play immediately without relying on phone TTS settings."}
+                </p>
+              </div>
+              {settings.voiceMode !== "studio" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({ ...settings, voiceMode: "studio" });
+                    setStatusMessage(
+                      "App Voice (Built-in) enabled for Urdu, Arabic, and English."
+                    );
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  Use App Voice
+                </button>
+              )}
+            </div>
+
             <div className="space-y-2.5">
               {snapshot?.languages.map((lang) => {
                 const isExpanded = expandedStepsLang === lang.code;
+                const isHiddenOnMobile = Boolean(snapshot.osVoiceListHidden);
                 return (
                   <div
                     key={lang.code}
                     className={`rounded-xl border p-3.5 space-y-2.5 ${
-                      lang.isInstalled
+                      lang.isInstalled || isHiddenOnMobile
                         ? "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141922]"
                         : "border-amber-300/90 dark:border-amber-800/70 bg-amber-50/40 dark:bg-amber-950/15"
                     }`}
@@ -640,16 +717,21 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
                             ? `Installed on device: ${lang.recommendedVoiceName} (${lang.installedCount} ${
                                 lang.installedCount === 1 ? "voice" : "voices"
                               })`
-                            : `No offline ${lang.label} voice detected on this device. Download the ${lang.label} voice pack for offline read-aloud.`}
+                            : isHiddenOnMobile
+                              ? `Built-in App Voice ready. Mobile browser hides OS voice list — tap Test App Voice or Test OS Fallback.`
+                              : `No offline ${lang.label} OS voice detected. Built-in App Voice works online, or download OS voice for offline fallback.`}
                         </p>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {lang.isInstalled ? (
+                        {isOnline && !settings.strictLocalPrivacy && (
                           <button
                             type="button"
                             onClick={() =>
-                              handlePlaySample(lang.code, lang.sampleText)
+                              void handlePlayBuiltInSample(
+                                lang.code,
+                                lang.sampleText
+                              )
                             }
                             className="min-h-[36px] px-3 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-xs font-semibold flex items-center gap-1.5"
                           >
@@ -657,8 +739,20 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
                             <span>
                               {playingSampleLang === lang.code
                                 ? "Stop"
-                                : "Test Voice"}
+                                : "Test App Voice"}
                             </span>
+                          </button>
+                        )}
+                        {lang.isInstalled || isHiddenOnMobile ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handlePlaySample(lang.code, lang.sampleText)
+                            }
+                            className="min-h-[36px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Test OS</span>
                           </button>
                         ) : (
                           <button
@@ -671,8 +765,8 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
                             <Download className="w-3.5 h-3.5" />
                             <span>
                               {isExpanded
-                                ? "Hide Download Steps"
-                                : `Download ${lang.label} Voice`}
+                                ? "Hide Steps"
+                                : `OS Steps`}
                             </span>
                           </button>
                         )}
@@ -701,14 +795,14 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
                                     voiceMode: "studio",
                                   });
                                   setStatusMessage(
-                                    "Cloud Natural AI Voice enabled — Urdu, Arabic, and English will speak naturally when online."
+                                    "App Voice (Built-in) enabled — Urdu, Arabic, and English will speak naturally when online."
                                   );
                                 }}
                                 className="min-h-[34px] px-3 rounded-lg border border-teal-600 text-teal-800 dark:text-teal-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-teal-50 dark:hover:bg-teal-950/40"
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
                                 <span>
-                                  Use Built-in Cloud Natural Voice Meanwhile
+                                  Use App Voice (Built-in) Meanwhile
                                 </span>
                               </button>
                             </div>

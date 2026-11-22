@@ -16,13 +16,70 @@ import {
   recordMistakeRecovery,
   updateLanguageTimingFactor,
 } from "./adaptiveLearning";
+import {
+  ApiHtmlFallbackError,
+  isNativeCapacitorApp,
+  parseJsonResponseSafely,
+  resolveApiUrl,
+} from "./apiClient";
+
+let serverTtsHtmlFallbackDetected = false;
+
+// 44-byte silent WAV data URL used to synchronously unlock HTMLAudioElement on mobile taps
+const SILENT_WAV_DATA_URL =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+let sharedAudioContext: AudioContext | null = null;
+
+function getOrCreateAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  if (sharedAudioContext && sharedAudioContext.state !== "closed") {
+    return sharedAudioContext;
+  }
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!Ctx) return null;
+  try {
+    sharedAudioContext = new Ctx();
+    return sharedAudioContext;
+  } catch {
+    return null;
+  }
+}
+
+export function unlockSharedAudioContextSync(): AudioContext | null {
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return null;
+  try {
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    const buf = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(0);
+  } catch {
+    // Non-fatal if AudioContext unlock fails
+  }
+  return ctx;
+}
 
 export function inspectDeviceVoices(): DeviceVoiceStatus {
   const synth =
     typeof window !== "undefined" && "speechSynthesis" in window
       ? window.speechSynthesis
       : null;
-  const allVoices = synth ? synth.getVoices() : [];
+  let allVoices: SpeechSynthesisVoice[] = [];
+  if (synth) {
+    try {
+      allVoices = synth.getVoices() || [];
+    } catch {
+      allVoices = [];
+    }
+  }
 
   const urVoices = allVoices.filter((v) =>
     v.lang.toLowerCase().startsWith("ur")
@@ -49,6 +106,61 @@ export function inspectDeviceVoices(): DeviceVoiceStatus {
     isAndroid,
     isIOS,
   };
+}
+
+/**
+ * Mobile browsers (especially Android Chrome / PWA) often return an empty array on the first
+ * synchronous getVoices() call and populate voices asynchronously without always firing voiceschanged.
+ */
+export async function inspectDeviceVoicesAsync(
+  timeoutMs = 1100
+): Promise<DeviceVoiceStatus> {
+  const initial = inspectDeviceVoices();
+  if (
+    initial.allVoices.length > 0 ||
+    typeof window === "undefined" ||
+    !("speechSynthesis" in window)
+  ) {
+    return initial;
+  }
+
+  return await new Promise<DeviceVoiceStatus>((resolve) => {
+    let settled = false;
+    const synth = window.speechSynthesis;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        synth.removeEventListener("voiceschanged", onVoicesChanged);
+      } catch {
+        // Ignore
+      }
+      window.clearInterval(pollId);
+      window.clearTimeout(timerId);
+      resolve(inspectDeviceVoices());
+    };
+
+    const onVoicesChanged = () => {
+      if (inspectDeviceVoices().allVoices.length > 0) {
+        finish();
+      }
+    };
+
+    try {
+      synth.addEventListener("voiceschanged", onVoicesChanged);
+    } catch {
+      // Ignore
+    }
+
+    const pollId = window.setInterval(() => {
+      if (inspectDeviceVoices().allVoices.length > 0) {
+        finish();
+      }
+    }, 150);
+
+    const timerId = window.setTimeout(finish, timeoutMs);
+  });
 }
 
 export function pickVoiceForLanguage(
@@ -95,6 +207,60 @@ export function getBcp47ForLanguage(lang: MonolingualCode): string {
   }
 }
 
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function fetchTtsAudioPayload(body: Record<string, unknown>): Promise<{
+  bytes: Uint8Array;
+  mimeType: string;
+  provider?: string;
+}> {
+  const apiUrl = resolveApiUrl("/api/tts");
+  const isCrossOrigin = apiUrl.startsWith("http");
+  const controller = new AbortController();
+  const timerId = window.setTimeout(() => controller.abort(), 16000);
+  try {
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: isCrossOrigin ? "omit" : "same-origin",
+      signal: controller.signal,
+      body: JSON.stringify(body),
+    });
+
+    const data = await parseJsonResponseSafely<{
+      audioBase64?: string;
+      mimeType?: string;
+      provider?: string;
+      error?: string;
+    }>(response, "App Voice");
+
+    if (!response.ok || !data.audioBase64) {
+      throw new Error(data?.error || `App Voice failed (${response.status}).`);
+    }
+
+    serverTtsHtmlFallbackDetected = false;
+    return {
+      bytes: base64ToUint8Array(data.audioBase64),
+      mimeType: data.mimeType || "audio/mpeg",
+      provider: data.provider,
+    };
+  } catch (err) {
+    if (err instanceof ApiHtmlFallbackError) {
+      serverTtsHtmlFallbackDetected = true;
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timerId);
+  }
+}
+
 export interface TtsCallbacks {
   onPositionChange: (sentenceIndex: number, wordIndexInSentence: number) => void;
   onPlayStateChange: (isPlaying: boolean) => void;
@@ -102,6 +268,12 @@ export interface TtsCallbacks {
   onNotice: (notice: string | null) => void;
   onFallbackToDevice?: (reason: string) => void;
   onFinishedBook: () => void;
+}
+
+interface CachedAudioEntry {
+  bytes: ArrayBuffer;
+  mimeType: string;
+  objectUrl?: string;
 }
 
 export class HybridTtsController {
@@ -119,27 +291,77 @@ export class HybridTtsController {
   private fallbackTimer: number | null = null;
   private calibrationFactor = 1.0;
 
-  // Studio AI audio state
-  private audioEl: HTMLAudioElement | null = null;
+  // App Built-in Audio playback state (single pre-unlocked AudioContext + HTMLAudioElement)
+  private sharedAudio: HTMLAudioElement | null = null;
+  private sharedAudioUnlocked = false;
+  private activeSourceNode: AudioBufferSourceNode | null = null;
   private rafId: number | null = null;
-  private audioCache = new Map<string, string>(); // key -> objectUrl
-  private pendingFetches = new Map<string, Promise<string>>();
-
-  private cacheMemoryAudioUrl(key: string, url: string): void {
-    if (this.audioCache.size >= 60 && !this.audioCache.has(key)) {
-      const oldestKey = this.audioCache.keys().next().value;
-      if (oldestKey) {
-        const oldestUrl = this.audioCache.get(oldestKey);
-        this.audioCache.delete(oldestKey);
-        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
-      }
-    }
-    this.audioCache.set(key, url);
-  }
+  private audioCache = new Map<string, CachedAudioEntry>();
+  private pendingFetches = new Map<string, Promise<CachedAudioEntry>>();
 
   constructor(settings: ReaderSettings, callbacks: TtsCallbacks) {
     this.settings = settings;
     this.callbacks = callbacks;
+  }
+
+  /**
+   * Must be called synchronously inside a user tap/click handler so mobile browsers
+   * (Android Chrome, iOS Safari, PWAs) never block playback after async network fetches.
+   */
+  public unlockAudioFromGesture(): void {
+    unlockSharedAudioContextSync();
+
+    if (typeof window !== "undefined" && !this.sharedAudio) {
+      try {
+        const el = new Audio();
+        el.setAttribute("playsinline", "true");
+        el.preload = "auto";
+        this.sharedAudio = el;
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (this.sharedAudio && !this.sharedAudioUnlocked) {
+      try {
+        this.sharedAudio.muted = true;
+        this.sharedAudio.src = SILENT_WAV_DATA_URL;
+        const p = this.sharedAudio.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            if (this.sharedAudio) {
+              this.sharedAudio.pause();
+              this.sharedAudio.currentTime = 0;
+              this.sharedAudio.muted = false;
+              this.sharedAudioUnlocked = true;
+            }
+          }).catch(() => {
+            if (this.sharedAudio) {
+              this.sharedAudio.muted = false;
+            }
+          });
+        } else {
+          this.sharedAudio.muted = false;
+          this.sharedAudioUnlocked = true;
+        }
+      } catch {
+        if (this.sharedAudio) {
+          this.sharedAudio.muted = false;
+        }
+      }
+    }
+  }
+
+  private cacheMemoryAudio(key: string, entry: CachedAudioEntry): void {
+    if (this.audioCache.size >= 60 && !this.audioCache.has(key)) {
+      const oldestKey = this.audioCache.keys().next().value;
+      if (oldestKey) {
+        const oldest = this.audioCache.get(oldestKey);
+        this.audioCache.delete(oldestKey);
+        if (oldest?.objectUrl) URL.revokeObjectURL(oldest.objectUrl);
+      }
+    }
+    this.audioCache.set(key, entry);
   }
 
   public setSentences(sentences: SentenceChunk[]): void {
@@ -161,15 +383,14 @@ export class HybridTtsController {
 
     this.settings = next;
 
-    if (this.audioEl) {
-      this.audioEl.playbackRate = next.playbackRate;
+    if (this.sharedAudio && !this.sharedAudio.paused) {
+      this.sharedAudio.playbackRate = next.playbackRate;
     }
 
     if (
       this.isPlaying &&
       (rateChanged || modeChanged || providerChanged || voiceChanged)
     ) {
-      // Restart seamlessly from exact current word
       const sIdx = this.currentSentenceIdx;
       const wIdx = this.currentWordIdx;
       this.playFrom(sIdx, wIdx);
@@ -183,21 +404,31 @@ export class HybridTtsController {
     };
   }
 
-  public setCursorSilently(sentenceIndex: number, wordIndexInSentence: number): void {
+  public setCursorSilently(
+    sentenceIndex: number,
+    wordIndexInSentence: number
+  ): void {
     this.currentSentenceIdx = Math.max(
       0,
       Math.min(sentenceIndex, Math.max(0, this.sentences.length - 1))
     );
     const sentence = this.sentences[this.currentSentenceIdx];
     this.currentWordIdx = sentence
-      ? Math.max(0, Math.min(wordIndexInSentence, Math.max(0, sentence.words.length - 1)))
+      ? Math.max(
+          0,
+          Math.min(wordIndexInSentence, Math.max(0, sentence.words.length - 1))
+        )
       : 0;
-    this.callbacks.onPositionChange(this.currentSentenceIdx, this.currentWordIdx);
+    this.callbacks.onPositionChange(
+      this.currentSentenceIdx,
+      this.currentWordIdx
+    );
   }
 
   public playFrom(sentenceIndex: number, wordIndexInSentence = 0): void {
     if (this.sentences.length === 0) return;
 
+    this.unlockAudioFromGesture();
     this.stopInternal(false);
     this.runToken++;
     const activeToken = this.runToken;
@@ -215,7 +446,10 @@ export class HybridTtsController {
     this.isPlaying = true;
     this.callbacks.onPlayStateChange(true);
     this.callbacks.onNotice(null);
-    this.callbacks.onPositionChange(this.currentSentenceIdx, this.currentWordIdx);
+    this.callbacks.onPositionChange(
+      this.currentSentenceIdx,
+      this.currentWordIdx
+    );
 
     this.speakCurrentSentence(activeToken);
   }
@@ -224,6 +458,7 @@ export class HybridTtsController {
     if (this.isPlaying) {
       this.pause();
     } else {
+      this.unlockAudioFromGesture();
       this.playFrom(this.currentSentenceIdx, this.currentWordIdx);
     }
   }
@@ -236,12 +471,37 @@ export class HybridTtsController {
     this.stopInternal(true);
   }
 
+  public async prefetchSentences(
+    sentences: SentenceChunk[],
+    onProgress?: (done: number, total: number) => void
+  ): Promise<{ cached: number; total: number }> {
+    const valid = sentences.filter((s) => s.text.trim().length > 0);
+    let done = 0;
+    let cached = 0;
+    for (const s of valid) {
+      try {
+        const segs = sliceTtsSegmentsFromWord(s, 0);
+        await this.getStudioAudioEntry(s.text, s.language, segs);
+        cached++;
+      } catch {
+        // Continue caching remaining sentences
+      } finally {
+        done++;
+        onProgress?.(done, valid.length);
+      }
+    }
+    return { cached, total: valid.length };
+  }
+
   public skipSeconds(deltaSeconds: number): void {
     if (this.sentences.length === 0) return;
 
     const wasPlaying = this.isPlaying;
+    if (wasPlaying) {
+      this.unlockAudioFromGesture();
+    }
     const rate = this.settings.playbackRate || 1;
-    let remainingDelta = deltaSeconds * rate; // convert playback seconds to 1.0x content seconds
+    let remainingDelta = deltaSeconds * rate;
 
     let sIdx = this.currentSentenceIdx;
     let wIdx = this.currentWordIdx;
@@ -252,7 +512,8 @@ export class HybridTtsController {
         const word = sent.words[wIdx];
         const startWeight = word ? word.cumWeightStart : 0;
         const secPerWeight = sent.estimatedDurationSec / sent.totalWeight;
-        const remainingInSentence = (sent.totalWeight - startWeight) * secPerWeight;
+        const remainingInSentence =
+          (sent.totalWeight - startWeight) * secPerWeight;
 
         if (remainingDelta < remainingInSentence) {
           const targetWeight = startWeight + remainingDelta / secPerWeight;
@@ -282,7 +543,10 @@ export class HybridTtsController {
         const elapsedInSentence = currentWeight * secPerWeight;
 
         if (backDelta <= elapsedInSentence) {
-          const targetWeight = Math.max(0, currentWeight - backDelta / secPerWeight);
+          const targetWeight = Math.max(
+            0,
+            currentWeight - backDelta / secPerWeight
+          );
           const foundIdx = sent.words.findIndex(
             (w) => w.cumWeightEnd >= targetWeight
           );
@@ -310,10 +574,11 @@ export class HybridTtsController {
 
   public dispose(): void {
     this.stopInternal(true);
-    for (const url of this.audioCache.values()) {
-      URL.revokeObjectURL(url);
+    for (const entry of this.audioCache.values()) {
+      if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
     }
     this.audioCache.clear();
+    this.sharedAudio = null;
   }
 
   private stopInternal(emitState: boolean): void {
@@ -329,15 +594,25 @@ export class HybridTtsController {
       }
     }
 
-    if (this.audioEl) {
+    if (this.activeSourceNode) {
       try {
-        this.audioEl.pause();
-        this.audioEl.onended = null;
-        this.audioEl.onerror = null;
+        this.activeSourceNode.onended = null;
+        this.activeSourceNode.stop();
+        this.activeSourceNode.disconnect();
       } catch {
         // Ignore
       }
-      this.audioEl = null;
+      this.activeSourceNode = null;
+    }
+
+    if (this.sharedAudio) {
+      try {
+        this.sharedAudio.onended = null;
+        this.sharedAudio.onerror = null;
+        this.sharedAudio.pause();
+      } catch {
+        // Ignore
+      }
     }
 
     this.callbacks.onLoadingAudioChange(false);
@@ -382,9 +657,20 @@ export class HybridTtsController {
     this.calibrationFactor = getLanguageTimingFactor(sentence.language);
 
     if (this.settings.voiceMode === "studio") {
-      this.speakWithStudioAi(sentence, startWord.wordIndexInSentence, spokenText, activeToken);
+      void this.speakWithStudioAi(
+        sentence,
+        startWord.wordIndexInSentence,
+        spokenText,
+        activeToken
+      );
     } else {
-      this.speakWithDeviceVoice(sentence, startWord.wordIndexInSentence, spokenText, activeToken, true);
+      this.speakWithDeviceVoice(
+        sentence,
+        startWord.wordIndexInSentence,
+        spokenText,
+        activeToken,
+        true
+      );
     }
   }
 
@@ -408,9 +694,22 @@ export class HybridTtsController {
     activeToken: number,
     allowCloudFallback = true
   ): void {
+    const localOnly =
+      Boolean(this.settings.strictLocalPrivacy) ||
+      isStrictLocalPrivacyEnabled();
+
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      if (allowCloudFallback && !localOnly) {
+        void this.speakWithStudioAi(
+          sentence,
+          startWordIdx,
+          spokenText,
+          activeToken
+        );
+        return;
+      }
       this.callbacks.onNotice(
-        "Device speech synthesis is not supported in this browser. Switch to Studio AI Voice in Voice Settings."
+        "Device speech synthesis is not supported in this browser. Switch to App Voice (Built-in) in Tools."
       );
       this.stopInternal(true);
       return;
@@ -423,15 +722,12 @@ export class HybridTtsController {
       // Ignore
     }
 
-    const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
-    const localOnly =
-      Boolean(this.settings.strictLocalPrivacy) ||
-      isStrictLocalPrivacyEnabled();
     const voiceStatus = inspectDeviceVoices();
     const taggedSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
 
-    // If any Arabic/Urdu segment lacks a matching OS voice on this device and cloud fallback is permitted & online, use Studio AI Voice seamlessly
-    const needsCloudFallback = taggedSegments.some(
+    // If any Urdu/Arabic segment has no listed OS voice and built-in app voice fallback is allowed,
+    // seamlessly use App Built-in Voice when available, otherwise STILL try OS speechSynthesis with lang tag!
+    const hasMissingUrduArabic = taggedSegments.some(
       (seg) =>
         (seg.language === "ur" || seg.language === "ar") &&
         !pickVoiceForLanguage(
@@ -440,12 +736,23 @@ export class HybridTtsController {
           this.settings.preferredVoices
         )
     );
-    if (needsCloudFallback && allowCloudFallback && isOnline && !localOnly) {
-      void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
+    if (
+      hasMissingUrduArabic &&
+      allowCloudFallback &&
+      !localOnly &&
+      typeof navigator !== "undefined" &&
+      navigator.onLine !== false
+    ) {
+      void this.speakWithStudioAi(
+        sentence,
+        startWordIdx,
+        spokenText,
+        activeToken
+      );
       return;
     }
 
-    // Multi-script sentence: speak each tagged segment sequentially with its native OS voice
+    // Multi-script sentence: speak each tagged segment sequentially with its native OS lang/voice
     if (taggedSegments.length > 1) {
       const speakSegmentAt = (segIdx: number) => {
         if (activeToken !== this.runToken || !this.isPlaying) return;
@@ -549,8 +856,17 @@ export class HybridTtsController {
           if (activeToken !== this.runToken) return;
           this.clearTimers();
           if (ev.error === "interrupted" || ev.error === "canceled") return;
+          if (allowCloudFallback && !localOnly) {
+            void this.speakWithStudioAi(
+              sentence,
+              startWordIdx,
+              spokenText,
+              activeToken
+            );
+            return;
+          }
           this.callbacks.onNotice(
-            `Device voice error (${ev.error}). Try switching to Studio AI Voice in Voice Settings.`
+            `Device voice error (${ev.error}). Switch to App Voice (Built-in) in Tools.`
           );
           this.stopInternal(true);
         };
@@ -579,32 +895,6 @@ export class HybridTtsController {
       this.settings.preferredVoices
     );
 
-    if (
-      !chosenVoice &&
-      (activeLang === "ur" || activeLang === "ar") &&
-      allowCloudFallback &&
-      isOnline &&
-      !localOnly
-    ) {
-      // Seamlessly use Built-in Natural Voice when device lacks an OS Urdu/Arabic voice
-      void this.speakWithStudioAi(sentence, startWordIdx, spokenText, activeToken);
-      return;
-    }
-
-    if (
-      !chosenVoice &&
-      (activeLang === "ur" || activeLang === "ar") &&
-      (!isOnline || localOnly)
-    ) {
-      this.callbacks.onNotice(
-        localOnly
-          ? `Local-Only Privacy Mode is active and no local ${activeLang === "ur" ? "Urdu" : "Arabic"} OS voice is installed.`
-          : `Offline mode: no offline ${activeLang === "ur" ? "Urdu" : "Arabic"} device voice is installed and this sentence isn't cached yet. Install an OS voice or play cached lines.`
-      );
-      this.stopInternal(true);
-      return;
-    }
-
     const utteranceText =
       activeLang === "ar"
         ? spokenText
@@ -625,23 +915,33 @@ export class HybridTtsController {
     const startWord = sentence.words[startWordIdx];
     const baseCharOffset = startWord ? startWord.charStart : 0;
     const baseWeightOffset = startWord ? startWord.cumWeightStart : 0;
-    const remainingWeight = Math.max(0.5, sentence.totalWeight - baseWeightOffset);
+    const remainingWeight = Math.max(
+      0.5,
+      sentence.totalWeight - baseWeightOffset
+    );
     const totalExpectedSec =
-      ((sentence.estimatedDurationSec * (remainingWeight / sentence.totalWeight)) /
+      ((sentence.estimatedDurationSec *
+        (remainingWeight / sentence.totalWeight)) /
         this.settings.playbackRate) *
       this.calibrationFactor;
 
     this.boundaryObserved = false;
     const startedAt = performance.now();
 
-    // Start smooth weighted fallback timer (critical for Android & Urdu voices where onboundary rarely fires)
     this.clearTimers();
     this.fallbackTimer = window.setInterval(() => {
-      if (activeToken !== this.runToken || !this.isPlaying || this.boundaryObserved) {
+      if (
+        activeToken !== this.runToken ||
+        !this.isPlaying ||
+        this.boundaryObserved
+      ) {
         return;
       }
       const elapsedSec = (performance.now() - startedAt) / 1000;
-      const ratio = Math.min(0.98, elapsedSec / Math.max(0.35, totalExpectedSec));
+      const ratio = Math.min(
+        0.98,
+        elapsedSec / Math.max(0.35, totalExpectedSec)
+      );
       const targetWeight = baseWeightOffset + ratio * remainingWeight;
 
       const matched = sentence.words.find(
@@ -683,12 +983,12 @@ export class HybridTtsController {
           this.currentWordIdx
         );
 
-        // Adaptive calibration from real boundary timing
         const elapsedSec = (performance.now() - startedAt) / 1000;
         const doneWeight = matched.cumWeightStart - baseWeightOffset;
         if (elapsedSec > 0.4 && doneWeight > 4) {
           const expectedSoFar =
-            (sentence.estimatedDurationSec * (doneWeight / sentence.totalWeight)) /
+            (sentence.estimatedDurationSec *
+              (doneWeight / sentence.totalWeight)) /
             this.settings.playbackRate;
           if (expectedSoFar > 0.2) {
             const observedFactor = Math.max(
@@ -713,15 +1013,22 @@ export class HybridTtsController {
     utterance.onerror = (ev) => {
       if (activeToken !== this.runToken) return;
       this.clearTimers();
-      // 'interrupted' or 'canceled' are normal when seeking/pausing
       if (ev.error === "interrupted" || ev.error === "canceled") return;
+      if (allowCloudFallback && !localOnly) {
+        void this.speakWithStudioAi(
+          sentence,
+          startWordIdx,
+          spokenText,
+          activeToken
+        );
+        return;
+      }
       this.callbacks.onNotice(
-        `Device voice error (${ev.error}). Try switching to Studio AI Voice in Voice Settings.`
+        `Device voice unavailable (${ev.error}). Use App Voice (Built-in) in Tools.`
       );
       this.stopInternal(true);
     };
 
-    // Tiny delay after cancel() avoids Chrome/Android WebView swallowing the next utterance
     window.setTimeout(() => {
       if (activeToken !== this.runToken || !this.isPlaying) return;
       if (synth.paused) {
@@ -735,11 +1042,11 @@ export class HybridTtsController {
     }, 35);
   }
 
-  private async getStudioAudioUrl(
+  private async getStudioAudioEntry(
     text: string,
     language: MonolingualCode,
     segments?: TtsScriptSegment[]
-  ): Promise<string> {
+  ): Promise<CachedAudioEntry> {
     const selectedVoice =
       this.settings.preferredAiVoices?.[language] ||
       this.settings.studioVoice ||
@@ -763,51 +1070,205 @@ export class HybridTtsController {
       // 1. Check persistent IndexedDB audio cache first (works 100% offline)
       const persisted = await loadCachedTtsAudio(key);
       if (persisted) {
-        const offlineUrl = URL.createObjectURL(persisted.blob);
-        this.cacheMemoryAudioUrl(key, offlineUrl);
-        return offlineUrl;
+        const buf = await persisted.blob.arrayBuffer();
+        const entry: CachedAudioEntry = {
+          bytes: buf,
+          mimeType: persisted.mimeType,
+        };
+        this.cacheMemoryAudio(key, entry);
+        return entry;
       }
 
-      // 2. Prevent external cloud calls when Local-Only Privacy Mode or Offline
+      // 2. Prevent external calls when Local-Only Privacy Mode is enabled
       if (this.settings.strictLocalPrivacy || isStrictLocalPrivacyEnabled()) {
         throw new Error("LOCAL_PRIVACY_NO_CLOUD");
       }
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        throw new Error("OFFLINE_NO_CACHED_AUDIO");
+
+      if (serverTtsHtmlFallbackDetected) {
+        throw new ApiHtmlFallbackError(
+          isNativeCapacitorApp()
+            ? "Offline APK mode uses your device speech engine when no KitabSuno server URL is linked."
+            : "Built-in voice endpoint is unavailable here."
+        );
       }
 
-      const response = await fetch("/api/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      try {
+        const { bytes, mimeType } = await fetchTtsAudioPayload({
           text,
           language,
           voiceName: selectedVoice,
           provider,
           segments: payloadSegments,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || "Studio AI Voice failed.");
+        });
+
+        const arrayBuffer = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength
+        ) as ArrayBuffer;
+        const entry: CachedAudioEntry = { bytes: arrayBuffer, mimeType };
+        this.cacheMemoryAudio(key, entry);
+        void saveCachedTtsAudio(key, mimeType, arrayBuffer.slice(0));
+        return entry;
+      } catch (err) {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          throw new Error("OFFLINE_NO_CACHED_AUDIO");
+        }
+        throw err;
       }
-      const binary = atob(data.audioBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      const mimeType = data.mimeType || "audio/mpeg";
-      const blob = new Blob([bytes], { type: mimeType });
-      const url = URL.createObjectURL(blob);
-      this.cacheMemoryAudioUrl(key, url);
-      void saveCachedTtsAudio(key, mimeType, bytes.buffer.slice(0));
-      return url;
     })().finally(() => {
       this.pendingFetches.delete(key);
     });
 
     this.pendingFetches.set(key, fetchPromise);
     return fetchPromise;
+  }
+
+  private async playAudioEntry(
+    entry: CachedAudioEntry,
+    sentence: SentenceChunk,
+    startWordIdx: number,
+    activeToken: number
+  ): Promise<void> {
+    const startWord = sentence.words[startWordIdx];
+    const baseWeightOffset = startWord ? startWord.cumWeightStart : 0;
+    const remainingWeight = Math.max(
+      0.5,
+      sentence.totalWeight - baseWeightOffset
+    );
+    const playbackRate = this.settings.playbackRate || 1.0;
+
+    const onFinishedSuccess = (actualDurationSec: number) => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      if (Number.isFinite(actualDurationSec) && actualDurationSec > 0.6) {
+        const expectedAt1x =
+          sentence.estimatedDurationSec *
+          (remainingWeight / sentence.totalWeight);
+        if (expectedAt1x > 0.4) {
+          const observedFactor =
+            (actualDurationSec * playbackRate) / expectedAt1x;
+          this.calibrationFactor = updateLanguageTimingFactor(
+            sentence.language,
+            observedFactor
+          );
+        }
+      }
+      this.clearTimers();
+      this.advanceToNextSentence(activeToken);
+    };
+
+    const updateProgressRatio = (progress: number) => {
+      const clamped = Math.max(0, Math.min(0.999, progress));
+      const targetWeight = baseWeightOffset + clamped * remainingWeight;
+      const matched = sentence.words.find(
+        (w) =>
+          w.wordIndexInSentence >= startWordIdx &&
+          w.cumWeightEnd >= targetWeight
+      );
+      if (matched && matched.wordIndexInSentence !== this.currentWordIdx) {
+        this.currentWordIdx = matched.wordIndexInSentence;
+        this.callbacks.onPositionChange(
+          this.currentSentenceIdx,
+          this.currentWordIdx
+        );
+      }
+    };
+
+    // Primary Mobile-Safe Path: Web Audio API (immune to async user-gesture expiry across sentences)
+    const ctx = getOrCreateAudioContext();
+    if (ctx) {
+      try {
+        if (ctx.state === "suspended") {
+          await ctx.resume();
+        }
+        const decoded = await ctx.decodeAudioData(entry.bytes.slice(0));
+        if (activeToken !== this.runToken || !this.isPlaying) return;
+
+        const source = ctx.createBufferSource();
+        source.buffer = decoded;
+        source.playbackRate.value = playbackRate;
+        source.connect(ctx.destination);
+        this.activeSourceNode = source;
+
+        const startedCtxTime = ctx.currentTime;
+        const duration = decoded.duration;
+
+        const syncWebAudio = () => {
+          if (
+            activeToken !== this.runToken ||
+            !this.isPlaying ||
+            this.activeSourceNode !== source
+          ) {
+            return;
+          }
+          const elapsedAudioSec =
+            (ctx.currentTime - startedCtxTime) * playbackRate;
+          if (duration > 0) {
+            updateProgressRatio(elapsedAudioSec / duration);
+          }
+          this.rafId = window.requestAnimationFrame(syncWebAudio);
+        };
+
+        source.onended = () => {
+          if (this.activeSourceNode === source) {
+            this.activeSourceNode = null;
+          }
+          if (activeToken !== this.runToken || !this.isPlaying) return;
+          onFinishedSuccess(duration / playbackRate);
+        };
+
+        source.start(0);
+        this.rafId = window.requestAnimationFrame(syncWebAudio);
+        return;
+      } catch {
+        // Fall through cleanly to single pre-unlocked HTMLAudioElement
+      }
+    }
+
+    // Fallback Path: Single Pre-Unlocked HTMLAudioElement
+    if (!entry.objectUrl) {
+      const blob = new Blob([entry.bytes], { type: entry.mimeType });
+      entry.objectUrl = URL.createObjectURL(blob);
+    }
+
+    const audio = this.sharedAudio || new Audio();
+    this.sharedAudio = audio;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.src = entry.objectUrl;
+    audio.playbackRate = playbackRate;
+
+    const syncHtmlAudio = () => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      const dur = audio.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        updateProgressRatio(audio.currentTime / dur);
+      }
+      this.rafId = window.requestAnimationFrame(syncHtmlAudio);
+    };
+
+    audio.onended = () => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      const dur = audio.duration;
+      onFinishedSuccess(
+        Number.isFinite(dur) ? dur / playbackRate : 0
+      );
+    };
+
+    audio.onerror = () => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      this.clearTimers();
+      this.fallbackToDeviceVoice(
+        sentence,
+        startWordIdx,
+        sentence.text,
+        activeToken,
+        "App audio playback failed on this device — trying Device OS Voice."
+      );
+    };
+
+    await audio.play();
+    if (activeToken !== this.runToken || !this.isPlaying) return;
+    this.rafId = window.requestAnimationFrame(syncHtmlAudio);
   }
 
   private async speakWithStudioAi(
@@ -819,7 +1280,7 @@ export class HybridTtsController {
     this.callbacks.onLoadingAudioChange(true);
     try {
       const activeSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
-      const url = await this.getStudioAudioUrl(
+      const entry = await this.getStudioAudioEntry(
         spokenText,
         sentence.language,
         activeSegments
@@ -828,88 +1289,26 @@ export class HybridTtsController {
 
       this.callbacks.onLoadingAudioChange(false);
 
-      // Prefetch next sentence in background for gapless online & future offline reading
-      const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
-      const nextSentence = this.sentences[this.currentSentenceIdx + 1];
-      if (isOnline && nextSentence && nextSentence.text.trim()) {
-        const nextSegments = sliceTtsSegmentsFromWord(nextSentence, 0);
-        this.getStudioAudioUrl(
-          nextSentence.text,
-          nextSentence.language,
-          nextSegments
-        ).catch(() => {});
+      // Prefetch next 2 sentences in background for gapless mobile playback & offline caching
+      for (let offset = 1; offset <= 2; offset++) {
+        const nextSentence = this.sentences[this.currentSentenceIdx + offset];
+        if (nextSentence && nextSentence.text.trim()) {
+          const nextSegments = sliceTtsSegmentsFromWord(nextSentence, 0);
+          this.getStudioAudioEntry(
+            nextSentence.text,
+            nextSentence.language,
+            nextSegments
+          ).catch(() => {});
+        }
       }
 
-      const audio = new Audio(url);
-      audio.playbackRate = this.settings.playbackRate;
-      this.audioEl = audio;
-
-      const startWord = sentence.words[startWordIdx];
-      const baseWeightOffset = startWord ? startWord.cumWeightStart : 0;
-      const remainingWeight = Math.max(0.5, sentence.totalWeight - baseWeightOffset);
-
-      const syncLoop = () => {
-        if (activeToken !== this.runToken || !this.isPlaying || !this.audioEl) {
-          return;
-        }
-        const dur = audio.duration;
-        if (Number.isFinite(dur) && dur > 0) {
-          const progress = Math.min(0.999, audio.currentTime / dur);
-          const targetWeight = baseWeightOffset + progress * remainingWeight;
-          const matched = sentence.words.find(
-            (w) =>
-              w.wordIndexInSentence >= startWordIdx &&
-              w.cumWeightEnd >= targetWeight
-          );
-          if (matched && matched.wordIndexInSentence !== this.currentWordIdx) {
-            this.currentWordIdx = matched.wordIndexInSentence;
-            this.callbacks.onPositionChange(
-              this.currentSentenceIdx,
-              this.currentWordIdx
-            );
-          }
-        }
-        this.rafId = window.requestAnimationFrame(syncLoop);
-      };
-
-      audio.onended = () => {
-        if (activeToken !== this.runToken || !this.isPlaying) return;
-        const dur = audio.duration;
-        if (Number.isFinite(dur) && dur > 0.6) {
-          const expectedAt1x =
-            sentence.estimatedDurationSec * (remainingWeight / sentence.totalWeight);
-          if (expectedAt1x > 0.4) {
-            const observedFactor = (dur * (this.settings.playbackRate || 1)) / expectedAt1x;
-            this.calibrationFactor = updateLanguageTimingFactor(
-              sentence.language,
-              observedFactor
-            );
-          }
-        }
-        this.clearTimers();
-        this.advanceToNextSentence(activeToken);
-      };
-
-      audio.onerror = () => {
-        if (activeToken !== this.runToken || !this.isPlaying) return;
-        this.clearTimers();
-        this.fallbackToDeviceVoice(
-          sentence,
-          startWordIdx,
-          spokenText,
-          activeToken,
-          "Cloud audio playback failed — switched automatically to Device Voice."
-        );
-      };
-
-      await audio.play();
-      if (activeToken !== this.runToken || !this.isPlaying) return;
-      this.rafId = window.requestAnimationFrame(syncLoop);
+      await this.playAudioEntry(entry, sentence, startWordIdx, activeToken);
     } catch (err) {
       if (activeToken !== this.runToken || !this.isPlaying) return;
       this.callbacks.onLoadingAudioChange(false);
+      const isHtmlFallback = err instanceof ApiHtmlFallbackError;
       const msg =
-        err instanceof Error ? err.message : "Cloud Natural Voice unavailable.";
+        err instanceof Error ? err.message : "Built-in App Voice unavailable.";
       this.fallbackToDeviceVoice(
         sentence,
         startWordIdx,
@@ -917,7 +1316,9 @@ export class HybridTtsController {
         activeToken,
         msg === "OFFLINE_NO_CACHED_AUDIO" || msg === "LOCAL_PRIVACY_NO_CLOUD"
           ? msg
-          : `Cloud Voice unavailable (${msg}) — switched automatically to Device Voice.`
+          : isHtmlFallback
+            ? "API_HTML_FALLBACK"
+            : `App Voice unavailable (${msg}) — switched automatically to Device Voice.`
       );
     }
   }
@@ -929,22 +1330,31 @@ export class HybridTtsController {
     activeToken: number,
     reason: string
   ): void {
-    const voiceStatus = inspectDeviceVoices();
-    const hasOsVoice = Boolean(
-      pickVoiceForLanguage(
-        sentence.language,
-        voiceStatus,
-        this.settings.preferredVoices
-      )
-    );
-    if (hasOsVoice) {
+    const hasSpeechApi =
+      typeof window !== "undefined" && "speechSynthesis" in window;
+
+    if (hasSpeechApi) {
       recordMistakeRecovery();
+      const voiceStatus = inspectDeviceVoices();
+      const hasExplicitOsVoice = Boolean(
+        pickVoiceForLanguage(
+          sentence.language,
+          voiceStatus,
+          this.settings.preferredVoices
+        )
+      );
       this.callbacks.onNotice(
         reason === "LOCAL_PRIVACY_NO_CLOUD"
           ? "Local-Only Privacy Mode: playing with your on-device voice."
-          : reason === "OFFLINE_NO_CACHED_AUDIO"
-            ? "Offline mode: switched automatically to your local Device Voice."
-            : `${reason} Using local device voice.`
+          : reason === "API_HTML_FALLBACK"
+            ? isNativeCapacitorApp()
+              ? "Standing by on Device Voice — standalone APK uses your phone's TTS engine when not connected to the KitabSuno server."
+              : "Built-in voice server unavailable on this static host — switched automatically to Device Voice."
+            : reason === "OFFLINE_NO_CACHED_AUDIO"
+              ? hasExplicitOsVoice
+                ? "Offline mode: switched automatically to your local Device Voice."
+                : "Offline mode: attempting on-device speech synthesis (use 'Save Page Offline' when online for built-in voice offline)."
+              : `${reason} Using on-device speech.`
       );
       this.speakWithDeviceVoice(
         sentence,
@@ -962,10 +1372,12 @@ export class HybridTtsController {
             : "English";
       this.callbacks.onNotice(
         reason === "LOCAL_PRIVACY_NO_CLOUD"
-          ? `Local-Only Privacy Mode: Cloud TTS is blocked and no local ${langLabel} OS voice is installed.`
-          : reason === "OFFLINE_NO_CACHED_AUDIO"
-            ? `Offline mode: no cached audio for this sentence yet and no offline ${langLabel} device voice is installed. Previously cached lines still play offline.`
-            : reason
+          ? `Local-Only Privacy Mode: App voice is paused and this browser has no local ${langLabel} speech engine.`
+          : reason === "API_HTML_FALLBACK"
+            ? `App Voice server is unavailable in this standalone build and no local ${langLabel} speech engine was detected.`
+            : reason === "OFFLINE_NO_CACHED_AUDIO"
+              ? `Offline mode: no cached audio for this line yet. Connect once and tap 'Save Page Offline' to listen offline.`
+              : reason
       );
       this.stopInternal(true);
     }
@@ -976,40 +1388,75 @@ export async function previewAiVoice(
   voiceName: string,
   provider: ReaderSettings["cloudTtsProvider"] = "auto",
   sampleText = "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ Welcome to KitabSuno."
-): Promise<HTMLAudioElement> {
+): Promise<{ stop: () => void }> {
+  // Synchronously unlock audio on the user's tap BEFORE the async fetch
+  const ctx = unlockSharedAudioContextSync();
+  const fallbackAudio = new Audio();
+  fallbackAudio.setAttribute("playsinline", "true");
+  try {
+    fallbackAudio.muted = true;
+    fallbackAudio.src = SILENT_WAV_DATA_URL;
+    await fallbackAudio.play().catch(() => {});
+    fallbackAudio.pause();
+    fallbackAudio.muted = false;
+  } catch {
+    fallbackAudio.muted = false;
+  }
+
   if (isStrictLocalPrivacyEnabled()) {
     throw new Error(
-      "Local-Only Privacy Mode is active. Disable it in Compliance & Privacy settings to preview Cloud voices."
+      "Local-Only Privacy Mode is active. Disable it in Compliance & Privacy settings to preview built-in App voices."
     );
   }
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    throw new Error(
-      "You are offline. Reconnect to preview Cloud voices, or test offline Device Voices below."
-    );
-  }
-  const response = await fetch("/api/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      text: sampleText,
-      voiceName,
-      provider,
-    }),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data?.error || "Could not preview AI voice.");
-  }
-  const binary = atob(data.audioBase64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const blob = new Blob([bytes], { type: data.mimeType || "audio/wav" });
-  const url = URL.createObjectURL(blob);
-  const audio = new Audio(url);
-  audio.onended = () => URL.revokeObjectURL(url);
-  await audio.play();
-  return audio;
-}
 
+  const { bytes, mimeType } = await fetchTtsAudioPayload({
+    text: sampleText,
+    voiceName,
+    provider,
+  });
+
+  if (ctx) {
+    try {
+      if (ctx.state === "suspended") await ctx.resume();
+      const bufCopy = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      ) as ArrayBuffer;
+      const decoded = await ctx.decodeAudioData(bufCopy);
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(ctx.destination);
+      src.start(0);
+      return {
+        stop: () => {
+          try {
+            src.stop();
+            src.disconnect();
+          } catch {
+            // Ignore
+          }
+        },
+      };
+    } catch {
+      // Fall through to unlocked HTMLAudioElement
+    }
+  }
+
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+    type: mimeType,
+  });
+  const url = URL.createObjectURL(blob);
+  fallbackAudio.src = url;
+  fallbackAudio.onended = () => URL.revokeObjectURL(url);
+  await fallbackAudio.play();
+  return {
+    stop: () => {
+      try {
+        fallbackAudio.pause();
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore
+      }
+    },
+  };
+}

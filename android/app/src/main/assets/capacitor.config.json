@@ -1,0 +1,9 @@
+{
+	"appId": "com.kitabsuno.app",
+	"appName": "KitabSuno",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": true
+	}
+}

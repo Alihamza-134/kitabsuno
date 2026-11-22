@@ -4,6 +4,7 @@ import type { Book, BookPage, BookSourceType, LanguageCode } from "../types/book
 import { detectLanguage } from "./textProcessor";
 import { isStrictLocalPrivacyEnabled, saveBookFileBlob } from "./storage";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
+import { parseJsonResponseSafely, resolveApiUrl } from "./apiClient";
 
 export interface ExtractionProgress {
   stage: string;
@@ -26,6 +27,40 @@ export interface BatchOcrApiResponse {
   }>;
 }
 
+async function fetchJsonWithTimeout(
+  url: string,
+  payload: unknown,
+  timeoutMs = 25000
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  const apiUrl = resolveApiUrl(url);
+  const isCrossOrigin = apiUrl.startsWith("http");
+  const controller = new AbortController();
+  const timerId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: isCrossOrigin ? "omit" : "same-origin",
+      signal: controller.signal,
+      body: JSON.stringify(payload),
+    });
+    const parsed = await parseJsonResponseSafely<Record<string, unknown>>(
+      response,
+      "OCR"
+    );
+    return { ok: response.ok, status: response.status, data: parsed };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        "OCR timed out on this connection. Your document will still be saved."
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timerId);
+  }
+}
+
 export async function callGeminiOcr(
   imageDataUrl: string,
   pageHint?: string,
@@ -46,29 +81,29 @@ export async function callGeminiOcr(
   const mimeMatch = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
   const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
 
-  const response = await fetch("/api/ocr", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const { ok, status, data } = await fetchJsonWithTimeout(
+    "/api/ocr",
+    {
       imageBase64: imageDataUrl,
       mimeType,
       pageHint,
       speedMode,
       focusMode: speedMode === "accurate" ? "nastaliq_strict" : "standard",
-    }),
-  });
+    },
+    speedMode === "accurate" ? 55000 : 25000
+  );
 
-  const data = await response.json();
-  if (!response.ok) {
+  if (!ok) {
     const err = new Error(
-      data?.error || `OCR failed with status ${response.status}`
+      (typeof data?.error === "string" && data.error) ||
+        `OCR failed with status ${status}`
     ) as Error & { status?: number; code?: string };
-    err.status = response.status;
-    err.code = data?.code;
+    err.status = status;
+    err.code = typeof data?.code === "string" ? data.code : undefined;
     throw err;
   }
-  const typed = data as OcrApiResponse;
-  typed.paragraphs = typed.paragraphs.map((p) => ({
+  const typed = data as unknown as OcrApiResponse;
+  typed.paragraphs = (typed.paragraphs || []).map((p) => ({
     ...p,
     text: applyLearnedOcrCorrections(p.text).text,
   }));
@@ -102,28 +137,28 @@ export async function callGeminiOcrBatch(
     };
   });
 
-  const response = await fetch("/api/ocr-batch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const { ok, status, data } = await fetchJsonWithTimeout(
+    "/api/ocr-batch",
+    {
       pages: payloadPages,
       speedMode,
-    }),
-  });
+    },
+    speedMode === "accurate" ? 55000 : 28000
+  );
 
-  const data = await response.json();
-  if (!response.ok) {
+  if (!ok) {
     const err = new Error(
-      data?.error || `Batch OCR failed with status ${response.status}`
+      (typeof data?.error === "string" && data.error) ||
+        `Batch OCR failed with status ${status}`
     ) as Error & { status?: number; code?: string };
-    err.status = response.status;
-    err.code = data?.code;
+    err.status = status;
+    err.code = typeof data?.code === "string" ? data.code : undefined;
     throw err;
   }
-  const typed = data as BatchOcrApiResponse;
-  typed.results = typed.results.map((r) => ({
+  const typed = data as unknown as BatchOcrApiResponse;
+  typed.results = (typed.results || []).map((r) => ({
     ...r,
-    paragraphs: r.paragraphs.map((p) => ({
+    paragraphs: (r.paragraphs || []).map((p) => ({
       ...p,
       text: applyLearnedOcrCorrections(p.text).text,
     })),
@@ -176,12 +211,18 @@ function resizeImageDataUrl(
   maxDim = 1400
 ): Promise<{ originalDataUrl: string; ocrDataUrl: string }> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image file."));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image file."));
-      img.onload = () => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(
+        new Error(
+          "Could not decode this image format. Please select a JPG, PNG, or WebP photo."
+        )
+      );
+    };
+    img.onload = () => {
+      try {
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -200,10 +241,11 @@ function resizeImageDataUrl(
         enhanceCanvasForOcr(canvas);
         const ocrDataUrl = canvas.toDataURL("image/jpeg", 0.76);
         resolve({ originalDataUrl, ocrDataUrl });
-      };
-      img.src = String(reader.result);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
     };
-    reader.readAsDataURL(file);
+    img.src = objectUrl;
   });
 }
 
@@ -394,11 +436,61 @@ export async function renderPdfPageToDataUrl(
   return canvas.toDataURL("image/jpeg", 0.76);
 }
 
+async function sniffFileHeader(file: File): Promise<{
+  isPdf: boolean;
+  isZipDocx: boolean;
+  isImage: boolean;
+}> {
+  try {
+    const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const isPdf =
+      header.length >= 4 &&
+      header[0] === 0x25 && // %
+      header[1] === 0x50 && // P
+      header[2] === 0x44 && // D
+      header[3] === 0x46; // F
+    const isZipDocx =
+      header.length >= 4 &&
+      header[0] === 0x50 &&
+      header[1] === 0x4b &&
+      (header[2] === 0x03 || header[2] === 0x05) &&
+      (header[3] === 0x04 || header[3] === 0x06);
+    const isPng =
+      header.length >= 4 &&
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47;
+    const isJpeg =
+      header.length >= 3 &&
+      header[0] === 0xff &&
+      header[1] === 0xd8 &&
+      header[2] === 0xff;
+    const isWebp =
+      header.length >= 12 &&
+      header[0] === 0x52 &&
+      header[1] === 0x49 &&
+      header[2] === 0x46 &&
+      header[3] === 0x46 &&
+      header[8] === 0x57 &&
+      header[9] === 0x45 &&
+      header[10] === 0x42 &&
+      header[11] === 0x50;
+    return { isPdf, isZipDocx, isImage: isPng || isJpeg || isWebp };
+  } catch {
+    return { isPdf: false, isZipDocx: false, isImage: false };
+  }
+}
+
 export async function extractBookFromFile(
   file: File,
   onProgress?: (progress: ExtractionProgress) => void,
   speedMode: "fast" | "accurate" = "fast"
 ): Promise<Book> {
+  if (!file || file.size === 0) {
+    throw new Error("The selected file is empty or unreadable on this device.");
+  }
+
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
   const baseTitle =
     file.name
@@ -411,7 +503,20 @@ export async function extractBookFromFile(
   let sourceType: BookSourceType = "text";
   let hasStoredPdfBlob = false;
 
-  if (ext === "pdf" || file.type === "application/pdf") {
+  const sniff = await sniffFileHeader(file);
+  const isPdfFile =
+    sniff.isPdf || ext === "pdf" || file.type === "application/pdf";
+  const isDocxFile =
+    ext === "docx" ||
+    file.type ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    (sniff.isZipDocx && !file.type.startsWith("image/"));
+  const isImageFile =
+    file.type.startsWith("image/") ||
+    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext) ||
+    sniff.isImage;
+
+  if (isPdfFile) {
     sourceType = "pdf";
     onProgress?.({
       stage: "Indexing PDF",
@@ -427,8 +532,8 @@ export async function extractBookFromFile(
     ).promise;
     const totalPages = pdf.numPages;
 
-    // Fast parallel embedded-text inspection (batches of 24 pages -> <1.5s for 661 pages)
-    const SCAN_BATCH = 24;
+    // Scan in mobile-safe batches of 8 pages to avoid out-of-memory errors on large PDFs
+    const SCAN_BATCH = 8;
     for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
       const end = Math.min(totalPages, start + SCAN_BATCH - 1);
       onProgress?.({
@@ -473,9 +578,13 @@ export async function extractBookFromFile(
       }
     }
 
-    // Always save an in-memory copy of the PDF blob so OriginalPageViewer always renders cleanly
-    await saveBookFileBlob(bookId, storedPdfBlob);
-    hasStoredPdfBlob = true;
+    // Store PDF blob when device quota allows so OriginalPageViewer renders crisp pages
+    try {
+      await saveBookFileBlob(bookId, storedPdfBlob);
+      hasStoredPdfBlob = true;
+    } catch {
+      hasStoredPdfBlob = false;
+    }
 
     // Generate lightweight cover thumbnail from Page 1 for Library cards
     let coverDataUrl: string | undefined;
@@ -505,44 +614,52 @@ export async function extractBookFromFile(
       .map((p, idx) => (p.ocrStatus === "pending" ? idx : -1))
       .filter((idx) => idx >= 0);
 
-    if (pendingIndices.length > 0) {
-      // Immediately OCR only the first 2 pending pages in parallel so the book opens in ~2s!
+    if (
+      pendingIndices.length > 0 &&
+      !isStrictLocalPrivacyEnabled() &&
+      (typeof navigator === "undefined" || navigator.onLine !== false)
+    ) {
+      // Immediately OCR only the first 2 pending pages if online; never block PDF import if slow/offline
       const initialSlice = pendingIndices.slice(0, 2);
       onProgress?.({
         stage: "Preparing First Pages",
         currentPage: initialSlice.length,
         totalPages,
-        detail: `Reading opening ${initialSlice.length === 1 ? "page" : "pages"} with high-speed OCR (remaining pages will process in background)...`,
+        detail: `Reading opening ${initialSlice.length === 1 ? "page" : "pages"} with OCR (remaining pages continue in Reader)...`,
       });
 
-      const renderedInitial = await Promise.all(
-        initialSlice.map(async (idx) => {
-          const page = await pdf.getPage(pages[idx].pageNumber);
-          const imageDataUrl = await renderPdfPageToDataUrl(page);
-          return { idx, pageNumber: pages[idx].pageNumber, imageDataUrl };
-        })
-      );
-
-      const batchResp = await callGeminiOcrBatch(
-        renderedInitial.map((r) => ({
-          pageNumber: r.pageNumber,
-          imageDataUrl: r.imageDataUrl,
-        })),
-        speedMode
-      );
-
-      for (const item of renderedInitial) {
-        const match = batchResp.results.find(
-          (r) => r.pageNumber === item.pageNumber
+      try {
+        const renderedInitial = await Promise.all(
+          initialSlice.map(async (idx) => {
+            const page = await pdf.getPage(pages[idx].pageNumber);
+            const imageDataUrl = await renderPdfPageToDataUrl(page);
+            return { idx, pageNumber: pages[idx].pageNumber, imageDataUrl };
+          })
         );
-        const text =
-          match?.paragraphs.map((p) => p.text).join("\n\n") ||
-          "[No readable text detected on this page]";
-        pages[item.idx] = {
-          ...pages[item.idx],
-          text,
-          ocrStatus: "done",
-        };
+
+        const batchResp = await callGeminiOcrBatch(
+          renderedInitial.map((r) => ({
+            pageNumber: r.pageNumber,
+            imageDataUrl: r.imageDataUrl,
+          })),
+          "fast"
+        );
+
+        for (const item of renderedInitial) {
+          const match = batchResp.results.find(
+            (r) => r.pageNumber === item.pageNumber
+          );
+          const text =
+            match?.paragraphs.map((p) => p.text).join("\n\n") ||
+            "[No readable text detected on this page]";
+          pages[item.idx] = {
+            ...pages[item.idx],
+            text,
+            ocrStatus: "done",
+          };
+        }
+      } catch {
+        // Non-fatal: PDF still saves and opens immediately; Reader scheduler/Edit modal can OCR pages
       }
     }
 
@@ -574,11 +691,7 @@ export async function extractBookFromFile(
         updatedAt: now,
       },
     };
-  } else if (
-    ext === "docx" ||
-    file.type ===
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-  ) {
+  } else if (isDocxFile) {
     sourceType = "docx";
     onProgress?.({
       stage: "Reading Word Document",
@@ -598,29 +711,41 @@ export async function extractBookFromFile(
       isScanned: false,
       ocrStatus: "done",
     });
-  } else if (
-    file.type.startsWith("image/") ||
-    ["png", "jpg", "jpeg", "webp"].includes(ext)
-  ) {
+  } else if (isImageFile) {
     sourceType = "image";
     onProgress?.({
-      stage: "Gemini Vision OCR",
+      stage: "Scanning Book Page",
       currentPage: 1,
       totalPages: 1,
       detail: "Reading photo text (Urdu Nastaliq, Arabic & English)...",
     });
 
     const { originalDataUrl, ocrDataUrl } = await resizeImageDataUrl(file, 1500);
-    const ocr = await callGeminiOcr(ocrDataUrl, file.name, speedMode);
-    const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n");
-    pages.push({
-      pageNumber: 1,
-      text: ocrText || "[No readable text detected in this photo]",
-      isScanned: true,
-      ocrStatus: "done",
-      imageDataUrl: originalDataUrl,
-      ocrNotes: ocr.notes,
-    });
+    try {
+      const ocr = await callGeminiOcr(ocrDataUrl, file.name, speedMode);
+      const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n");
+      pages.push({
+        pageNumber: 1,
+        text: ocrText || "[No readable text detected in this photo]",
+        isScanned: true,
+        ocrStatus: "done",
+        imageDataUrl: originalDataUrl,
+        ocrNotes: ocr.notes,
+      });
+    } catch (err) {
+      const note =
+        err instanceof Error
+          ? err.message
+          : "Photo OCR could not complete right now. Tap Edit / OCR -> Strict Re-scan to retry.";
+      pages.push({
+        pageNumber: 1,
+        text: "",
+        isScanned: true,
+        ocrStatus: "error",
+        imageDataUrl: originalDataUrl,
+        ocrNotes: note,
+      });
+    }
   } else {
     sourceType = "text";
     onProgress?.({

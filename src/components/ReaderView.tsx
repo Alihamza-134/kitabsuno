@@ -41,6 +41,7 @@ import {
   ComplianceCenterModal,
   type ComplianceTab,
 } from "./ComplianceCenterModal";
+import { parseJsonResponseSafely, resolveApiUrl } from "../lib/apiClient";
 import type {
   Book,
   BookPage,
@@ -63,6 +64,7 @@ import {
 import {
   HybridTtsController,
   inspectDeviceVoices,
+  inspectDeviceVoicesAsync,
   previewAiVoice,
 } from "../lib/ttsEngine";
 import { ALL_AI_VOICES, type AiVoiceOption } from "../lib/aiVoices";
@@ -221,7 +223,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     hasGeminiStudio: boolean;
     hasGoogleCloudTts: boolean;
   } | null>(null);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [pageAudioSaveState, setPageAudioSaveState] = useState<{
+    saving: boolean;
+    done: number;
+    total: number;
+    finishedMsg: string | null;
+  }>({ saving: false, done: 0, total: 0, finishedMsg: null });
+  const previewAudioRef = useRef<{ stop: () => void } | null>(null);
 
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
   const manualScrollTimerRef = useRef<number | null>(null);
@@ -314,9 +322,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, []);
 
-  // Refresh device voices
+  // Refresh device voices (async polling helps Android Chrome / PWAs)
   useEffect(() => {
-    const refreshVoices = () => setVoiceStatus(inspectDeviceVoices());
+    const refreshVoices = () => {
+      setVoiceStatus(inspectDeviceVoices());
+      void inspectDeviceVoicesAsync(1100).then((v) => setVoiceStatus(v));
+    };
     refreshVoices();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.addEventListener("voiceschanged", refreshVoices);
@@ -331,10 +342,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Check available server-side cloud TTS providers once
   useEffect(() => {
-    fetch("/api/tts/status")
-      .then((r) => (r.ok ? r.json() : null))
+    const statusUrl = resolveApiUrl("/api/tts/status");
+    fetch(statusUrl)
+      .then((r) => (r.ok ? parseJsonResponseSafely(r, "Voice status") : null))
       .then((data) => {
-        if (data) setCloudTtsStatus(data);
+        if (data) setCloudTtsStatus(data as { hasGeminiStudio: boolean; hasGoogleCloudTts: boolean; hasBuiltinNeural: boolean });
       })
       .catch(() => {});
   }, []);
@@ -470,6 +482,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const missingBookVoiceLang = useMemo<MonolingualCode | null>(() => {
     void voiceHintDismissedTick;
+    // Built-in App Voice handles Urdu, Arabic, and English automatically — never nag about OS voice packs
+    if (settings.voiceMode !== "device") return null;
+    // Mobile WebViews/browsers often hide the OS voice list even when enabled
+    if (
+      voiceStatus.allVoices.length === 0 &&
+      (voiceStatus.isAndroid || voiceStatus.isIOS)
+    ) {
+      return null;
+    }
+
     const candidates: MonolingualCode[] = [];
     const seenLangs = new Set<MonolingualCode>();
     for (const s of parsed.sentences) {
@@ -509,6 +531,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [
     parsed.sentences,
     book.primaryLanguage,
+    settings.voiceMode,
     voiceStatus,
     voiceHintDismissedTick,
   ]);
@@ -600,6 +623,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       });
       controller.dispose();
       ttsRef.current = null;
+      previewAudioRef.current?.stop();
+      previewAudioRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book.id]);
@@ -630,6 +655,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       void schedulerRef.current?.prioritizePage(currentPage.pageNumber);
     }
     setJumpInput(String(currentPageIndex + 1));
+    setPageAudioSaveState({ saving: false, done: 0, total: 0, finishedMsg: null });
   }, [currentPageIndex, currentPage?.pageNumber, currentPage?.ocrStatus]);
 
   // Update settings live on TTS controller
@@ -1388,7 +1414,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : "text-slate-600 dark:text-slate-400"
                 }`}
               >
-                Cloud Natural
+                App Voice (Built-in)
               </button>
               <button
                 type="button"
@@ -1401,24 +1427,83 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : "text-slate-600 dark:text-slate-400"
                 }`}
               >
-                Local Device
+                Device OS Voice
               </button>
             </div>
 
             {settings.voiceMode === "studio" ? (
               <div className="space-y-3">
+                {/* 1-Tap Save Current Page Audio for Offline Listening */}
+                <div className="rounded-xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/25 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-teal-950 dark:text-teal-200">
+                      Built-in App Voice Offline Cache
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        pageAudioSaveState.saving ||
+                        !isOnline ||
+                        settings.strictLocalPrivacy ||
+                        ttsPreparedSentences.length === 0
+                      }
+                      onClick={async () => {
+                        if (!ttsRef.current) return;
+                        setPageAudioSaveState({
+                          saving: true,
+                          done: 0,
+                          total: ttsPreparedSentences.length,
+                          finishedMsg: null,
+                        });
+                        const res = await ttsRef.current.prefetchSentences(
+                          ttsPreparedSentences,
+                          (done, total) => {
+                            setPageAudioSaveState({
+                              saving: true,
+                              done,
+                              total,
+                              finishedMsg: null,
+                            });
+                          }
+                        );
+                        setPageAudioSaveState({
+                          saving: false,
+                          done: res.cached,
+                          total: res.total,
+                          finishedMsg:
+                            res.cached === res.total
+                              ? `Saved all ${res.cached} lines of this page for offline listening.`
+                              : `Saved ${res.cached}/${res.total} lines offline.`,
+                        });
+                      }}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>
+                        {pageAudioSaveState.saving
+                          ? `Saving ${pageAudioSaveState.done}/${pageAudioSaveState.total}...`
+                          : "Save Page Offline"}
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-teal-900/80 dark:text-teal-300/90 leading-relaxed">
+                    {pageAudioSaveState.finishedMsg ||
+                      "Saves this page's built-in Urdu/Arabic/English voice on your phone so it plays even without internet or Android TTS packs."}
+                  </p>
+                </div>
+
                 <div className="space-y-1.5">
                   <span className="block text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Synthesis Provider
+                    Voice Engine
                   </span>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(
                       [
-                        { id: "auto", label: "Auto Best", sub: "Smart routing" },
+                        { id: "auto", label: "Auto Best", sub: "Fast Built-in" },
                         {
-                          id: "google_cloud",
-                          label: "Google Cloud",
-                          sub: "WaveNet/Neural2",
+                          id: "neural",
+                          label: "Built-in Neural",
+                          sub: "ur-PK / ar-SA",
                         },
                         {
                           id: "gemini",
@@ -1426,9 +1511,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           sub: "30 voices",
                         },
                         {
-                          id: "neural",
-                          label: "Built-in Neural",
-                          sub: "ur-PK / ar-SA",
+                          id: "google_cloud",
+                          label: "Google Cloud",
+                          sub: "WaveNet/Neural2",
                         },
                       ] as Array<{
                         id: CloudTtsProvider;
@@ -1467,9 +1552,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     cloudTtsStatus &&
                     !cloudTtsStatus.hasGoogleCloudTts && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Add <code className="font-mono">GOOGLE_CLOUD_TTS_API_KEY</code>{" "}
-                        in server Secrets for WaveNet; Built-in Neural handles
-                        playback automatically meanwhile.
+                        Built-in Neural handles playback automatically when Google Cloud key is not configured.
                       </p>
                     )}
                 </div>
@@ -1486,12 +1569,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         setPreviewError(null);
                         setIsPreviewingVoice(true);
                         try {
-                          previewAudioRef.current?.pause();
-                          const audio = await previewAiVoice(
+                          previewAudioRef.current?.stop();
+                          const handle = await previewAiVoice(
                             settings.studioVoice,
                             settings.cloudTtsProvider || "auto"
                           );
-                          previewAudioRef.current = audio;
+                          previewAudioRef.current = handle;
                         } catch (err) {
                           setPreviewError(
                             err instanceof Error
@@ -1623,8 +1706,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             ) : (
               <div className="space-y-3">
                 <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs">
-                  <div className="font-semibold text-slate-800 dark:text-slate-200">
-                    Device OS Voice Status
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      Device OS Voice Status
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ ...settings, voiceMode: "studio" })
+                      }
+                      className="text-[11px] font-semibold text-teal-700 dark:text-[#E5F463] hover:underline"
+                    >
+                      Use App Voice Instead
+                    </button>
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div>
@@ -1633,14 +1727,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </div>
                       <div
                         className={`font-medium font-mono-tabular ${
-                          voiceStatus.hasUrduVoice
+                          voiceStatus.hasUrduVoice ||
+                          (voiceStatus.allVoices.length === 0 &&
+                            (voiceStatus.isAndroid || voiceStatus.isIOS))
                             ? "text-teal-700 dark:text-teal-400"
                             : "text-amber-700 dark:text-amber-400"
                         }`}
                       >
                         {voiceStatus.hasUrduVoice
                           ? `${voiceStatus.urVoices.length} ready`
-                          : "Missing"}
+                          : voiceStatus.allVoices.length === 0 &&
+                              (voiceStatus.isAndroid || voiceStatus.isIOS)
+                            ? "Auto (OS)"
+                            : "Not listed"}
                       </div>
                     </div>
                     <div>
@@ -1649,14 +1748,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </div>
                       <div
                         className={`font-medium font-mono-tabular ${
-                          voiceStatus.hasArabicVoice
+                          voiceStatus.hasArabicVoice ||
+                          (voiceStatus.allVoices.length === 0 &&
+                            (voiceStatus.isAndroid || voiceStatus.isIOS))
                             ? "text-teal-700 dark:text-teal-400"
                             : "text-amber-700 dark:text-amber-400"
                         }`}
                       >
                         {voiceStatus.hasArabicVoice
                           ? `${voiceStatus.arVoices.length} ready`
-                          : "Missing"}
+                          : voiceStatus.allVoices.length === 0 &&
+                              (voiceStatus.isAndroid || voiceStatus.isIOS)
+                            ? "Auto (OS)"
+                            : "Not listed"}
                       </div>
                     </div>
                     <div>
@@ -1665,17 +1769,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </div>
                       <div
                         className={`font-medium font-mono-tabular ${
-                          voiceStatus.hasEnglishVoice
+                          voiceStatus.hasEnglishVoice ||
+                          (voiceStatus.allVoices.length === 0 &&
+                            (voiceStatus.isAndroid || voiceStatus.isIOS))
                             ? "text-teal-700 dark:text-teal-400"
                             : "text-amber-700 dark:text-amber-400"
                         }`}
                       >
                         {voiceStatus.hasEnglishVoice
                           ? `${voiceStatus.enVoices.length} ready`
-                          : "Missing"}
+                          : voiceStatus.allVoices.length === 0 &&
+                              (voiceStatus.isAndroid || voiceStatus.isIOS)
+                            ? "Auto (OS)"
+                            : "Not listed"}
                       </div>
                     </div>
                   </div>
+                  {voiceStatus.allVoices.length === 0 &&
+                    (voiceStatus.isAndroid || voiceStatus.isIOS) && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
+                        Mobile browsers often hide installed OS voices from apps. Switch to{" "}
+                        <strong>App Voice (Built-in)</strong> above for instant Urdu, Arabic &amp; English without phone settings.
+                      </p>
+                    )}
                 </div>
 
                 {(
@@ -2005,8 +2121,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   return (
     <div className="h-dvh flex flex-col overflow-hidden app-ambient-canvas text-[#14171A] dark:text-slate-100">
-      {/* Single Focused Top Reading Bar (52px) */}
-      <header className="shrink-0 z-30 h-[52px] px-2.5 sm:px-4 bg-[#FAF8F2]/95 dark:bg-[#13171C]/95 backdrop-blur-md border-b border-[#E5E0D5] dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-4">
+      {/* Single Focused Top Reading Bar */}
+      <header className="shrink-0 z-30 pt-safe px-2.5 sm:px-4 bg-[#FAF8F2]/95 dark:bg-[#13171C]/95 backdrop-blur-md border-b border-[#E5E0D5] dark:border-slate-800">
+        <div className="h-[52px] flex items-center justify-between gap-2 sm:gap-4">
         {/* Left: Back, Pages Toggle & Book Title */}
         <div className="flex items-center gap-1.5 min-w-0">
           <button
@@ -2217,6 +2334,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <span className="hidden sm:inline">Tools</span>
           </button>
         </div>
+        </div>
       </header>
 
       {/* Main 3-Pane Reader Body */}
@@ -2236,7 +2354,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           >
             <aside
               onClick={(e) => e.stopPropagation()}
-              className="w-72 max-w-[85vw] h-full bg-[#FAF7F0] dark:bg-[#13171C] border-r border-[#E5E0D5] dark:border-slate-800 shadow-xl flex flex-col"
+              className="w-72 max-w-[85vw] h-full pt-safe pb-safe bg-[#FAF7F0] dark:bg-[#13171C] border-r border-[#E5E0D5] dark:border-slate-800 shadow-xl flex flex-col"
             >
               {leftSidebarContent}
             </aside>
@@ -2335,7 +2453,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           : "English"}{" "}
                       voice pack on your device for offline read-aloud
                       {isOnline && !settings.strictLocalPrivacy
-                        ? ", or use Built-in Cloud AI Voice while online."
+                        ? ", or use App Voice (Built-in) while online."
                         : "."}
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2362,7 +2480,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             }
                             className="min-h-[34px] px-3 py-1 rounded-md border border-teal-600/60 dark:border-teal-700 text-xs font-semibold"
                           >
-                            Use Cloud Natural Voice
+                            Use App Voice (Built-in)
                           </button>
                         )}
                     </div>
@@ -2390,15 +2508,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div className="space-y-1.5">
                     <p>{notice}</p>
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ ...settings, voiceMode: "studio" })
-                        }
-                        className="min-h-[34px] px-3 py-1 rounded-md bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold"
-                      >
-                        Use Cloud Natural Voice
-                      </button>
+                      {settings.voiceMode !== "studio" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({ ...settings, voiceMode: "studio" })
+                          }
+                          className="min-h-[34px] px-3 py-1 rounded-md bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold"
+                        >
+                          Use App Voice (Built-in)
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setShowInspector(true)}
@@ -2821,7 +2941,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Follow Reading Floating Prompt */}
       {isPlaying && settings.autoScroll && manualScrollPaused && (
-        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-30">
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-30">
           <button
             type="button"
             onClick={handleJumpToCenter}
@@ -2987,7 +3107,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Display and voice settings"
-          className="lg:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          className="lg:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))]"
           onClick={() => {
             setShowInspector(false);
             setInspectorSubPage("main");
@@ -2995,7 +3115,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[88vh] overflow-y-auto"
           >
             <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             {inspectorBody}
@@ -3009,9 +3129,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Edit extracted text or re-scan OCR"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
         >
-          <div className="w-full sm:max-w-3xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[92vh] flex flex-col">
+          <div className="w-full sm:max-w-3xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-4 max-h-[92vh] flex flex-col">
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
 
             <div className="flex items-center justify-between gap-2">
@@ -3136,7 +3256,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Save page bookmark"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
           onClick={() => setShowBookmarkModal(false)}
         >
           <form
@@ -3146,7 +3266,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               await savePageBookmark(bookmarkLabelInput);
               setShowBookmarkModal(false);
             }}
-            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 space-y-4"
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-4"
           >
             <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
 
@@ -3239,12 +3359,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Reading timer and sleep countdown"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
           onClick={() => setShowTimerModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 space-y-5"
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-5"
           >
             <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
 

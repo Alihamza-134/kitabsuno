@@ -104,6 +104,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const inlineSearchRef = useRef<HTMLInputElement | null>(null);
   const headerSearchRef = useRef<HTMLInputElement | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const [filterLang, setFilterLang] = useState<LibraryFilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -129,6 +130,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   React.useEffect(() => {
     return subscribeReadingTimerStats(setReadingStats);
   }, []);
+
+  React.useEffect(() => {
+    if (uploadError && errorBannerRef.current) {
+      errorBannerRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [uploadError]);
 
   const focusLibrarySearch = () => {
     const headerEl = headerSearchRef.current;
@@ -287,8 +294,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   return (
     <div className="min-h-screen flex flex-col app-ambient-canvas text-[#14171A] dark:text-slate-100">
       {/* Clean 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-15 border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
-        <div className="h-full max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
+      <header className="sticky top-0 z-30 pt-safe border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
+        <div className="h-[60px] max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <BrandMark size={30} className="shadow-xs rounded-lg" />
             <span className="text-lg font-bold tracking-tight text-[#14171A] dark:text-white">
@@ -482,8 +489,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setShowAddMenu(false);
                         fileInputRef.current?.click();
+                        setShowAddMenu(false);
                       }}
                       className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
@@ -494,8 +501,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setShowAddMenu(false);
                         cameraInputRef.current?.click();
+                        setShowAddMenu(false);
                       }}
                       className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
@@ -548,17 +555,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           setIsDragging(false);
           handleFiles(e.dataTransfer.files);
         }}
-        className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-6 pb-28 lg:pb-10"
+        className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-6 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] lg:pb-10"
       >
         <div className="max-w-5xl mx-auto space-y-6">
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.docx,.txt,image/*"
-            className="hidden"
+            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,text/plain,.txt,image/*"
+            className="sr-only"
             onChange={(e) => {
-              handleFiles(e.target.files);
+              const selectedFile = e.target.files?.[0];
               e.target.value = "";
+              if (selectedFile) {
+                void onUploadFile(selectedFile);
+              }
             }}
           />
           <input
@@ -566,10 +576,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             type="file"
             accept="image/*"
             capture="environment"
-            className="hidden"
+            className="sr-only"
             onChange={(e) => {
-              handleFiles(e.target.files);
+              const selectedFile = e.target.files?.[0];
               e.target.value = "";
+              if (selectedFile) {
+                void onUploadFile(selectedFile);
+              }
             }}
           />
 
@@ -613,6 +626,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
               {uploadError && (
                 <div
+                  ref={errorBannerRef}
                   role="alert"
                   className="p-3.5 rounded-2xl border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-sm flex items-start justify-between gap-3"
                 >
@@ -683,8 +697,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <Smartphone className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
                   <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200">
                     <strong>Device setup ({setupAttentionCount}):</strong>{" "}
-                    Allow camera/offline storage permissions or download missing
-                    Urdu/Arabic language voices for full offline use.
+                    KitabSuno&apos;s built-in App Voice works automatically online.
+                    Allow offline storage/camera permissions or check optional
+                    device voices here.
                   </p>
                 </div>
                 <button
@@ -1395,11 +1410,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Paste or write text"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] p-0 sm:p-4"
         >
           <form
             onSubmit={handlePasteSubmit}
-            className="w-full sm:max-w-xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col"
+            className="w-full sm:max-w-xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-4 max-h-[90vh] flex flex-col"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
@@ -1470,12 +1485,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Voice Diagnostic"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
           onClick={() => setShowDiagnosticModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[88vh] overflow-y-auto"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             <VoiceDiagnosticView
@@ -1493,12 +1508,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Self-Learning Intelligence"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
           onClick={() => setShowLearningModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[88vh] overflow-y-auto"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             <SelfLearningPanel onBack={() => setShowLearningModal(false)} />
@@ -1512,12 +1527,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Install KitabSuno on iOS"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
           onClick={() => setShowIOSInstallModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4"
+            className="w-full sm:max-w-md bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-4"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
@@ -1559,7 +1574,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Floating Dark Pill Dock on Mobile/Tablet (Bookworm-inspired) */}
       <nav
         aria-label="Quick workspace dock"
-        className="lg:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#22211E]/95 dark:bg-[#1A2026]/95 backdrop-blur-md text-white shadow-[0_12px_32px_rgba(20,23,26,0.28)] border border-white/10"
+        className="lg:hidden fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#22211E]/95 dark:bg-[#1A2026]/95 backdrop-blur-md text-white shadow-[0_12px_32px_rgba(20,23,26,0.28)] border border-white/10"
       >
         <button
           type="button"
@@ -1622,12 +1637,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Reading timer and daily goal"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
           onClick={() => setShowTimerModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 space-y-5"
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-5"
           >
             <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
 

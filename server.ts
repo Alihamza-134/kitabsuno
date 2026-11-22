@@ -681,6 +681,18 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
 
+  // Allow Capacitor native Android WebView and standalone origins to call /api/*
+  app.use("/api", (req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Serve PDF.js decoders (JBIG2/OpenJPEG WASM, CMaps, ICCs, standard fonts)
   const pdfjsRoot = path.resolve(__dirname, "node_modules/pdfjs-dist");
   for (const sub of ["wasm", "cmaps", "standard_fonts", "iccs"]) {
@@ -1090,16 +1102,37 @@ async function startServer() {
           res.json(payload);
           return;
         } catch {
-          // Fall through seamlessly to Gemini / Neural
+          // Fall through seamlessly to Neural / Gemini
         }
       }
 
-      // Gemini Studio AI Voice (skip during active quota cooldown, and prefer multi-language Neural in auto mode for mixed scripts)
+      // Built-in Natural Neural Voice (fast ~25KB MP3, native ur-PK / ar-SA / en-US + mixed-script switching)
+      if (requestedProvider === "auto" || requestedProvider === "neural") {
+        try {
+          const neural = await synthesizeWithNeuralTts(
+            effectiveSegments,
+            chosenVoice
+          );
+          const payload = {
+            audioBase64: neural.audioBase64,
+            mimeType: neural.mimeType,
+            provider: `neural:${neural.voicesUsed.join("+")}`,
+          };
+          setTtsCache(cacheKey, payload);
+          res.json(payload);
+          return;
+        } catch {
+          // Fall through to Gemini / Built-in HTTPS Audio Fallback
+        }
+      }
+
+      // Gemini Studio AI Voice (primary when 'gemini' selected, or fallback if Neural fails)
       const shouldTryGeminiTts =
         Boolean(process.env.GEMINI_API_KEY) &&
         Date.now() >= geminiTtsCooldownUntil &&
         (requestedProvider === "gemini" ||
-          (requestedProvider === "auto" && !isMixedSegments));
+          requestedProvider === "auto" ||
+          requestedProvider === "google_cloud");
 
       if (shouldTryGeminiTts) {
         try {
@@ -1177,26 +1210,28 @@ async function startServer() {
           } else {
             geminiTtsCooldownUntil = Date.now() + 60 * 1000;
           }
-          // Fall through cleanly to multi-language Neural TTS without noisy error spam
+          // Fall through cleanly to Built-in fallback without noisy error spam
         }
       }
 
-      // Built-in Natural Neural Voice with per-segment language switching (ar-SA / ur-PK / en-US)
-      try {
-        const neural = await synthesizeWithNeuralTts(
-          effectiveSegments,
-          chosenVoice
-        );
-        const payload = {
-          audioBase64: neural.audioBase64,
-          mimeType: neural.mimeType,
-          provider: `neural:${neural.voicesUsed.join("+")}`,
-        };
-        setTtsCache(cacheKey, payload);
-        res.json(payload);
-        return;
-      } catch {
-        // Fall through to Built-in HTTPS Audio Fallback
+      // Retry Built-in Neural if an explicit non-neural provider failed above
+      if (requestedProvider !== "auto" && requestedProvider !== "neural") {
+        try {
+          const neural = await synthesizeWithNeuralTts(
+            effectiveSegments,
+            chosenVoice
+          );
+          const payload = {
+            audioBase64: neural.audioBase64,
+            mimeType: neural.mimeType,
+            provider: `neural:${neural.voicesUsed.join("+")}`,
+          };
+          setTtsCache(cacheKey, payload);
+          res.json(payload);
+          return;
+        } catch {
+          // Fall through to Built-in HTTPS Audio Fallback
+        }
       }
 
       const builtin = await synthesizeWithBuiltinFallbackTts(
@@ -1216,6 +1251,11 @@ async function startServer() {
         code: normalized.code,
       });
     }
+  });
+
+  // Guarantee unmatched /api/* routes always return JSON, never HTML index.html
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API route not found.", code: "NOT_FOUND" });
   });
 
   const httpServer = http.createServer(app);

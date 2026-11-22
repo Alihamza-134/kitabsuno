@@ -5,10 +5,37 @@ import App from "./App.tsx";
 import "./index.css";
 
 if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-  try {
-    registerSW({ immediate: true });
-  } catch {
-    // Non-fatal if browser blocks service workers in restricted mode
+  const isCapacitorNative = Boolean(
+    (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
+      .Capacitor?.isNativePlatform?.()
+  );
+  if (!isCapacitorNative) {
+    try {
+      let reloading = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (reloading) return;
+        const guardKey = "kitabsuno_sw_reloaded_at";
+        const last = Number(sessionStorage.getItem(guardKey) || "0");
+        if (Date.now() - last < 10000) return;
+        sessionStorage.setItem(guardKey, String(Date.now()));
+        reloading = true;
+        window.location.reload();
+      });
+
+      const updateSW = registerSW({
+        immediate: true,
+        onRegisteredSW(_swUrl, registration) {
+          if (registration) {
+            void registration.update().catch(() => {});
+          }
+        },
+        onNeedRefresh() {
+          void updateSW(true);
+        },
+      });
+    } catch {
+      // Non-fatal if browser blocks service workers in restricted mode
+    }
   }
 }
 

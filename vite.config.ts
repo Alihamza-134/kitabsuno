@@ -32,7 +32,6 @@ export default defineConfig(() => {
           theme_color: '#0F766E',
           background_color: '#EEF1F5',
           display: 'standalone',
-          display_override: ['window-controls-overlay', 'standalone'],
           orientation: 'any',
           prefer_related_applications: false,
           start_url: '/',
@@ -82,12 +81,19 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: [
             '**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}',
           ],
           navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
           runtimeCaching: [
+            {
+              urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^\/pdfjs\/.*/i,
               handler: 'CacheFirst',
@@ -133,7 +139,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
