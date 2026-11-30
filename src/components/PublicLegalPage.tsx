@@ -14,8 +14,8 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
   onSwitchMode,
 }) => {
   return (
-    <div className="min-h-screen app-ambient-canvas text-[#14171A] dark:text-slate-100">
-      <header className="sticky top-0 z-20 border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip app-ambient-canvas text-[#14171A] dark:text-slate-100">
+      <header className="sticky top-0 z-20 pt-safe px-safe border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 h-15 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <BrandMark size={28} className="rounded-lg shadow-xs" />
@@ -33,7 +33,7 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 pb-[calc(2rem+env(safe-area-inset-bottom,0px))] space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">

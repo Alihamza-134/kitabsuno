@@ -29,8 +29,8 @@ export default defineConfig(() => {
           description:
             'Offline-ready Urdu Nastaliq, Arabic & English PDF/book reader with OCR, synchronized word highlighting, and self-learning read-aloud audio.',
           categories: ['books', 'education', 'productivity', 'utilities'],
-          theme_color: '#0F766E',
-          background_color: '#EEF1F5',
+          theme_color: '#FAF8F2',
+          background_color: '#F6F3EB',
           display: 'standalone',
           orientation: 'any',
           prefer_related_applications: false,

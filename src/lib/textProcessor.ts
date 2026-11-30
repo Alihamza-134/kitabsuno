@@ -121,11 +121,19 @@ export function detectLanguage(
   const rtlRatio = arabicScriptMatches / totalAlpha;
   const latinRatio = latinMatches / totalAlpha;
 
-  if (rtlRatio > 0.22 && latinRatio > 0.22) {
+  if (rtlRatio > 0.16 && latinRatio > 0.16) {
     return "mixed";
   }
 
   if (rtlRatio >= 0.5) {
+    const hasDistinctUrdu = strictUrduHits >= 2 || urduWordHits >= 2;
+    const hasDistinctArabic = arabicHits >= 2 && arabicWordHits >= 2;
+
+    // Mixed Urdu + Arabic books (e.g. Urdu commentary with Arabic verses/Hadith)
+    if (hasDistinctUrdu && hasDistinctArabic) {
+      return "mixed";
+    }
+
     // Strictly-Urdu letters (ٹ ڈ ڑ ں ے ھ گ چ پ ژ) or Urdu grammar words clearly mark Urdu
     if (strictUrduHits > 0 || urduWordHits > 0) {
       if (strictUrduHits === 0 && arabicHits + arabicWordHits > urduWordHits * 2) {
@@ -663,6 +671,55 @@ export function formatLanguageLabel(lang: LanguageCode): string {
     case "en":
       return "English";
     case "mixed":
-      return "Multilingual";
+      return "Mixed · Auto";
   }
+}
+
+/**
+ * Summarizes detected scripts in a book sample cleanly without forcing mixed or
+ * multilingual books into an inaccurate single-language category.
+ */
+export function detectBookScriptSummary(
+  text: string,
+  fallback?: LanguageCode
+): string {
+  const trimmed = (text || "").trim();
+  if (!trimmed) {
+    return fallback ? formatLanguageLabel(fallback) : "Auto-Detect";
+  }
+
+  const strictUrduHits = trimmed.match(STRICT_URDU_RE)?.length || 0;
+  const urduWordHits = trimmed.match(URDU_FUNCTION_WORDS_RE)?.length || 0;
+  const arabicHits = trimmed.match(ARABIC_SPECIFIC_RE)?.length || 0;
+  const arabicWordHits = trimmed.match(ARABIC_COMMON_WORDS_RE)?.length || 0;
+  const arabicScriptCount = trimmed.match(ARABIC_SCRIPT_RE)?.length || 0;
+  const latinCount = trimmed.match(LATIN_RE)?.length || 0;
+  const otherLettersCount =
+    trimmed
+      .replace(ARABIC_SCRIPT_RE, "")
+      .replace(LATIN_RE, "")
+      .match(/\p{L}/gu)?.length || 0;
+
+  const detected: string[] = [];
+  const hasUrdu = strictUrduHits > 0 || urduWordHits > 0;
+  const hasArabic =
+    arabicHits >= 2 ||
+    arabicWordHits >= 2 ||
+    (arabicScriptCount > 8 && !hasUrdu);
+
+  if (hasUrdu) detected.push("Urdu");
+  if (hasArabic) detected.push("Arabic");
+  if (latinCount >= 12) detected.push("English");
+  if (otherLettersCount >= 8) detected.push("Other");
+
+  if (detected.length === 0) {
+    return fallback ? formatLanguageLabel(fallback) : "Auto-Detect";
+  }
+  if (detected.length === 1) {
+    return `Auto · ${detected[0]}`;
+  }
+  if (detected.length === 2) {
+    return `Mixed · ${detected[0]} + ${detected[1]}`;
+  }
+  return "Multilingual · Auto";
 }

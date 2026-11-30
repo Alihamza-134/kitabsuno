@@ -26,9 +26,9 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import type { Book, LanguageCode, PageBookmark, ReaderSettings } from "../types/book";
+import type { Book, PageBookmark, ReaderSettings } from "../types/book";
 import type { ExtractionProgress } from "../lib/documentExtractor";
-import { formatLanguageLabel } from "../lib/textProcessor";
+import { detectBookScriptSummary } from "../lib/textProcessor";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
 import {
   formatMinutesLabel,
@@ -64,14 +64,7 @@ interface LibraryViewProps {
   onClearError: () => void;
 }
 
-type LibraryFilterTab = "all" | "bookmarks";
-
-const BOOK_LANGUAGE_OPTIONS: Array<{ value: LanguageCode; label: string }> = [
-  { value: "ur", label: "Urdu" },
-  { value: "ar", label: "Arabic" },
-  { value: "en", label: "English" },
-  { value: "mixed", label: "Multilingual" },
-];
+type LibraryFilterTab = "all" | "reading" | "scanned" | "bookmarks";
 
 interface LibraryBookmarkEntry {
   key: string;
@@ -238,34 +231,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   };
 
-  const handleChangeBookLanguage = async (
-    book: Book,
-    nextLanguage: LanguageCode
-  ) => {
-    if (!onUpdateBook || book.primaryLanguage === nextLanguage) return;
-    await onUpdateBook({
-      ...book,
-      primaryLanguage: nextLanguage,
-      updatedAt: Date.now(),
-    });
+  const isBookInProgress = (b: Book) => {
+    const pct = b.lastRead?.progressPct || 0;
+    const hasCursor =
+      (b.lastRead?.pageIndex || 0) > 0 ||
+      (b.lastRead?.sentenceIndex || 0) > 0 ||
+      (b.lastRead?.wordIndexInSentence || 0) > 0;
+    return (pct > 0 && pct < 100) || (hasCursor && pct < 100);
   };
+
+  const isBookScanned = (b: Book) =>
+    b.sourceType === "image" || b.pages.some((p) => p.isScanned);
 
   const countsByTab = useMemo(() => {
     return {
       all: books.length,
+      reading: books.filter(isBookInProgress).length,
+      scanned: books.filter(isBookScanned).length,
       bookmarks: allBookmarks.length,
     };
-  }, [books.length, allBookmarks.length]);
+  }, [books, allBookmarks.length]);
 
   const filteredBooks = useMemo(() => {
-    if (!searchQuery.trim()) return books;
+    const byShelf =
+      filterLang === "reading"
+        ? books.filter(isBookInProgress)
+        : filterLang === "scanned"
+          ? books.filter(isBookScanned)
+          : books;
+
+    if (!searchQuery.trim()) return byShelf;
     const q = searchQuery.toLowerCase();
-    return books.filter(
+    return byShelf.filter(
       (b) =>
         b.title.toLowerCase().includes(q) ||
         b.rawText.toLowerCase().includes(q)
     );
-  }, [books, searchQuery]);
+  }, [books, filterLang, searchQuery]);
 
   const resumeBook = useMemo(() => {
     if (books.length === 0) return null;
@@ -292,10 +294,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [books]);
 
   return (
-    <div className="min-h-screen flex flex-col app-ambient-canvas text-[#14171A] dark:text-slate-100">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col app-ambient-canvas text-[#14171A] dark:text-slate-100">
       {/* Clean 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 pt-safe border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
-        <div className="h-[60px] max-w-5xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
+      <header className="sticky top-0 z-30 pt-safe px-safe border-b border-[#E5E0D5]/90 dark:border-slate-800 bg-[#FAF8F2]/92 dark:bg-[#13171C]/92 backdrop-blur-md">
+        <div className="h-[56px] sm:h-[60px] max-w-5xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <BrandMark size={30} className="shadow-xs rounded-lg" />
             <span className="text-lg font-bold tracking-tight text-[#14171A] dark:text-white">
@@ -396,7 +398,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     >
                       <span className="flex items-center gap-2.5">
                         <Smartphone className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                        <span>Setup &amp; Voices</span>
+                        <span>Gemini AI &amp; Device Setup</span>
                       </span>
                       {setupAttentionCount > 0 && (
                         <span className="font-mono-tabular text-xs font-semibold text-amber-700 dark:text-amber-400">
@@ -555,7 +557,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           setIsDragging(false);
           handleFiles(e.dataTransfer.files);
         }}
-        className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-6 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] lg:pb-10"
+        className="flex-1 min-w-0 px-3 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-10"
       >
         <div className="max-w-5xl mx-auto space-y-6">
           <input
@@ -696,10 +698,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <div className="flex items-start sm:items-center gap-2.5 min-w-0">
                   <Smartphone className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
                   <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200">
-                    <strong>Device setup ({setupAttentionCount}):</strong>{" "}
-                    KitabSuno&apos;s built-in App Voice works automatically online.
-                    Allow offline storage/camera permissions or check optional
-                    device voices here.
+                    <strong>Setup ({setupAttentionCount}):</strong>{" "}
+                    Configure free Gemini AI OCR, protected offline storage,
+                    or camera scanner permissions when ready.
                   </p>
                 </div>
                 <button
@@ -776,7 +777,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       {resumeBook.title}
                     </button>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#2B3345] dark:text-slate-300">
-                      <span>{formatLanguageLabel(resumeBook.primaryLanguage)}</span>
+                      <span>
+                        {detectBookScriptSummary(
+                          resumeBook.rawText,
+                          resumeBook.primaryLanguage
+                        )}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono-tabular">
                         Page {(resumeBook.lastRead?.pageIndex || 0) + 1} of{" "}
@@ -816,57 +822,51 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {/* Saved Books / Bookmarks Section with Compact Tabs */}
             <section className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap max-w-full">
                   <div
                     role="tablist"
                     aria-label="Library sections"
-                    className="inline-flex items-center gap-1 p-1 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20]"
+                    className="inline-flex items-center gap-1 p-1 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] max-w-full overflow-x-auto desk-scroll"
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={filterLang === "all"}
-                      onClick={() => setFilterLang("all")}
-                      className={`min-h-[36px] px-3.5 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors ${
-                        filterLang === "all"
-                          ? "bg-[#E5F463] text-[#14171A] shadow-xs"
-                          : "text-slate-600 dark:text-slate-300 hover:text-[#14171A] dark:hover:text-white"
-                      }`}
-                    >
-                      <span>All Books</span>
-                      <span
-                        className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full ${
-                          filterLang === "all"
-                            ? "bg-[#14171A] text-white"
-                            : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        {countsByTab.all}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={filterLang === "bookmarks"}
-                      onClick={() => setFilterLang("bookmarks")}
-                      className={`min-h-[36px] px-3.5 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors ${
-                        filterLang === "bookmarks"
-                          ? "bg-[#E5F463] text-[#14171A] shadow-xs"
-                          : "text-slate-600 dark:text-slate-300 hover:text-[#14171A] dark:hover:text-white"
-                      }`}
-                    >
-                      <span>Bookmarks</span>
-                      <span
-                        className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full ${
-                          filterLang === "bookmarks"
-                            ? "bg-[#14171A] text-white"
-                            : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        {countsByTab.bookmarks}
-                      </span>
-                    </button>
+                    {(
+                      [
+                        { id: "all", label: "All Books", count: countsByTab.all },
+                        ...(countsByTab.reading > 0
+                          ? [{ id: "reading" as const, label: "Reading", count: countsByTab.reading }]
+                          : []),
+                        ...(countsByTab.scanned > 0
+                          ? [{ id: "scanned" as const, label: "Scanned", count: countsByTab.scanned }]
+                          : []),
+                        { id: "bookmarks", label: "Bookmarks", count: countsByTab.bookmarks },
+                      ] as Array<{ id: LibraryFilterTab; label: string; count: number }>
+                    ).map((tab) => {
+                      const selected = filterLang === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          onClick={() => setFilterLang(tab.id)}
+                          className={`min-h-[36px] px-3 sm:px-3.5 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                            selected
+                              ? "bg-[#E5F463] text-[#14171A] shadow-xs"
+                              : "text-slate-600 dark:text-slate-300 hover:text-[#14171A] dark:hover:text-white"
+                          }`}
+                        >
+                          <span>{tab.label}</span>
+                          <span
+                            className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full ${
+                              selected
+                                ? "bg-[#14171A] text-white"
+                                : "bg-[#F3EFE5] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                            }`}
+                          >
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {searchQuery.trim() && (
@@ -985,7 +985,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                   Page {bm.pageNumber}
                                 </span>
                                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {formatLanguageLabel(bm.book.primaryLanguage)}
+                                  {detectBookScriptSummary(
+                                    bm.book.rawText,
+                                    bm.book.primaryLanguage
+                                  )}
                                 </span>
                               </div>
 
@@ -1067,7 +1070,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <thead>
                         <tr className="border-b border-[#E5E0D5] dark:border-slate-800 bg-[#F3EFE5]/85 dark:bg-[#181F2A] text-xs font-semibold text-slate-600 dark:text-slate-400">
                           <th className="py-3 px-4">Document</th>
-                          <th className="py-3 px-3">Language</th>
+                          <th className="py-3 px-3">Script Detection</th>
                           <th className="py-3 px-3">Type</th>
                           <th className="py-3 px-3 text-right">Pages</th>
                           <th className="py-3 px-3 text-right">Progress</th>
@@ -1116,26 +1119,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 </button>
                               </td>
                               <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                {onUpdateBook ? (
-                                  <select
-                                    aria-label={`Language for ${book.title}`}
-                                    value={book.primaryLanguage}
-                                    onChange={(e) =>
-                                      void handleChangeBookLanguage(
-                                        book,
-                                        e.target.value as LanguageCode
-                                      )
-                                    }
-                                    className="min-h-[32px] px-2.5 py-1 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white dark:bg-[#10151D] text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
-                                  >
-                                    {BOOK_LANGUAGE_OPTIONS.map((opt) => (
-                                      <option key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  formatLanguageLabel(book.primaryLanguage)
+                                {detectBookScriptSummary(
+                                  book.rawText,
+                                  book.primaryLanguage
                                 )}
                               </td>
                               <td className="py-2.5 px-3 text-xs uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
@@ -1260,7 +1246,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                             <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                               <span>
-                                {formatLanguageLabel(book.primaryLanguage)}
+                                {detectBookScriptSummary(
+                                  book.rawText,
+                                  book.primaryLanguage
+                                )}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="uppercase">{book.sourceType}</span>
@@ -1297,27 +1286,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             >
                               {progressPct > 0 ? "Continue" : "Open Book"}
                             </button>
-
-                            {onUpdateBook && (
-                              <select
-                                aria-label={`Language for ${book.title}`}
-                                title="Set book language for voice & font"
-                                value={book.primaryLanguage}
-                                onChange={(e) =>
-                                  void handleChangeBookLanguage(
-                                    book,
-                                    e.target.value as LanguageCode
-                                  )
-                                }
-                                className="min-h-[36px] max-w-[110px] px-2.5 py-1 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#10151D] text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
-                              >
-                                {BOOK_LANGUAGE_OPTIONS.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
                           </div>
 
                           {confirmDeleteId === book.id ? (
@@ -1414,7 +1382,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <form
             onSubmit={handlePasteSubmit}
-            className="w-full sm:max-w-xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-4 max-h-[90vh] flex flex-col"
+            className="w-full sm:max-w-xl bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-4 max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-1.5rem)] flex flex-col"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
@@ -1490,7 +1458,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-1.5rem)] overflow-y-auto"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             <VoiceDiagnosticView
@@ -1513,7 +1481,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[88vh] overflow-y-auto"
+            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-1.5rem)] overflow-y-auto"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             <SelfLearningPanel onBack={() => setShowLearningModal(false)} />
@@ -1574,7 +1542,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* Floating Dark Pill Dock on Mobile/Tablet (Bookworm-inspired) */}
       <nav
         aria-label="Quick workspace dock"
-        className="lg:hidden fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#22211E]/95 dark:bg-[#1A2026]/95 backdrop-blur-md text-white shadow-[0_12px_32px_rgba(20,23,26,0.28)] border border-white/10"
+        className="lg:hidden fixed bottom-[max(0.75rem,calc(env(safe-area-inset-bottom,0px)+0.5rem))] left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-1.5rem)] flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#22211E]/95 dark:bg-[#1A2026]/95 backdrop-blur-md text-white shadow-[0_12px_32px_rgba(20,23,26,0.28)] border border-white/10"
       >
         <button
           type="button"
@@ -1642,7 +1610,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 space-y-5"
+            className="w-full sm:max-w-md bg-[#FCFBF7] dark:bg-[#151A20] rounded-t-3xl sm:rounded-2xl border border-[#E5E0D5] dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-1.5rem)] overflow-y-auto space-y-5"
           >
             <div className="w-10 h-1.5 bg-[#D9D2C4] dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
 

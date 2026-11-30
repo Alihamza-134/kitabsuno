@@ -10,9 +10,13 @@
     --font-mono: "JetBrains Mono", ui-monospace, monospace;
   }
 
-  html {
+  html,
+  body {
     font-family: var(--font-ui);
     -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: contain;
+    overflow-x: clip;
+    max-width: 100%;
   }
 
   :focus-visible {

@@ -318,7 +318,7 @@ export default function App() {
 
   if (isLoadingLibrary) {
     return (
-      <div className="min-h-screen app-ambient-canvas flex flex-col items-center justify-center gap-3 text-[#14171A] dark:text-slate-200">
+      <div className="min-h-dvh app-ambient-canvas flex flex-col items-center justify-center gap-3 px-4 text-[#14171A] dark:text-slate-200">
         <BrandMark size={48} className="shadow-sm rounded-xl" />
         <div className="text-base font-bold tracking-tight">
           KitabSuno
