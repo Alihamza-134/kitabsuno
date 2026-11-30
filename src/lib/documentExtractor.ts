@@ -65,7 +65,7 @@ async function fetchJsonWithTimeout(
   }
 }
 
-type TesseractLangBundle = "urd+eng" | "ara+eng" | "eng";
+type TesseractLangBundle = "urd+eng" | "ara+eng" | "eng+urd";
 
 let tesseractWorkerPromise: Promise<import("tesseract.js").Worker> | null =
   null;
@@ -75,8 +75,63 @@ function resolveTesseractLangBundle(
   languageHint?: LanguageCode
 ): TesseractLangBundle {
   if (languageHint === "ar") return "ara+eng";
-  if (languageHint === "en") return "eng";
+  if (languageHint === "en") return "eng+urd";
   return "urd+eng";
+}
+
+const COMMON_ENGLISH_WORDS_RE =
+  /\b(?:the|and|for|that|this|with|from|are|was|were|have|has|not|but|you|your|can|will|all|one|two|book|page|chapter|author|islam|islamic|history|download|upload|urdu|arabic|english|reading|note|notes|part|volume|edition|published|copyright|gmail|library)\b/i;
+
+/**
+ * Detects classic OCR gibberish generated when an English/wrong script engine
+ * misreads Urdu Nastaliq or Arabic calligraphy into short Latin fragments
+ * (e.g. "el Su JAB ASU LL eho SF").
+ */
+export function isLikelyOcrGibberish(text: string): boolean {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return false;
+
+  const replacementCount = (trimmed.match(/[\uFFFD\uE000-\uF8FF]/g) || [])
+    .length;
+  if (replacementCount / trimmed.length > 0.08) return true;
+
+  const withoutUrls = trimmed
+    .replace(
+      /(?:https?:\/\/|www\.)\S+|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b[a-z0-9-]+\.(?:com|org|net|pk|in|edu|gov|info|io)\b/gi,
+      " "
+    )
+    .trim();
+
+  const arabicScriptCount = (
+    withoutUrls.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) ||
+    []
+  ).length;
+  if (arabicScriptCount >= 4) return false;
+
+  const latinWords = withoutUrls.match(/[A-Za-z]+/g) || [];
+  if (latinWords.length < 3) {
+    // Also catch long gibberish mixes like "l l / | _ i i y y"
+    const noiseTokens = trimmed.split(/\s+/).filter(Boolean);
+    const singleNoise = noiseTokens.filter(
+      (t) => t.length <= 2 && /^[^0-9\u0600-\u06FF]+$/.test(t)
+    ).length;
+    return noiseTokens.length >= 5 && singleNoise / noiseTokens.length >= 0.8;
+  }
+
+  const shortWords = latinWords.filter((w) => w.length <= 3).length;
+  const shortRatio = shortWords / latinWords.length;
+  const noVowelWords = latinWords.filter(
+    (w) => w.length >= 2 && !/[aeiouyAEIOUY]/.test(w)
+  ).length;
+  const noVowelRatio = noVowelWords / latinWords.length;
+  const avgLen =
+    latinWords.reduce((sum, w) => sum + w.length, 0) / latinWords.length;
+  const hasRealEnglishWord = COMMON_ENGLISH_WORDS_RE.test(withoutUrls);
+
+  if (!hasRealEnglishWord && avgLen <= 3.7 && (shortRatio >= 0.68 || noVowelRatio >= 0.34)) {
+    return true;
+  }
+  return false;
 }
 
 async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
@@ -119,42 +174,189 @@ function cleanTesseractOcrText(
     .map((block) => {
       let cleaned = block.replace(/\s+/g, " ").trim();
       if (langBundle === "urd+eng") {
-        // Prevent Tesseract from emitting stray Arabic-glyph forms on Urdu runs unless standalone Arabic word
+        // Standardize stray Arabic-glyph forms on Urdu runs
         cleaned = cleaned
           .replace(/\u064A/g, "\u06CC")
           .replace(/\u0643/g, "\u06A9");
+      } else if (langBundle === "ara+eng") {
+        cleaned = cleaned
+          .replace(/\u06CC/g, "\u064A")
+          .replace(/\u06A9/g, "\u0643");
       }
       return cleaned;
     })
     .filter((p) => {
       if (!p) return false;
+      if (isLikelyOcrGibberish(p)) return false;
       const letters = (p.match(/\p{L}/gu) || []).length;
       return letters >= 2 || /[\p{L}\p{N}]{2,}/u.test(p);
     });
+}
+
+function scoreTesseractCandidate(
+  paragraphs: string[],
+  confidence: number
+): number {
+  const joined = paragraphs.join(" ").trim();
+  if (!joined) return -100;
+  if (isLikelyOcrGibberish(joined)) return -80 + confidence * 0.1;
+
+  const rtlChars = (
+    joined.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) ||
+    []
+  ).length;
+  const strictUrduChars = (
+    joined.match(/[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698]/g) ||
+    []
+  ).length;
+  const tokens = joined.split(/\s+/).filter(Boolean);
+  const meaningfulTokens = tokens.filter((t) => t.length >= 2).length;
+  const singleCharNoise = tokens.filter(
+    (t) => t.length === 1 && !/[وIa0-9]/.test(t)
+  ).length;
+
+  return (
+    Math.min(100, Math.max(0, confidence)) +
+    Math.min(60, rtlChars * 0.45) +
+    Math.min(30, strictUrduChars * 2) +
+    Math.min(40, meaningfulTokens * 1.2) -
+    singleCharNoise * 4
+  );
+}
+
+async function preprocessDataUrlForTesseract(
+  imageDataUrl: string
+): Promise<string> {
+  if (typeof document === "undefined") return imageDataUrl;
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(imageDataUrl);
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      try {
+        // Upscale narrower scans so Nastaliq curves and dots are well separated
+        const maxAxis = Math.max(img.width, img.height);
+        const scale = maxAxis < 1600 ? Math.min(2.0, 1800 / Math.max(1, maxAxis)) : 1;
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) {
+          resolve(imageDataUrl);
+          return;
+        }
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        enhanceCanvasForOcr(canvas, { suppressWatermarks: true });
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve(imageDataUrl);
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+    img.src = imageDataUrl;
+  });
 }
 
 export async function runOnDeviceTesseractOcr(
   imageDataUrl: string,
   languageHint?: LanguageCode
 ): Promise<OcrApiResponse> {
-  const langBundle = resolveTesseractLangBundle(languageHint);
-  const worker = await getOnDeviceTesseractWorker(langBundle);
-  const {
-    data: { text },
-  } = await worker.recognize(imageDataUrl);
-  const rawParagraphs = cleanTesseractOcrText(text || "", langBundle);
-  const paragraphs = rawParagraphs.map((p) => ({
+  const preparedUrl = await preprocessDataUrlForTesseract(imageDataUrl);
+  const primaryBundle = resolveTesseractLangBundle(languageHint);
+
+  const runPass = async (bundle: TesseractLangBundle) => {
+    const worker = await getOnDeviceTesseractWorker(bundle);
+    const {
+      data: { text, confidence },
+    } = await worker.recognize(preparedUrl);
+    const rawText = text || "";
+    const rawParagraphs = cleanTesseractOcrText(rawText, bundle);
+    return {
+      bundle,
+      rawText,
+      confidence: Number.isFinite(confidence) ? confidence : 0,
+      rawParagraphs,
+      score: scoreTesseractCandidate(rawParagraphs, confidence || 0),
+    };
+  };
+
+  let best = await runPass(primaryBundle);
+  const hasRtlChars = /[\u0600-\u06FF]/.test(best.rawText);
+  const hasStrictUrdu =
+    /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698]/.test(
+      best.rawText
+    );
+
+  // Self-healing multi-script retry when the first model misreads Urdu/Arabic
+  const candidatesToTry: TesseractLangBundle[] = [];
+  if (
+    primaryBundle === "eng+urd" &&
+    (isLikelyOcrGibberish(best.rawText) || best.confidence < 62 || hasRtlChars)
+  ) {
+    candidatesToTry.push("urd+eng", "ara+eng");
+  } else if (
+    primaryBundle === "urd+eng" &&
+    (isLikelyOcrGibberish(best.rawText) ||
+      best.confidence < 60 ||
+      (hasRtlChars && !hasStrictUrdu) ||
+      best.rawParagraphs.length === 0)
+  ) {
+    candidatesToTry.push("ara+eng");
+  } else if (
+    primaryBundle === "ara+eng" &&
+    (isLikelyOcrGibberish(best.rawText) ||
+      best.confidence < 58 ||
+      hasStrictUrdu ||
+      best.rawParagraphs.length === 0)
+  ) {
+    candidatesToTry.push("urd+eng");
+  }
+
+  for (const altBundle of candidatesToTry) {
+    try {
+      const candidate = await runPass(altBundle);
+      if (candidate.score > best.score) {
+        best = candidate;
+      }
+    } catch {
+      // Ignore fallback pass failure and keep best result so far
+    }
+  }
+
+  const finalJoinedRaw = best.rawParagraphs.join("\n\n");
+  if (!finalJoinedRaw || isLikelyOcrGibberish(finalJoinedRaw)) {
+    return {
+      paragraphs: [],
+      detectedPrimaryLanguage: languageHint || "mixed",
+      notes:
+        "Complex Nastaliq/watermarked page could not be cleanly decoded offline. Connect a KitabSuno Server URL in Setup & Voices for Gemini Cloud Vision OCR.",
+    };
+  }
+
+  const effectiveHint: LanguageCode =
+    best.bundle === "ara+eng"
+      ? "ar"
+      : best.bundle === "urd+eng"
+        ? languageHint === "mixed" || !languageHint
+          ? "mixed"
+          : "ur"
+        : languageHint || "mixed";
+
+  const paragraphs = best.rawParagraphs.map((p) => ({
     text: applyLearnedOcrCorrections(p).text,
-    language: detectLanguage(p, languageHint),
+    language: detectLanguage(p, effectiveHint),
   }));
   const joined = paragraphs.map((p) => p.text).join("\n\n");
   return {
     paragraphs,
     detectedPrimaryLanguage: joined
-      ? detectLanguage(joined, languageHint)
-      : languageHint || "mixed",
+      ? detectLanguage(joined, effectiveHint)
+      : effectiveHint,
     notes:
-      "Scanned with On-Device OCR (for higher Nastaliq accuracy & full-book background scanning, link a KitabSuno server URL in Setup & Voices).",
+      "Scanned with On-Device OCR (for highest Urdu Nastaliq & watermarked page accuracy, connect your KitabSuno server URL in Setup & Voices).",
   };
 }
 
@@ -300,9 +502,13 @@ export async function rescanPageWithGemini(
  * Normalizes page luminance for OCR:
  * - Automatically detects dark-background / light-ink pages (e.g. white Nastaliq
  *   on dark green covers) and inverts them so OCR always sees dark ink on white.
- * - Stretches dynamic range and boosts contrast so delicate Nastaliq dots/nuqtas stand out.
+ * - When `suppressWatermarks` is enabled (for On-Device Tesseract), strips faint
+ *   patterned wallpapers and watermarks to pure white while sharpening dark ink.
  */
-function enhanceCanvasForOcr(canvas: HTMLCanvasElement): void {
+function enhanceCanvasForOcr(
+  canvas: HTMLCanvasElement,
+  options: { suppressWatermarks?: boolean } = {}
+): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return;
   const { width, height } = canvas;
@@ -362,13 +568,22 @@ function enhanceCanvasForOcr(canvas: HTMLCanvasElement): void {
   }
 
   const span = Math.max(24, highBound - lowBound);
-  const contrast = 1.38;
+  const suppressWatermarks = Boolean(options.suppressWatermarks);
+  const contrast = suppressWatermarks ? 1.65 : 1.38;
 
   for (let i = 0; i < d.length; i += 4) {
     let lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     if (shouldInvert) lum = 255 - lum;
-    let stretched = ((lum - lowBound) / span) * 255;
+    const stretched = ((lum - lowBound) / span) * 255;
     let adj = (stretched - 128) * contrast + 128;
+
+    // For Tesseract on light pages, softly drop faint background tiles/watermarks to pure white
+    if (suppressWatermarks && !shouldInvert && stretched >= 176) {
+      adj = 255;
+    } else if (suppressWatermarks && stretched <= 95) {
+      adj = Math.min(adj, stretched * 0.72);
+    }
+
     if (adj < 0) adj = 0;
     else if (adj > 255) adj = 255;
     d[i] = adj;
@@ -380,7 +595,7 @@ function enhanceCanvasForOcr(canvas: HTMLCanvasElement): void {
 
 function resizeImageDataUrl(
   file: File,
-  maxDim = 1400
+  maxDim = 1500
 ): Promise<{ originalDataUrl: string; ocrDataUrl: string }> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
@@ -410,10 +625,8 @@ function resizeImageDataUrl(
           ctx.fillStyle = "#FFFFFF";
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          const originalDataUrl = canvas.toDataURL("image/jpeg", 0.85);
-          enhanceCanvasForOcr(canvas);
-          const ocrDataUrl = canvas.toDataURL("image/jpeg", 0.76);
-          resolve({ originalDataUrl, ocrDataUrl });
+          const originalDataUrl = canvas.toDataURL("image/jpeg", 0.86);
+          resolve({ originalDataUrl, ocrDataUrl: originalDataUrl });
         } finally {
           canvas.width = 0;
           canvas.height = 0;
@@ -588,10 +801,10 @@ function reconstructPdfPageLines(items: TextItemLike[]): string {
 
 export async function renderPdfPageToDataUrl(
   page: pdfjsLib.PDFPageProxy,
-  maxWidth = 1680
+  maxWidth = 1780
 ): Promise<string> {
   const baseViewport = page.getViewport({ scale: 1.0 });
-  const targetScale = Math.min(2.0, Math.max(1.2, maxWidth / baseViewport.width));
+  const targetScale = Math.min(2.1, Math.max(1.25, maxWidth / baseViewport.width));
   const viewport = page.getViewport({ scale: targetScale });
 
   const canvas = document.createElement("canvas");
@@ -614,8 +827,7 @@ export async function renderPdfPageToDataUrl(
       background: "#FFFFFF",
     }).promise;
 
-    enhanceCanvasForOcr(canvas);
-    return canvas.toDataURL("image/jpeg", 0.76);
+    return canvas.toDataURL("image/jpeg", 0.82);
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -822,7 +1034,12 @@ export async function extractBookFromFile(
       .slice(0, 5)
       .map((p) => p.text)
       .join("\n\n");
-    const primaryLanguage = detectLanguage(previewText);
+    const hasScannedPages = pages.some((p) => p.isScanned);
+    const primaryLanguage: LanguageCode = previewText.trim()
+      ? detectLanguage(previewText, hasScannedPages ? "mixed" : undefined)
+      : hasScannedPages
+        ? "mixed"
+        : "en";
 
     return {
       id: bookId,
@@ -920,7 +1137,11 @@ export async function extractBookFromFile(
     .slice(0, 5)
     .map((p) => p.text)
     .join("\n\n");
-  const primaryLanguage = detectLanguage(previewText);
+  const primaryLanguage: LanguageCode = previewText.trim()
+    ? detectLanguage(previewText)
+    : sourceType === "image"
+      ? "mixed"
+      : "en";
 
   return {
     id: bookId,

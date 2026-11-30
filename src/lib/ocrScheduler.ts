@@ -9,6 +9,7 @@ import {
   callGeminiOcrBatch,
   findRepeatingWatermarkPageNumbers,
   hasUrlOrDomain,
+  isLikelyOcrGibberish,
   isSparseOrWatermarkText,
   pageHasEmbeddedImage,
   renderPdfPageToDataUrl,
@@ -68,7 +69,6 @@ export class PdfOcrScheduler {
     }
   };
 
-  private bookTitle: string;
   private bookLanguageHint: LanguageCode;
 
   constructor(
@@ -77,8 +77,22 @@ export class PdfOcrScheduler {
     callbacks: OcrSchedulerCallbacks
   ) {
     this.bookId = book.id;
-    this.bookTitle = book.title;
-    this.bookLanguageHint = detectLanguage(book.title, book.primaryLanguage);
+    // Never infer "en" from a Romanized/English PDF filename on a scanned Urdu/Arabic book
+    const titleHasRtl = /[\u0600-\u06FF]/.test(book.title || "");
+    const hasCleanDigitalPages = book.pages.some(
+      (p) =>
+        !p.isScanned &&
+        p.ocrStatus === "done" &&
+        (p.text || "").trim().length > 80 &&
+        !isLikelyOcrGibberish(p.text || "")
+    );
+    this.bookLanguageHint = titleHasRtl
+      ? detectLanguage(book.title, book.primaryLanguage)
+      : hasCleanDigitalPages
+        ? book.primaryLanguage
+        : book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
+          ? book.primaryLanguage
+          : "mixed";
     this.pages = [...book.pages];
     this.speedMode = speedMode;
     this.callbacks = callbacks;
@@ -89,14 +103,20 @@ export class PdfOcrScheduler {
 
   private getPreferredOcrLanguage(): LanguageCode {
     const sample = this.pages
-      .filter((p) => p.ocrStatus === "done" && p.text && !p.text.startsWith("["))
+      .filter(
+        (p) =>
+          p.ocrStatus === "done" &&
+          p.text &&
+          !p.text.startsWith("[") &&
+          !isLikelyOcrGibberish(p.text)
+      )
       .slice(0, 4)
       .map((p) => p.text)
       .join("\n");
     if (sample.trim().length >= 40) {
       return detectLanguage(sample, this.bookLanguageHint);
     }
-    return detectLanguage(this.bookTitle, this.bookLanguageHint);
+    return this.bookLanguageHint;
   }
 
   public setSpeedMode(mode: "fast" | "accurate"): void {
@@ -229,6 +249,12 @@ export class PdfOcrScheduler {
       const text =
         ocr.paragraphs.map((p) => p.text).join("\n\n") ||
         "[No readable text detected on this page]";
+      const isReadable =
+        !text.startsWith("[") && !isLikelyOcrGibberish(text) && text.trim().length > 0;
+      const detectedLang = isReadable ? detectLanguage(text) : undefined;
+      if (detectedLang === "ur" || detectedLang === "ar") {
+        this.bookLanguageHint = detectedLang;
+      }
       const donePage: BookPage = {
         ...target,
         text,
@@ -237,11 +263,7 @@ export class PdfOcrScheduler {
       };
       const donePatch = new Map<number, BookPage>([[pageNumber, donePage]]);
       this.applyLocalPatch(donePatch);
-      await updateBookPagesPatch(
-        this.bookId,
-        donePatch,
-        detectLanguage(text)
-      );
+      await updateBookPagesPatch(this.bookId, donePatch, detectedLang);
       this.errorMessage = ocr.notes ? ocr.notes : null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "OCR error";
@@ -271,16 +293,29 @@ export class PdfOcrScheduler {
   }
 
   private async repairMisclassifiedWatermarkPages(): Promise<void> {
-    const candidates = this.pages.filter(
+    const digitalCandidates = this.pages.filter(
       (p) => !p.isScanned && p.ocrStatus === "done"
     );
-    if (candidates.length === 0) return;
+    const poisonedScannedCandidates = this.pages.filter(
+      (p) =>
+        p.isScanned &&
+        p.ocrStatus === "done" &&
+        Boolean(p.text) &&
+        isLikelyOcrGibberish(p.text)
+    );
+    if (digitalCandidates.length === 0 && poisonedScannedCandidates.length === 0) {
+      return;
+    }
 
     const repeatingPages = findRepeatingWatermarkPageNumbers(this.pages);
     const toRepair = new Set<number>();
     const urlCheckCandidates: BookPage[] = [];
 
-    for (const p of candidates) {
+    for (const p of poisonedScannedCandidates) {
+      toRepair.add(p.pageNumber);
+    }
+
+    for (const p of digitalCandidates) {
       if (isSparseOrWatermarkText(p.text) || repeatingPages.has(p.pageNumber)) {
         toRepair.add(p.pageNumber);
       } else if (hasUrlOrDomain(p.text)) {
@@ -328,9 +363,17 @@ export class PdfOcrScheduler {
       }
     }
 
+    if (poisonedScannedCandidates.length > 0 && this.bookLanguageHint === "en") {
+      this.bookLanguageHint = "mixed";
+    }
+
     this.applyLocalPatch(repairPatch);
     try {
-      await updateBookPagesPatch(this.bookId, repairPatch);
+      await updateBookPagesPatch(
+        this.bookId,
+        repairPatch,
+        poisonedScannedCandidates.length > 0 ? "mixed" : undefined
+      );
     } catch {
       // Non-fatal persistence error
     }

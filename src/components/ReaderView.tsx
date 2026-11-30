@@ -68,7 +68,10 @@ import {
   previewAiVoice,
 } from "../lib/ttsEngine";
 import { ALL_AI_VOICES, type AiVoiceOption } from "../lib/aiVoices";
-import { rescanPageWithGemini } from "../lib/documentExtractor";
+import {
+  isLikelyOcrGibberish,
+  rescanPageWithGemini,
+} from "../lib/documentExtractor";
 import { PdfOcrScheduler } from "../lib/ocrScheduler";
 import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
 import { useOnlineStatus } from "../lib/usePwa";
@@ -961,10 +964,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setRescanningPageIdx(pageIdx);
     setEditError(null);
     try {
+      const cleanSample = localPages
+        .filter(
+          (p) =>
+            p.ocrStatus === "done" &&
+            p.text &&
+            !p.text.startsWith("[") &&
+            !isLikelyOcrGibberish(p.text)
+        )
+        .slice(0, 4)
+        .map((p) => p.text)
+        .join("\n");
+      const rescanHint =
+        cleanSample.trim().length >= 40
+          ? detectLanguage(cleanSample, book.primaryLanguage)
+          : book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
+            ? book.primaryLanguage
+            : "mixed";
       const res = await rescanPageWithGemini(
         previewUrl,
         page.pageNumber,
-        detectLanguage(book.title, book.primaryLanguage)
+        rescanHint
       );
       setEditedPages((prev) =>
         prev.map((p, idx) =>

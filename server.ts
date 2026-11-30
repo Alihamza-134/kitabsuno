@@ -113,13 +113,13 @@ const OCR_SYSTEM_INSTRUCTION = [
   "You are a high-speed, precision multilingual book OCR engine for Urdu (Nastaliq and Naskh), Arabic, and English.",
   "Transcribe EVERY readable line of the main page content in exact natural reading order from top to bottom, preserving clean paragraph breaks.",
   "Rules:",
-  "1. Urdu: preserve authentic Urdu characters (ٹ ڈ ڑ ں ے ہ ھ گ چ پ ژ ک ی ۔ ، ؟) for Urdu text.",
-  "2. Arabic: whenever a paragraph, heading, Quranic verse, Hadith, salawat, or dua is in Arabic (even inside an Urdu book), write it using authentic Arabic Unicode letters (ه ي ك ة ى — NOT Urdu ہ ی ک ے) and preserve all visible Arabic diacritics (َ ِ ُ ً ٍ ٌ ْ ّ). Tag Arabic paragraphs with language 'ar'.",
+  "1. Urdu: preserve authentic Urdu characters (ٹ ڈ ڑ ں ے ہ ھ گ چ پ ژ ک ی ۔ ، ؟) for Urdu text, including faint Nastaliq nuqtas/dots and inline English words (e.g., Download, Upload, PDF) in their exact place.",
+  "2. Arabic: whenever a paragraph, heading, header banner, Quranic verse, Hadith, salawat, or dua is in Arabic (even inside an Urdu book), write it using authentic Arabic Unicode letters (ه ي ك ة ى — NOT Urdu ہ ی ک ے) and preserve all visible Arabic diacritics (َ ِ ُ ً ٍ ٌ ْ ّ). Tag Arabic paragraphs with language 'ar'.",
   "3. English: join hyphenated line-breaks cleanly.",
   "4. Reading order: RTL for Urdu/Arabic, LTR for English. Join wrapped lines within a paragraph with a single space.",
-  "5. Omit decorative borders, isolated running page numbers, and website watermark headers/footers or URLs (e.g. www.KitaboSunnat.com, archive.org) so they do not interrupt reading.",
-  "6. Never stop after reading a top header or watermark — always transcribe the full page body including titles, Bismillah, author lines, and all paragraphs.",
-  "7. Never summarize, translate, or invent words.",
+  "5. Ignore patterned background textures, faint diagonal/center watermarks (e.g., ISLAMIC, library stamps), decorative borders, isolated running page numbers, and repeated website URL/email stamps (e.g., www.KitaboSunnat.com) unless no other readable body text exists on the page.",
+  "6. Handle white or colored text inside dark/colored banners and badges just as carefully as dark ink on light paper; never stop after a top banner — transcribe the complete page body.",
+  "7. Never summarize, translate, or invent words or random Latin letters for illegible Urdu calligraphy.",
   "8. If the page or image is blank, decorative only, or contains no readable text, return an empty paragraphs array ([]) and do not guess or invent text.",
 ].join("\n");
 
@@ -127,11 +127,13 @@ function getOcrModelConfig(speedMode: "fast" | "accurate" = "fast") {
   if (speedMode === "accurate") {
     return {
       model: "gemini-4-hydrogen",
+      fallbackModel: "gemini-3.1-flash-lite",
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     };
   }
   return {
-    model: "gemini-3.1-flash-lite",
+    model: "gemini-4-hydrogen",
+    fallbackModel: "gemini-3.1-flash-lite",
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   };
 }
@@ -805,50 +807,63 @@ async function startServer() {
       const ai = getGeminiClient();
       const effectiveMode =
         speedMode || (focusMode === "nastaliq_strict" ? "accurate" : "fast");
-      const { model, thinkingConfig } = getOcrModelConfig(effectiveMode);
+      const { model, fallbackModel, thinkingConfig } =
+        getOcrModelConfig(effectiveMode);
 
       const promptText = `Transcribe only the text visibly printed in this image${pageHint ? ` (${pageHint})` : ""} into ordered paragraphs with language labels. If the page is blank or has no legible text, return an empty paragraphs array [].`;
 
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: safeMime,
-                  data: cleanBase64,
-                },
-              },
-              { text: promptText },
-            ],
-          },
-          config: {
-            systemInstruction: OCR_SYSTEM_INSTRUCTION,
-            thinkingConfig,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                detectedPrimaryLanguage: { type: Type.STRING },
-                paragraphs: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: { type: Type.STRING },
-                      language: { type: Type.STRING },
-                    },
-                    required: ["text", "language"],
+      const runSingleOcr = (selectedModel: string) =>
+        withRetry(() =>
+          ai.models.generateContent({
+            model: selectedModel,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: safeMime,
+                    data: cleanBase64,
                   },
                 },
-                notes: { type: Type.STRING },
-              },
-              required: ["detectedPrimaryLanguage", "paragraphs"],
+                { text: promptText },
+              ],
             },
-          },
-        })
-      );
+            config: {
+              systemInstruction: OCR_SYSTEM_INSTRUCTION,
+              thinkingConfig,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  detectedPrimaryLanguage: { type: Type.STRING },
+                  paragraphs: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        text: { type: Type.STRING },
+                        language: { type: Type.STRING },
+                      },
+                      required: ["text", "language"],
+                    },
+                  },
+                  notes: { type: Type.STRING },
+                },
+                required: ["detectedPrimaryLanguage", "paragraphs"],
+              },
+            },
+          })
+        );
+
+      let response;
+      try {
+        response = await runSingleOcr(model);
+      } catch (primaryErr) {
+        if (isQuotaOrRateLimitError(primaryErr) && fallbackModel !== model) {
+          response = await runSingleOcr(fallbackModel);
+        } else {
+          throw primaryErr;
+        }
+      }
 
       const rawText = (response.text || "{}").trim();
       let parsed: OcrPayload;
@@ -906,7 +921,9 @@ async function startServer() {
       }
 
       const ai = getGeminiClient();
-      const { model, thinkingConfig } = getOcrModelConfig(speedMode || "fast");
+      const { model, fallbackModel, thinkingConfig } = getOcrModelConfig(
+        speedMode || "fast"
+      );
 
       const parts: Array<
         { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -954,49 +971,61 @@ async function startServer() {
         text: `Transcribe each page (${pageNums.join(", ")}) separately in order using only visibly printed text. If any page is blank or illegible, return paragraphs: [] for that pageNumber.`,
       });
 
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model,
-          contents: { parts },
-          config: {
-            systemInstruction: OCR_SYSTEM_INSTRUCTION,
-            thinkingConfig,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                results: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      pageNumber: { type: Type.INTEGER },
-                      detectedPrimaryLanguage: { type: Type.STRING },
-                      paragraphs: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            text: { type: Type.STRING },
-                            language: { type: Type.STRING },
+      const runBatchOcr = (selectedModel: string) =>
+        withRetry(() =>
+          ai.models.generateContent({
+            model: selectedModel,
+            contents: { parts },
+            config: {
+              systemInstruction: OCR_SYSTEM_INSTRUCTION,
+              thinkingConfig,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  results: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        pageNumber: { type: Type.INTEGER },
+                        detectedPrimaryLanguage: { type: Type.STRING },
+                        paragraphs: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              text: { type: Type.STRING },
+                              language: { type: Type.STRING },
+                            },
+                            required: ["text", "language"],
                           },
-                          required: ["text", "language"],
                         },
                       },
+                      required: [
+                        "pageNumber",
+                        "detectedPrimaryLanguage",
+                        "paragraphs",
+                      ],
                     },
-                    required: [
-                      "pageNumber",
-                      "detectedPrimaryLanguage",
-                      "paragraphs",
-                    ],
                   },
                 },
+                required: ["results"],
               },
-              required: ["results"],
             },
-          },
-        })
-      );
+          })
+        );
+
+      let response;
+      try {
+        response = await runBatchOcr(model);
+      } catch (primaryErr) {
+        if (isQuotaOrRateLimitError(primaryErr) && fallbackModel !== model) {
+          response = await runBatchOcr(fallbackModel);
+        } else {
+          throw primaryErr;
+        }
+      }
 
       const rawText = (response.text || "{}").trim();
       let parsed: {
