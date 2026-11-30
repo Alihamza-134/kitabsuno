@@ -961,7 +961,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setRescanningPageIdx(pageIdx);
     setEditError(null);
     try {
-      const res = await rescanPageWithGemini(previewUrl, page.pageNumber);
+      const res = await rescanPageWithGemini(
+        previewUrl,
+        page.pageNumber,
+        detectLanguage(book.title, book.primaryLanguage)
+      );
       setEditedPages((prev) =>
         prev.map((p, idx) =>
           idx === pageIdx

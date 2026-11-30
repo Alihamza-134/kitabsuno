@@ -207,13 +207,38 @@ const DEEP_MALE_VOICES = new Set([
 
 const STRICT_URDU_RE =
   /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698\u06D3]/;
-const ARABIC_SPECIFIC_CHAR_RE =
-  /[\u0629\u0649\u064A\u0643\u0647\u0623\u0625\u0624\u064B-\u0652\u0670]/;
+const PURE_ARABIC_MARKER_RE =
+  /[\u0629\u0649\u0623\u0625\u0624\u064B\u064C\u064D\u0670]/g;
 const ARABIC_DIACRITIC_RE = /[\u064B-\u0652\u0670]/g;
 const URDU_WORD_RE =
-  /(?:^|[\s،۔؟!()«»"':])(کے|کی|کا|کو|سے|میں|پر|نے|اور|یہ|وہ|ہے|ہیں|تھا|تھی|تھے|ہو|گا|گی|گے|کر|کہ|نہیں|بھی|تک|جب|اب|جو|جس|جن|ہوتا|ہوتی|ہوتے|رہا|رہی|رہے|گیا|گئی|گئے|والا|والے|والی|لیے|دیا|سکتے|کرتی|کرتا|از|ڈاکٹر|سیکرٹری|لیکن|کیونکہ|تاکہ|اگر|مگر|اپنے|اپنی|اپنا)(?=$|[\s،۔؟!()«»"':])/g;
+  /(?:^|[\s،۔؟!()«»"':])(کے|کی|کا|کو|سے|میں|پر|نے|اور|یہ|وہ|ہے|ہیں|تھا|تھی|تھے|ہو|ہوا|ہوئی|ہوئے|گا|گی|گے|کر|کرتا|کرتی|کرتے|کرنا|کرنے|کیا|کیے|کہ|نہیں|بھی|تک|جب|اب|جو|جس|جن|ہوتا|ہوتی|ہوتے|رہا|رہی|رہے|گیا|گئی|گئے|والا|والے|والی|لیے|لئے|دیا|دے|لیا|سکتے|سکتا|سکتی|چاہیے|چاہئے|چکا|چکی|چکے|از|ڈاکٹر|سیکرٹری|لیکن|کیونکہ|تاکہ|اگر|مگر|اپنے|اپنی|اپنا|ہمارے|ہماری|ہمارا|انھوں|انہوں|اس|ان|بہت|زیادہ|کچھ|کوئی|کسی|سب|پاس|ساتھ|دوران|بارے|مطابق|ذریعے|علاوہ|بغیر|پھر|کیوں|کیسے|کہاں|کون|گزار|بنا|بنی|بنے)(?=$|[\s،۔؟!()«»"':])/g;
 const ARABIC_WORD_RE =
-  /(?:^|[\s،۔؟!()«»"':])(بسم|اللہ|الله|للہ|لله|الرحمن|الرحيم|الرحیم|الحمد|رب|الذي|الذی|التي|التی|أشهد|أشہد|اشہد|محمدا|عبدہ|عبده|رسولہ|رسوله|وصفیہ|وخلیلہ|علیہ|عليه|وسلم|صلى|تعالى|رضي|رحمه|وحدہ|وحده|لاشریک|لاشريك|الصالحات|العالمين|العالمین|إنما|الأعمال|بالنيات|سبحان|السلام|عليكم|علیکم|وبركاته|أعوذ|بالله|الشيطان|الرجيم|الرجیم|صدق|العظيم|العظیم|بنعمته|تتم|أدى|الرسالة|وبلغ|الأمانة|ونصح|الأمة|فصلى|تسليما|كثيرا|کثیرا|الہ|إله)(?=$|[\s،۔؟!()«»"':])/g;
+  /(?:^|[\s،۔؟!()«»"':])(بسم|اللہ|الله|للہ|لله|الرحمن|الرحيم|الرحیم|الحمد|رب|الذي|الذی|التي|التی|الذين|الذین|أشهد|أشہد|اشہد|محمدا|عبدہ|عبده|رسولہ|رسوله|رسول|نبي|نبی|النبي|النبی|وصفیہ|وخلیلہ|علیہ|عليه|عليهم|عليها|وسلم|صلى|تعالى|سبحانه|عز|وجل|تبارك|اللهم|آمين|آمیں|رضي|رحمه|وحدہ|وحده|لاشریک|لاشريك|الصالحات|العالمين|العالمین|إنما|الأعمال|بالنيات|سبحان|السلام|عليكم|علیکم|وبركاته|أعوذ|بالله|الشيطان|الرجيم|الرجیم|صدق|العظيم|العظیم|بنعمته|تتم|أدى|الرسالة|وبلغ|الأمانة|ونصح|الأمة|فصلى|تسليما|كثيرا|کثیرا|الہ|إله|في|من|عن|إلى|على|أن|إن|هذا|هذه|ذلك|تلك|كان|كانت|قال|قالت|يقول|حدثنا|أخبرنا|عنه|عنها|عنهم|أجمعين|يا|أيها|آمنوا|وهو|وهي|لهم|منهم|فيها|منها|بين|عند|مع|بعد|قبل|تحت|فوق|إذ|إذا|ثم|أو|بل|لكن|حتى|سوى|لدى|متى|بلى|أولى|أخرى|نحن|أنتم|ليس|ليست|ما|لا|لم|لن|قد)(?=$|[\s،۔؟!()«»"':])/g;
+
+function normalizeToUrduCheckForm(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/\u200C/g, " ")
+    .replace(/[\u200B\u200D\u200E\u200F\u202A-\u202E\uFEFF\u0640]/g, "")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/\u064A/g, "\u06CC")
+    .replace(/\u0649/g, "\u06CC")
+    .replace(/\u0643/g, "\u06A9")
+    .replace(/\u0647/g, "\u06C1")
+    .replace(/\u0629/g, "\u06C3");
+}
+
+function normalizeToArabicCheckForm(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/\u200C/g, " ")
+    .replace(/[\u200B\u200D\u200E\u200F\u202A-\u202E\uFEFF\u0640]/g, "")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/\u06A9/g, "\u0643")
+    .replace(/[\u06C1\u06BE]/g, "\u0647")
+    .replace(/\u06C3/g, "\u0629")
+    .replace(/[\u06CC\u06D2]/g, "\u064A");
+}
 
 const ALIF_MAQSURA_WORDS = new Set([
   "على",
@@ -258,6 +283,9 @@ const ALIF_MAQSURA_WORDS = new Set([
 
 function normalizeArabicForTts(text: string): string {
   let out = text
+    .normalize("NFKC")
+    .replace(/\u200C/g, " ")
+    .replace(/[\u200B\u200D\u200E\u200F\u202A-\u202E\uFEFF\u0640]/g, "")
     .replace(/\uFDFA/g, "صلى الله عليه وسلم")
     .replace(/\u0612/g, "رحمه الله")
     .replace(/\u0613/g, "رضي الله عنه")
@@ -281,10 +309,15 @@ function normalizeArabicForTts(text: string): string {
 
 function normalizeUrduForTts(text: string): string {
   return text
+    .normalize("NFKC")
+    .replace(/\u200C/g, " ")
+    .replace(/[\u200B\u200D\u200E\u200F\u202A-\u202E\uFEFF\u0640]/g, "")
     .replace(/\uFDFA/g, "صلی اللہ علیہ وسلم")
     .replace(/\u0612/g, "رحمہ اللہ")
     .replace(/\u0613/g, "رضی اللہ عنہ")
     .replace(/\u0610/g, "علیہ السلام")
+    .replace(/\u064A/g, "\u06CC")
+    .replace(/\u0643/g, "\u06A9")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -293,23 +326,32 @@ function classifyArabicScriptRun(
   text: string,
   hint?: "ur" | "ar" | "en"
 ): "ur" | "ar" {
+  const urForm = normalizeToUrduCheckForm(text);
+  const arForm = normalizeToArabicCheckForm(text);
   const strictHits = (text.match(new RegExp(STRICT_URDU_RE.source, "g")) || [])
     .length;
-  const urduWordHits = (text.match(URDU_WORD_RE) || []).length;
-  const arabicCharHits = (
-    text.match(new RegExp(ARABIC_SPECIFIC_CHAR_RE.source, "g")) || []
-  ).length;
-  const arabicWordHits = (text.match(ARABIC_WORD_RE) || []).length;
+  const urduWordHits = (urForm.match(URDU_WORD_RE) || []).length;
+  const pureArabicMarkers = (text.match(PURE_ARABIC_MARKER_RE) || []).length;
+  const harakatCount = (text.match(ARABIC_DIACRITIC_RE) || []).length;
+  const legacyArabicHits = (text.match(/[\u064A\u0643\u0647]/g) || []).length;
+  const arabicWordHits = (arForm.match(ARABIC_WORD_RE) || []).length;
 
-  if (strictHits > 0 || urduWordHits > 0) {
-    if (strictHits === 0 && arabicCharHits + arabicWordHits > urduWordHits * 2) {
-      return "ar";
-    }
-    return "ur";
-  }
-  if (arabicCharHits > 0 || arabicWordHits > 0) {
+  const urduScore = strictHits * 3 + urduWordHits * 4;
+  const denseHarakatBonus = harakatCount >= 4 ? Math.floor(harakatCount / 2) : 0;
+  const arabicScore =
+    arabicWordHits * 4 +
+    pureArabicMarkers * 2 +
+    denseHarakatBonus +
+    legacyArabicHits * 0.35;
+
+  if (urduScore > 0 && urduScore >= arabicScore) return "ur";
+  if (
+    arabicScore > urduScore &&
+    (arabicWordHits > 0 || pureArabicMarkers > 0 || denseHarakatBonus > 0)
+  ) {
     return "ar";
   }
+  if (strictHits > 0 || urduWordHits > 0) return "ur";
   if (hint === "ar") return "ar";
   if (hint === "ur") return "ur";
   return /[\u06C1\u06CC\u06A9]/.test(text) ? "ur" : "ar";
@@ -333,14 +375,19 @@ function splitArabicScriptIntoUrArSubsegments(
     if (clauseLang === "ur") {
       const tokens = clause.split(/\s+/).filter(Boolean);
       const tokenLangs: Array<"ur" | "ar" | "neutral"> = tokens.map((tok) => {
-        if (STRICT_URDU_RE.test(tok) || new RegExp(URDU_WORD_RE.source).test(` ${tok} `)) {
+        const urTok = normalizeToUrduCheckForm(tok);
+        const arTok = normalizeToArabicCheckForm(tok);
+        if (
+          STRICT_URDU_RE.test(tok) ||
+          new RegExp(URDU_WORD_RE.source).test(` ${urTok} `)
+        ) {
           return "ur";
         }
         const diacriticCount = (tok.match(ARABIC_DIACRITIC_RE) || []).length;
+        const hasPureArabic = new RegExp(PURE_ARABIC_MARKER_RE.source).test(tok);
         if (
-          diacriticCount >= 2 ||
-          ARABIC_SPECIFIC_CHAR_RE.test(tok) ||
-          new RegExp(ARABIC_WORD_RE.source).test(` ${tok} `)
+          new RegExp(ARABIC_WORD_RE.source).test(` ${arTok} `) ||
+          (diacriticCount >= 3 && hasPureArabic)
         ) {
           return "ar";
         }

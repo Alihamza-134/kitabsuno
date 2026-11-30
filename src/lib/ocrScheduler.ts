@@ -3,7 +3,7 @@ import {
   openPdfFromBlob,
   type ManagedPdfDocument,
 } from "./pdfConfig";
-import type { Book, BookPage } from "../types/book";
+import type { Book, BookPage, LanguageCode } from "../types/book";
 import {
   callGeminiOcr,
   callGeminiOcrBatch,
@@ -68,18 +68,35 @@ export class PdfOcrScheduler {
     }
   };
 
+  private bookTitle: string;
+  private bookLanguageHint: LanguageCode;
+
   constructor(
     book: Book,
     speedMode: "fast" | "accurate",
     callbacks: OcrSchedulerCallbacks
   ) {
     this.bookId = book.id;
+    this.bookTitle = book.title;
+    this.bookLanguageHint = detectLanguage(book.title, book.primaryLanguage);
     this.pages = [...book.pages];
     this.speedMode = speedMode;
     this.callbacks = callbacks;
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.handleOnlineBound);
     }
+  }
+
+  private getPreferredOcrLanguage(): LanguageCode {
+    const sample = this.pages
+      .filter((p) => p.ocrStatus === "done" && p.text && !p.text.startsWith("["))
+      .slice(0, 4)
+      .map((p) => p.text)
+      .join("\n");
+    if (sample.trim().length >= 40) {
+      return detectLanguage(sample, this.bookLanguageHint);
+    }
+    return detectLanguage(this.bookTitle, this.bookLanguageHint);
   }
 
   public setSpeedMode(mode: "fast" | "accurate"): void {
@@ -204,7 +221,8 @@ export class PdfOcrScheduler {
       const ocr = await callGeminiOcr(
         imageDataUrl,
         `Priority page ${pageNumber}`,
-        this.speedMode
+        this.speedMode,
+        this.getPreferredOcrLanguage()
       );
       if (this.destroyed) return;
 

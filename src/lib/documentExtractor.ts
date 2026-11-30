@@ -65,41 +65,94 @@ async function fetchJsonWithTimeout(
   }
 }
 
+type TesseractLangBundle = "urd+eng" | "ara+eng" | "eng";
+
 let tesseractWorkerPromise: Promise<import("tesseract.js").Worker> | null =
   null;
+let tesseractWorkerLang: TesseractLangBundle | null = null;
 
-async function getOnDeviceTesseractWorker() {
+function resolveTesseractLangBundle(
+  languageHint?: LanguageCode
+): TesseractLangBundle {
+  if (languageHint === "ar") return "ara+eng";
+  if (languageHint === "en") return "eng";
+  return "urd+eng";
+}
+
+async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
+  if (tesseractWorkerPromise && tesseractWorkerLang !== langBundle) {
+    try {
+      const prevWorker = await tesseractWorkerPromise;
+      await prevWorker.terminate();
+    } catch {
+      // Ignore cleanup errors
+    }
+    tesseractWorkerPromise = null;
+    tesseractWorkerLang = null;
+  }
+
   if (!tesseractWorkerPromise) {
+    tesseractWorkerLang = langBundle;
     tesseractWorkerPromise = (async () => {
       const { createWorker } = await import("tesseract.js");
-      return await createWorker("urd+ara+eng");
+      return await createWorker(langBundle);
     })().catch((err) => {
       tesseractWorkerPromise = null;
+      tesseractWorkerLang = null;
       throw err;
     });
   }
   return tesseractWorkerPromise;
 }
 
+function cleanTesseractOcrText(
+  rawText: string,
+  langBundle: TesseractLangBundle
+): string[] {
+  const normalized = (rawText || "")
+    .normalize("NFKC")
+    .replace(/\u200C/g, " ")
+    .replace(/[\u200B\u200D\u200E\u200F\u202A-\u202E\uFEFF\u0640]/g, "");
+
+  return normalized
+    .split(/\n{2,}/)
+    .map((block) => {
+      let cleaned = block.replace(/\s+/g, " ").trim();
+      if (langBundle === "urd+eng") {
+        // Prevent Tesseract from emitting stray Arabic-glyph forms on Urdu runs unless standalone Arabic word
+        cleaned = cleaned
+          .replace(/\u064A/g, "\u06CC")
+          .replace(/\u0643/g, "\u06A9");
+      }
+      return cleaned;
+    })
+    .filter((p) => {
+      if (!p) return false;
+      const letters = (p.match(/\p{L}/gu) || []).length;
+      return letters >= 2 || /[\p{L}\p{N}]{2,}/u.test(p);
+    });
+}
+
 export async function runOnDeviceTesseractOcr(
-  imageDataUrl: string
+  imageDataUrl: string,
+  languageHint?: LanguageCode
 ): Promise<OcrApiResponse> {
-  const worker = await getOnDeviceTesseractWorker();
+  const langBundle = resolveTesseractLangBundle(languageHint);
+  const worker = await getOnDeviceTesseractWorker(langBundle);
   const {
     data: { text },
   } = await worker.recognize(imageDataUrl);
-  const rawParagraphs = (text || "")
-    .split(/\n{2,}/)
-    .map((p) => p.replace(/\s+/g, " ").trim())
-    .filter((p) => p.length > 0 && /[\p{L}\p{N}]/u.test(p));
+  const rawParagraphs = cleanTesseractOcrText(text || "", langBundle);
   const paragraphs = rawParagraphs.map((p) => ({
     text: applyLearnedOcrCorrections(p).text,
-    language: detectLanguage(p),
+    language: detectLanguage(p, languageHint),
   }));
   const joined = paragraphs.map((p) => p.text).join("\n\n");
   return {
     paragraphs,
-    detectedPrimaryLanguage: joined ? detectLanguage(joined) : "mixed",
+    detectedPrimaryLanguage: joined
+      ? detectLanguage(joined, languageHint)
+      : languageHint || "mixed",
     notes:
       "Scanned with On-Device OCR (for higher Nastaliq accuracy & full-book background scanning, link a KitabSuno server URL in Setup & Voices).",
   };
@@ -108,7 +161,8 @@ export async function runOnDeviceTesseractOcr(
 export async function callGeminiOcr(
   imageDataUrl: string,
   pageHint?: string,
-  speedMode: "fast" | "accurate" = "fast"
+  speedMode: "fast" | "accurate" = "fast",
+  languageHint?: LanguageCode
 ): Promise<OcrApiResponse> {
   if (isStrictLocalPrivacyEnabled()) {
     throw new Error(
@@ -122,7 +176,7 @@ export async function callGeminiOcr(
   let resp: { ok: boolean; status: number; data: Record<string, unknown> };
   try {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
-      return await runOnDeviceTesseractOcr(imageDataUrl);
+      return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
     }
 
     resp = await fetchJsonWithTimeout(
@@ -138,7 +192,7 @@ export async function callGeminiOcr(
     );
   } catch (err) {
     if (err instanceof ApiHtmlFallbackError) {
-      return await runOnDeviceTesseractOcr(imageDataUrl);
+      return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
     }
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       throw new Error(
@@ -225,12 +279,14 @@ export async function callGeminiOcrBatch(
 
 export async function rescanPageWithGemini(
   imageDataUrl: string,
-  pageNumber: number
+  pageNumber: number,
+  languageHint?: LanguageCode
 ): Promise<{ text: string; notes?: string; language: LanguageCode }> {
   const result = await callGeminiOcr(
     imageDataUrl,
     `Page ${pageNumber} strict re-scan`,
-    "accurate"
+    "accurate",
+    languageHint
   );
   const text = result.paragraphs.map((p) => p.text).join("\n\n");
   return {
@@ -241,8 +297,10 @@ export async function rescanPageWithGemini(
 }
 
 /**
- * Converts canvas pixels to crisp high-contrast grayscale so Nastaliq/Arabic ink
- * stands out clearly while cutting JPEG payload size by ~60%.
+ * Normalizes page luminance for OCR:
+ * - Automatically detects dark-background / light-ink pages (e.g. white Nastaliq
+ *   on dark green covers) and inverts them so OCR always sees dark ink on white.
+ * - Stretches dynamic range and boosts contrast so delicate Nastaliq dots/nuqtas stand out.
  */
 function enhanceCanvasForOcr(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -250,10 +308,67 @@ function enhanceCanvasForOcr(canvas: HTMLCanvasElement): void {
   const { width, height } = canvas;
   const imgData = ctx.getImageData(0, 0, width, height);
   const d = imgData.data;
-  const contrast = 1.24;
+  const pixelCount = Math.floor(d.length / 4);
+  if (pixelCount === 0) return;
+
+  const hist = new Uint32Array(256);
   for (let i = 0; i < d.length; i += 4) {
-    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    let adj = (lum - 128) * contrast + 128;
+    const lum = Math.min(
+      255,
+      Math.max(0, Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]))
+    );
+    hist[lum]++;
+  }
+
+  // Find median luminance to detect dark-background pages (white text on green/black)
+  let cumulative = 0;
+  let medianLum = 128;
+  const halfPixels = pixelCount >> 1;
+  for (let b = 0; b < 256; b++) {
+    cumulative += hist[b];
+    if (cumulative >= halfPixels) {
+      medianLum = b;
+      break;
+    }
+  }
+  const shouldInvert = medianLum < 120;
+
+  // Determine 2% (dark ink) and 90% (paper background) bounds after optional inversion
+  const lowTarget = Math.max(1, Math.floor(pixelCount * 0.02));
+  const highTarget = Math.max(lowTarget + 1, Math.floor(pixelCount * 0.9));
+  let cumLow = 0;
+  let lowBound = 0;
+  let highBound = 255;
+
+  if (!shouldInvert) {
+    for (let b = 0; b < 256; b++) {
+      cumLow += hist[b];
+      if (lowBound === 0 && cumLow >= lowTarget) lowBound = b;
+      if (cumLow >= highTarget) {
+        highBound = b;
+        break;
+      }
+    }
+  } else {
+    for (let b = 255; b >= 0; b--) {
+      cumLow += hist[b];
+      const inv = 255 - b;
+      if (lowBound === 0 && cumLow >= lowTarget) lowBound = inv;
+      if (cumLow >= highTarget) {
+        highBound = inv;
+        break;
+      }
+    }
+  }
+
+  const span = Math.max(24, highBound - lowBound);
+  const contrast = 1.38;
+
+  for (let i = 0; i < d.length; i += 4) {
+    let lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    if (shouldInvert) lum = 255 - lum;
+    let stretched = ((lum - lowBound) / span) * 255;
+    let adj = (stretched - 128) * contrast + 128;
     if (adj < 0) adj = 0;
     else if (adj > 255) adj = 255;
     d[i] = adj;
@@ -473,7 +588,7 @@ function reconstructPdfPageLines(items: TextItemLike[]): string {
 
 export async function renderPdfPageToDataUrl(
   page: pdfjsLib.PDFPageProxy,
-  maxWidth = 1320
+  maxWidth = 1680
 ): Promise<string> {
   const baseViewport = page.getViewport({ scale: 1.0 });
   const targetScale = Math.min(2.0, Math.max(1.2, maxWidth / baseViewport.width));

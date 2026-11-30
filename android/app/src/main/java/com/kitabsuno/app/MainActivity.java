@@ -23,6 +23,8 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private TextToSpeech nativeTts;
     private volatile boolean ttsReady = false;
+    private volatile String lastAppliedLangTag = "";
+    private volatile float lastAppliedRate = -1f;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -215,8 +217,15 @@ public class MainActivity extends BridgeActivity {
             try {
                 float clampedRate = Math.max(0.5f, Math.min(2.5f, rate > 0 ? rate : 1.0f));
                 Locale targetLocale = resolveBestLocale(langTag);
-                nativeTts.setLanguage(targetLocale);
-                nativeTts.setSpeechRate(clampedRate);
+                String targetTag = targetLocale.toLanguageTag();
+                if (!targetTag.equals(lastAppliedLangTag)) {
+                    nativeTts.setLanguage(targetLocale);
+                    lastAppliedLangTag = targetTag;
+                }
+                if (Math.abs(clampedRate - lastAppliedRate) > 0.01f) {
+                    nativeTts.setSpeechRate(clampedRate);
+                    lastAppliedRate = clampedRate;
+                }
 
                 Bundle params = new Bundle();
                 params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId);
@@ -234,6 +243,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void stop() {
+            lastAppliedLangTag = "";
             if (nativeTts != null) {
                 try {
                     nativeTts.stop();

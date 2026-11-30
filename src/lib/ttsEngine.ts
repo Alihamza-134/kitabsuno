@@ -5,7 +5,10 @@ import type {
   SentenceChunk,
   TtsScriptSegment,
 } from "../types/book";
-import { sliceTtsSegmentsFromWord } from "./textProcessor";
+import {
+  buildDeviceTtsSegments,
+  sliceTtsSegmentsFromWord,
+} from "./textProcessor";
 import {
   isStrictLocalPrivacyEnabled,
   loadCachedTtsAudio,
@@ -860,11 +863,17 @@ export class HybridTtsController {
     }
 
     const voiceStatus = inspectDeviceVoices();
-    const taggedSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
+    const deviceSegments = buildDeviceTtsSegments(sentence, startWordIdx, {
+      hasArabicVoice: voiceStatus.hasArabicVoice,
+    });
+    if (deviceSegments.length === 0) {
+      this.advanceToNextSentence(activeToken);
+      return;
+    }
 
     // If any Urdu/Arabic segment has no listed OS voice and built-in app voice fallback is allowed,
     // seamlessly use App Built-in Voice when available, otherwise STILL try OS speechSynthesis with lang tag!
-    const hasMissingUrduArabic = taggedSegments.some(
+    const hasMissingUrduArabic = deviceSegments.some(
       (seg) =>
         (seg.language === "ur" || seg.language === "ar") &&
         !pickVoiceForLanguage(
@@ -889,11 +898,11 @@ export class HybridTtsController {
       return;
     }
 
-    // Multi-script sentence: speak each tagged segment sequentially with its native OS lang/voice
-    if (taggedSegments.length > 1) {
+    // Multi-script sentence: speak each coalesced segment sequentially with its native OS lang/voice
+    if (deviceSegments.length > 1) {
       const speakSegmentAt = (segIdx: number) => {
         if (activeToken !== this.runToken || !this.isPlaying) return;
-        const seg = taggedSegments[segIdx];
+        const seg = deviceSegments[segIdx];
         if (!seg) {
           this.advanceToNextSentence(activeToken);
           return;
@@ -967,19 +976,20 @@ export class HybridTtsController {
         utterance.onboundary = (event) => {
           if (activeToken !== this.runToken || !this.isPlaying) return;
           if (event.name && event.name !== "word") return;
-          const ratio = Math.min(
-            1,
-            (event.charIndex || 0) / Math.max(1, seg.text.length)
-          );
-          const targetWeight = segWeightStart + ratio * segTotalWeight;
-          const matched = segWords.find((w) => w.cumWeightEnd >= targetWeight);
-          if (matched) {
+          const charPos = Math.max(0, event.charIndex || 0);
+          const spanMatch =
+            seg.wordSpans.find(
+              (sp) => charPos >= sp.charStart && charPos <= sp.charEnd + 1
+            ) || seg.wordSpans.find((sp) => sp.charStart >= charPos);
+          if (spanMatch) {
             segBoundarySeen = true;
-            this.currentWordIdx = matched.wordIndexInSentence;
-            this.callbacks.onPositionChange(
-              this.currentSentenceIdx,
-              this.currentWordIdx
-            );
+            if (spanMatch.wordIndexInSentence !== this.currentWordIdx) {
+              this.currentWordIdx = spanMatch.wordIndexInSentence;
+              this.callbacks.onPositionChange(
+                this.currentSentenceIdx,
+                this.currentWordIdx
+              );
+            }
           }
         };
 
@@ -1025,22 +1035,15 @@ export class HybridTtsController {
       return;
     }
 
-    const activeLang = taggedSegments[0]?.language || sentence.language;
+    const singleSeg = deviceSegments[0];
+    const activeLang = singleSeg.language;
     const chosenVoice = pickVoiceForLanguage(
       activeLang,
       voiceStatus,
       this.settings.preferredVoices
     );
 
-    const utteranceText =
-      activeLang === "ar"
-        ? spokenText
-            .replace(/\u06A9/g, "\u0643")
-            .replace(/[\u06C1\u06BE]/g, "\u0647")
-            .replace(/\u06C3/g, "\u0629")
-            .replace(/[\u06CC\u06D2]/g, "\u064A")
-            .replace(/\u06D4/g, ".")
-        : spokenText;
+    const utteranceText = singleSeg.text;
 
     const utterance = new SpeechSynthesisUtterance(utteranceText);
     utterance.lang = chosenVoice?.lang || getBcp47ForLanguage(activeLang);
@@ -1050,7 +1053,6 @@ export class HybridTtsController {
     utterance.rate = this.settings.playbackRate;
 
     const startWord = sentence.words[startWordIdx];
-    const baseCharOffset = startWord ? startWord.charStart : 0;
     const baseWeightOffset = startWord ? startWord.cumWeightStart : 0;
     const remainingWeight = Math.max(
       0.5,
@@ -1099,18 +1101,15 @@ export class HybridTtsController {
       if (activeToken !== this.runToken || !this.isPlaying) return;
       if (event.name && event.name !== "word") return;
 
-      const globalChar = baseCharOffset + (event.charIndex || 0);
-      const matched =
-        sentence.words.find(
-          (w) =>
-            w.wordIndexInSentence >= startWordIdx &&
-            globalChar >= w.charStart &&
-            globalChar <= w.charEnd + 1
-        ) ||
-        sentence.words.find(
-          (w) =>
-            w.wordIndexInSentence >= startWordIdx && w.charStart >= globalChar
-        );
+      const charPos = Math.max(0, event.charIndex || 0);
+      const spanMatch =
+        singleSeg.wordSpans.find(
+          (sp) => charPos >= sp.charStart && charPos <= sp.charEnd + 1
+        ) || singleSeg.wordSpans.find((sp) => sp.charStart >= charPos);
+
+      const matched = spanMatch
+        ? sentence.words[spanMatch.wordIndexInSentence]
+        : undefined;
 
       if (matched) {
         this.boundaryObserved = true;
@@ -1475,15 +1474,17 @@ export class HybridTtsController {
       return;
     }
 
-    const taggedSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
-    if (taggedSegments.length === 0) {
+    const deviceSegments = buildDeviceTtsSegments(sentence, startWordIdx, {
+      hasArabicVoice: hasNativeAndroidTtsLanguage("ar"),
+    });
+    if (deviceSegments.length === 0) {
       this.advanceToNextSentence(activeToken);
       return;
     }
 
     const speakSegmentAt = (segIdx: number) => {
       if (activeToken !== this.runToken || !this.isPlaying) return;
-      const seg = taggedSegments[segIdx];
+      const seg = deviceSegments[segIdx];
       if (!seg) {
         this.advanceToNextSentence(activeToken);
         return;
@@ -1491,16 +1492,7 @@ export class HybridTtsController {
 
       const utterId = `ks_${activeToken}_${this.currentSentenceIdx}_${segIdx}_${Date.now()}`;
       this.activeNativeUtteranceId = utterId;
-
-      const spokenSegText =
-        seg.language === "ar"
-          ? seg.text
-              .replace(/\u06A9/g, "\u0643")
-              .replace(/[\u06C1\u06BE]/g, "\u0647")
-              .replace(/\u06C3/g, "\u0629")
-              .replace(/[\u06CC\u06D2]/g, "\u064A")
-              .replace(/\u06D4/g, ".")
-          : seg.text;
+      const spokenSegText = seg.text;
 
       const segWords = sentence.words.slice(
         seg.startWordIndex,
@@ -1565,27 +1557,30 @@ export class HybridTtsController {
         }
 
         if (ev.type === "range") {
-          const ratio = Math.min(
-            1,
-            Math.max(0, Number(ev.start || 0)) /
-              Math.max(1, spokenSegText.length)
-          );
-          const targetWeight = segWeightStart + ratio * segTotalWeight;
-          const matched = segWords.find((w) => w.cumWeightEnd >= targetWeight);
-          if (matched) {
+          const charPos = Math.max(0, Number(ev.start || 0));
+          const spanMatch =
+            seg.wordSpans.find(
+              (sp) => charPos >= sp.charStart && charPos <= sp.charEnd + 1
+            ) || seg.wordSpans.find((sp) => sp.charStart >= charPos);
+          if (spanMatch) {
             rangeSeen = true;
-            this.currentWordIdx = matched.wordIndexInSentence;
-            this.callbacks.onPositionChange(
-              this.currentSentenceIdx,
-              this.currentWordIdx
-            );
+            if (spanMatch.wordIndexInSentence !== this.currentWordIdx) {
+              this.currentWordIdx = spanMatch.wordIndexInSentence;
+              this.callbacks.onPositionChange(
+                this.currentSentenceIdx,
+                this.currentWordIdx
+              );
+            }
           }
         } else if (ev.type === "done") {
           this.clearTimers();
           if (this.activeNativeUtteranceId === utterId) {
             this.activeNativeUtteranceId = null;
           }
-          speakSegmentAt(segIdx + 1);
+          // Brief 25ms pause allows Android audio buffer drain before next utterance
+          window.setTimeout(() => {
+            speakSegmentAt(segIdx + 1);
+          }, 25);
         } else if (ev.type === "error") {
           this.clearTimers();
           if (this.activeNativeUtteranceId === utterId) {
