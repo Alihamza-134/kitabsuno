@@ -23,7 +23,103 @@ import {
   resolveApiUrl,
 } from "./apiClient";
 
-let serverTtsHtmlFallbackDetected = false;
+interface NativeAndroidTtsBridge {
+  isSupported?: () => boolean;
+  hasLanguage?: (langTag: string) => boolean;
+  getStatusJson?: () => string;
+  speak?: (
+    utteranceId: string,
+    text: string,
+    langTag: string,
+    rate: number
+  ) => boolean;
+  stop?: () => void;
+}
+
+interface NativeTtsEventPayload {
+  type?: "start" | "range" | "done" | "error";
+  utteranceId?: string;
+  start?: number;
+  end?: number;
+  message?: string;
+}
+
+let failedTtsApiUrl: string | null = null;
+let nativeTtsActiveListener: ((ev: NativeTtsEventPayload) => void) | null =
+  null;
+
+export function resetServerTtsFallbackCache(): void {
+  failedTtsApiUrl = null;
+}
+
+function getNativeAndroidTtsBridge(): NativeAndroidTtsBridge | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    KitabSunoNativeTts?: NativeAndroidTtsBridge;
+    __kitabsunoNativeTtsEvent?: (ev: NativeTtsEventPayload) => void;
+  };
+  if (w.KitabSunoNativeTts && !w.__kitabsunoNativeTtsEvent) {
+    w.__kitabsunoNativeTtsEvent = (ev: NativeTtsEventPayload) => {
+      nativeTtsActiveListener?.(ev);
+    };
+  }
+  return w.KitabSunoNativeTts || null;
+}
+
+export function isNativeAndroidTtsAvailable(): boolean {
+  const bridge = getNativeAndroidTtsBridge();
+  if (!bridge) return false;
+  try {
+    return typeof bridge.isSupported === "function"
+      ? Boolean(bridge.isSupported())
+      : true;
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeAndroidTtsStatus(): {
+  ready: boolean;
+  engine: string;
+  languages: string[];
+} {
+  const bridge = getNativeAndroidTtsBridge();
+  if (!bridge) return { ready: false, engine: "", languages: [] };
+  try {
+    if (typeof bridge.getStatusJson === "function") {
+      const parsed = JSON.parse(bridge.getStatusJson() || "{}") as {
+        ready?: boolean;
+        engine?: string;
+        languages?: string[];
+      };
+      return {
+        ready: Boolean(parsed.ready),
+        engine: String(parsed.engine || ""),
+        languages: Array.isArray(parsed.languages) ? parsed.languages : [],
+      };
+    }
+    return {
+      ready: Boolean(bridge.isSupported?.()),
+      engine: "Android TextToSpeech",
+      languages: [],
+    };
+  } catch {
+    return { ready: false, engine: "", languages: [] };
+  }
+}
+
+export function hasNativeAndroidTtsLanguage(lang: MonolingualCode): boolean {
+  const bridge = getNativeAndroidTtsBridge();
+  if (!bridge || !isNativeAndroidTtsAvailable()) return false;
+  try {
+    if (typeof bridge.hasLanguage === "function") {
+      return Boolean(bridge.hasLanguage(getBcp47ForLanguage(lang)));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // 44-byte silent WAV data URL used to synchronously unlock HTMLAudioElement on mobile taps
 const SILENT_WAV_DATA_URL =
@@ -95,14 +191,28 @@ export function inspectDeviceVoices(): DeviceVoiceStatus {
   const isAndroid = /Android/i.test(ua);
   const isIOS = /iPhone|iPad|iPod/i.test(ua);
 
+  const nativeStatus = getNativeAndroidTtsStatus();
+  const nativeHasUr =
+    nativeStatus.ready &&
+    (nativeStatus.languages.some((l) => l.toLowerCase().startsWith("ur")) ||
+      hasNativeAndroidTtsLanguage("ur"));
+  const nativeHasAr =
+    nativeStatus.ready &&
+    (nativeStatus.languages.some((l) => l.toLowerCase().startsWith("ar")) ||
+      hasNativeAndroidTtsLanguage("ar"));
+  const nativeHasEn =
+    nativeStatus.ready &&
+    (nativeStatus.languages.some((l) => l.toLowerCase().startsWith("en")) ||
+      hasNativeAndroidTtsLanguage("en"));
+
   return {
     urVoices,
     arVoices,
     enVoices,
     allVoices,
-    hasUrduVoice: urVoices.length > 0,
-    hasArabicVoice: arVoices.length > 0,
-    hasEnglishVoice: enVoices.length > 0,
+    hasUrduVoice: urVoices.length > 0 || nativeHasUr,
+    hasArabicVoice: arVoices.length > 0 || nativeHasAr,
+    hasEnglishVoice: enVoices.length > 0 || nativeHasEn,
     isAndroid,
     isIOS,
   };
@@ -245,7 +355,7 @@ async function fetchTtsAudioPayload(body: Record<string, unknown>): Promise<{
       throw new Error(data?.error || `App Voice failed (${response.status}).`);
     }
 
-    serverTtsHtmlFallbackDetected = false;
+    failedTtsApiUrl = null;
     return {
       bytes: base64ToUint8Array(data.audioBase64),
       mimeType: data.mimeType || "audio/mpeg",
@@ -253,7 +363,7 @@ async function fetchTtsAudioPayload(body: Record<string, unknown>): Promise<{
     };
   } catch (err) {
     if (err instanceof ApiHtmlFallbackError) {
-      serverTtsHtmlFallbackDetected = true;
+      failedTtsApiUrl = apiUrl;
     }
     throw err;
   } finally {
@@ -298,6 +408,7 @@ export class HybridTtsController {
   private rafId: number | null = null;
   private audioCache = new Map<string, CachedAudioEntry>();
   private pendingFetches = new Map<string, Promise<CachedAudioEntry>>();
+  private activeNativeUtteranceId: string | null = null;
 
   constructor(settings: ReaderSettings, callbacks: TtsCallbacks) {
     this.settings = settings;
@@ -586,6 +697,16 @@ export class HybridTtsController {
     this.isPlaying = false;
     this.clearTimers();
 
+    if (this.activeNativeUtteranceId) {
+      this.activeNativeUtteranceId = null;
+      nativeTtsActiveListener = null;
+      try {
+        getNativeAndroidTtsBridge()?.stop?.();
+      } catch {
+        // Ignore
+      }
+    }
+
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -697,6 +818,22 @@ export class HybridTtsController {
     const localOnly =
       Boolean(this.settings.strictLocalPrivacy) ||
       isStrictLocalPrivacyEnabled();
+
+    const browserVoicesNow = inspectDeviceVoices();
+    const shouldPreferNativeAndroid =
+      isNativeAndroidTtsAvailable() &&
+      (typeof window === "undefined" ||
+        !("speechSynthesis" in window) ||
+        (isNativeCapacitorApp() && browserVoicesNow.allVoices.length === 0));
+
+    if (shouldPreferNativeAndroid) {
+      this.speakWithNativeAndroidTts(
+        sentence,
+        startWordIdx,
+        activeToken
+      );
+      return;
+    }
 
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       if (allowCloudFallback && !localOnly) {
@@ -1084,10 +1221,11 @@ export class HybridTtsController {
         throw new Error("LOCAL_PRIVACY_NO_CLOUD");
       }
 
-      if (serverTtsHtmlFallbackDetected) {
+      const targetApiUrl = resolveApiUrl("/api/tts");
+      if (failedTtsApiUrl && failedTtsApiUrl === targetApiUrl) {
         throw new ApiHtmlFallbackError(
           isNativeCapacitorApp()
-            ? "Offline APK mode uses your device speech engine when no KitabSuno server URL is linked."
+            ? "Offline APK mode uses Android TextToSpeech when no KitabSuno server URL is linked."
             : "Built-in voice endpoint is unavailable here."
         );
       }
@@ -1323,6 +1461,170 @@ export class HybridTtsController {
     }
   }
 
+  private speakWithNativeAndroidTts(
+    sentence: SentenceChunk,
+    startWordIdx: number,
+    activeToken: number
+  ): void {
+    const bridge = getNativeAndroidTtsBridge();
+    if (!bridge || typeof bridge.speak !== "function" || !isNativeAndroidTtsAvailable()) {
+      this.callbacks.onNotice(
+        "Android speech engine is still initializing or disabled. Enable Google Speech Recognition & Synthesis in Android Settings."
+      );
+      this.stopInternal(true);
+      return;
+    }
+
+    const taggedSegments = sliceTtsSegmentsFromWord(sentence, startWordIdx);
+    if (taggedSegments.length === 0) {
+      this.advanceToNextSentence(activeToken);
+      return;
+    }
+
+    const speakSegmentAt = (segIdx: number) => {
+      if (activeToken !== this.runToken || !this.isPlaying) return;
+      const seg = taggedSegments[segIdx];
+      if (!seg) {
+        this.advanceToNextSentence(activeToken);
+        return;
+      }
+
+      const utterId = `ks_${activeToken}_${this.currentSentenceIdx}_${segIdx}_${Date.now()}`;
+      this.activeNativeUtteranceId = utterId;
+
+      const spokenSegText =
+        seg.language === "ar"
+          ? seg.text
+              .replace(/\u06A9/g, "\u0643")
+              .replace(/[\u06C1\u06BE]/g, "\u0647")
+              .replace(/\u06C3/g, "\u0629")
+              .replace(/[\u06CC\u06D2]/g, "\u064A")
+              .replace(/\u06D4/g, ".")
+          : seg.text;
+
+      const segWords = sentence.words.slice(
+        seg.startWordIndex,
+        seg.endWordIndex + 1
+      );
+      const firstSegWord = segWords[0];
+      const lastSegWord = segWords[segWords.length - 1];
+      const segWeightStart = firstSegWord ? firstSegWord.cumWeightStart : 0;
+      const segWeightEnd = lastSegWord
+        ? lastSegWord.cumWeightEnd
+        : segWeightStart + 1;
+      const segTotalWeight = Math.max(0.5, segWeightEnd - segWeightStart);
+      const segExpectedSec =
+        ((sentence.estimatedDurationSec *
+          (segTotalWeight / sentence.totalWeight)) /
+          (this.settings.playbackRate || 1)) *
+        this.calibrationFactor;
+
+      if (firstSegWord) {
+        this.currentWordIdx = firstSegWord.wordIndexInSentence;
+        this.callbacks.onPositionChange(
+          this.currentSentenceIdx,
+          this.currentWordIdx
+        );
+      }
+
+      let rangeSeen = false;
+      const segStartedAt = performance.now();
+
+      this.clearTimers();
+      this.fallbackTimer = window.setInterval(() => {
+        if (
+          activeToken !== this.runToken ||
+          !this.isPlaying ||
+          rangeSeen
+        ) {
+          return;
+        }
+        const elapsedSec = (performance.now() - segStartedAt) / 1000;
+        const ratio = Math.min(
+          0.98,
+          elapsedSec / Math.max(0.35, segExpectedSec)
+        );
+        const targetWeight = segWeightStart + ratio * segTotalWeight;
+        const matched = segWords.find((w) => w.cumWeightEnd >= targetWeight);
+        if (matched && matched.wordIndexInSentence !== this.currentWordIdx) {
+          this.currentWordIdx = matched.wordIndexInSentence;
+          this.callbacks.onPositionChange(
+            this.currentSentenceIdx,
+            this.currentWordIdx
+          );
+        }
+      }, 65);
+
+      nativeTtsActiveListener = (ev) => {
+        if (
+          activeToken !== this.runToken ||
+          !this.isPlaying ||
+          ev.utteranceId !== utterId
+        ) {
+          return;
+        }
+
+        if (ev.type === "range") {
+          const ratio = Math.min(
+            1,
+            Math.max(0, Number(ev.start || 0)) /
+              Math.max(1, spokenSegText.length)
+          );
+          const targetWeight = segWeightStart + ratio * segTotalWeight;
+          const matched = segWords.find((w) => w.cumWeightEnd >= targetWeight);
+          if (matched) {
+            rangeSeen = true;
+            this.currentWordIdx = matched.wordIndexInSentence;
+            this.callbacks.onPositionChange(
+              this.currentSentenceIdx,
+              this.currentWordIdx
+            );
+          }
+        } else if (ev.type === "done") {
+          this.clearTimers();
+          if (this.activeNativeUtteranceId === utterId) {
+            this.activeNativeUtteranceId = null;
+          }
+          speakSegmentAt(segIdx + 1);
+        } else if (ev.type === "error") {
+          this.clearTimers();
+          if (this.activeNativeUtteranceId === utterId) {
+            this.activeNativeUtteranceId = null;
+          }
+          const langLabel =
+            seg.language === "ur"
+              ? "Urdu"
+              : seg.language === "ar"
+                ? "Arabic"
+                : "English";
+          this.callbacks.onNotice(
+            `Android TTS could not speak ${langLabel}. Install ${langLabel} voice data in Android Settings -> Text-to-speech, or connect a KitabSuno server URL in Setup.`
+          );
+          this.stopInternal(true);
+        }
+      };
+
+      const ok = bridge.speak?.(
+        utterId,
+        spokenSegText,
+        getBcp47ForLanguage(seg.language),
+        this.settings.playbackRate || 1.0
+      );
+
+      if (!ok) {
+        this.clearTimers();
+        nativeTtsActiveListener = null;
+        this.activeNativeUtteranceId = null;
+        this.callbacks.onNotice(
+          "Could not start Android Text-to-Speech. Check Android Settings -> Language & input -> Text-to-speech output."
+        );
+        this.stopInternal(true);
+      }
+    };
+
+    speakSegmentAt(0);
+  }
+
   private fallbackToDeviceVoice(
     sentence: SentenceChunk,
     startWordIdx: number,
@@ -1332,8 +1634,9 @@ export class HybridTtsController {
   ): void {
     const hasSpeechApi =
       typeof window !== "undefined" && "speechSynthesis" in window;
+    const hasNativeAndroid = isNativeAndroidTtsAvailable();
 
-    if (hasSpeechApi) {
+    if (hasSpeechApi || hasNativeAndroid) {
       recordMistakeRecovery();
       const voiceStatus = inspectDeviceVoices();
       const hasExplicitOsVoice = Boolean(
@@ -1341,15 +1644,18 @@ export class HybridTtsController {
           sentence.language,
           voiceStatus,
           this.settings.preferredVoices
-        )
+        ) ||
+          (hasNativeAndroid && hasNativeAndroidTtsLanguage(sentence.language))
       );
       this.callbacks.onNotice(
         reason === "LOCAL_PRIVACY_NO_CLOUD"
           ? "Local-Only Privacy Mode: playing with your on-device voice."
           : reason === "API_HTML_FALLBACK"
-            ? isNativeCapacitorApp()
-              ? "Standing by on Device Voice — standalone APK uses your phone's TTS engine when not connected to the KitabSuno server."
-              : "Built-in voice server unavailable on this static host — switched automatically to Device Voice."
+            ? isNativeCapacitorApp() && hasNativeAndroid
+              ? "Using your Android phone's built-in Text-to-Speech engine offline."
+              : isNativeCapacitorApp()
+                ? "Standalone APK uses your phone's TTS engine when no KitabSuno server URL is linked."
+                : "Built-in voice server unavailable on this static host — switched automatically to Device Voice."
             : reason === "OFFLINE_NO_CACHED_AUDIO"
               ? hasExplicitOsVoice
                 ? "Offline mode: switched automatically to your local Device Voice."

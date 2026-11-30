@@ -28,7 +28,13 @@ import {
   type DeviceReadinessSnapshot,
 } from "../lib/deviceReadiness";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
-import { getBcp47ForLanguage, previewAiVoice } from "../lib/ttsEngine";
+import {
+  getBcp47ForLanguage,
+  isNativeAndroidTtsAvailable,
+  previewAiVoice,
+  resetServerTtsFallbackCache,
+} from "../lib/ttsEngine";
+import { isNativeCapacitorApp, parseJsonResponseSafely } from "../lib/apiClient";
 import { BrandMark } from "./BrandMark";
 
 interface DeviceSetupModalProps {
@@ -59,6 +65,15 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
     useState<MonolingualCode | null>(null);
   const [playingSampleLang, setPlayingSampleLang] =
     useState<MonolingualCode | null>(null);
+  const [apkServerUrl, setApkServerUrl] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return window.localStorage.getItem("kitabsuno_api_base_url") || "";
+    } catch {
+      return "";
+    }
+  });
+  const isNativeApk = isNativeCapacitorApp();
 
   const voicesSectionRef = useRef<HTMLElement | null>(null);
   const previewHandleRef = useRef<{ stop: () => void } | null>(null);
@@ -257,6 +272,49 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
   const handlePlaySample = (lang: MonolingualCode, sampleText: string) => {
     previewHandleRef.current?.stop();
     previewHandleRef.current = null;
+    const w = window as unknown as {
+      KitabSunoNativeTts?: {
+        isSupported?: () => boolean;
+        speak?: (
+          utteranceId: string,
+          text: string,
+          langTag: string,
+          rate: number
+        ) => boolean;
+        stop?: () => void;
+      };
+    };
+
+    if (
+      typeof window !== "undefined" &&
+      (!("speechSynthesis" in window) || isNativeApk) &&
+      isNativeAndroidTtsAvailable() &&
+      w.KitabSunoNativeTts?.speak
+    ) {
+      if (playingSampleLang === lang) {
+        w.KitabSunoNativeTts.stop?.();
+        setPlayingSampleLang(null);
+        return;
+      }
+      setPlayingSampleLang(lang);
+      const ok = w.KitabSunoNativeTts.speak(
+        `sample_${lang}_${Date.now()}`,
+        sampleText,
+        getBcp47ForLanguage(lang),
+        1.0
+      );
+      window.setTimeout(() => {
+        setPlayingSampleLang((curr) => (curr === lang ? null : curr));
+      }, 4500);
+      if (!ok) {
+        setPlayingSampleLang(null);
+        setStatusMessage(
+          `Enable ${lang.toUpperCase()} voice data in Android Settings -> Text-to-speech output.`
+        );
+      }
+      return;
+    }
+
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     const synth = window.speechSynthesis;
     if (playingSampleLang === lang) {
@@ -284,6 +342,44 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
     utter.onerror = () => setPlayingSampleLang(null);
     setPlayingSampleLang(lang);
     synth.speak(utter);
+  };
+
+  const handleSaveApkServerUrl = async () => {
+    const cleaned = apkServerUrl.trim().replace(/\/+$/, "");
+    if (!cleaned) {
+      try {
+        window.localStorage.removeItem("kitabsuno_api_base_url");
+      } catch {
+        // Ignore
+      }
+      resetServerTtsFallbackCache();
+      setStatusMessage("Cleared server link — APK will use local Android Text-to-Speech.");
+      return;
+    }
+    if (!/^https?:\/\/.+/i.test(cleaned)) {
+      setStatusMessage("Enter a valid https:// server URL (for example https://your-app.run.app).");
+      return;
+    }
+    setBusyAction("server-url");
+    try {
+      const res = await fetch(`${cleaned}/api/health`);
+      const data = await parseJsonResponseSafely<{ ok?: boolean }>(res, "Server");
+      if (!res.ok || !data?.ok) {
+        throw new Error("Server did not return a healthy KitabSuno /api/health response.");
+      }
+      window.localStorage.setItem("kitabsuno_api_base_url", cleaned);
+      setApkServerUrl(cleaned);
+      resetServerTtsFallbackCache();
+      setStatusMessage("Connected to KitabSuno server — Built-in App Voice and OCR are now active in this APK.");
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error
+          ? err.message
+          : "Could not reach that KitabSuno server URL."
+      );
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleRemindLater = () => {
@@ -380,6 +476,41 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
                 : "Allow All Recommended"}
             </button>
           </section>
+
+          {/* Optional Hosted Server Link (Standalone Android APK only) */}
+          {isNativeApk && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FAF8F2] dark:bg-[#0D1117] p-4 space-y-2.5">
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold">
+                  Android APK Server Link (Optional)
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Built-in Android Text-to-Speech plays offline automatically. To also use server OCR and Studio AI voices from this APK, enter your deployed KitabSuno server URL.
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  inputMode="url"
+                  value={apkServerUrl}
+                  onChange={(e) => setApkServerUrl(e.target.value)}
+                  placeholder="https://your-kitabsuno-server.run.app"
+                  aria-label="Hosted KitabSuno server URL"
+                  className="flex-1 min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-600/30"
+                />
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    void handleSaveApkServerUrl();
+                  }}
+                  className="min-h-[40px] px-4 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  {busyAction === "server-url" ? "Checking..." : "Connect Server"}
+                </button>
+              </div>
+            </section>
+          )}
 
           {/* Install Prompt if still in browser */}
           {!isInstalled && (isInstallable || isIOS) && (

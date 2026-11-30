@@ -1,5 +1,8 @@
 import type { Book, MonolingualCode } from "../types/book";
-import { inspectDeviceVoicesAsync } from "./ttsEngine";
+import {
+  hasNativeAndroidTtsLanguage,
+  inspectDeviceVoicesAsync,
+} from "./ttsEngine";
 
 export type DevicePlatform = "android" | "ios" | "windows" | "macos" | "linux";
 export type PermissionStateValue = "granted" | "denied" | "prompt" | "unsupported";
@@ -311,19 +314,27 @@ export async function getDeviceReadinessSnapshot(
   ];
 
   const languages: LanguageVoiceCheck[] = langSpecs.map((spec) => {
+    const nativeReady = hasNativeAndroidTtsLanguage(spec.code);
     const preferred =
       spec.voices.find((v) => v.name.toLowerCase().includes("google")) ||
       spec.voices.find((v) => v.localService) ||
       spec.voices[0] ||
       null;
+    const isInstalled = spec.voices.length > 0 || nativeReady;
     return {
       code: spec.code,
       label: spec.label,
       nativeLabel: spec.nativeLabel,
-      isInstalled: spec.voices.length > 0,
-      installedCount: spec.voices.length,
-      recommendedVoiceName: preferred ? preferred.name : null,
-      isLocalOfflineVoice: spec.voices.some((v) => v.localService),
+      isInstalled,
+      installedCount:
+        spec.voices.length > 0 ? spec.voices.length : nativeReady ? 1 : 0,
+      recommendedVoiceName: preferred
+        ? preferred.name
+        : nativeReady
+          ? "Android Native Text-to-Speech"
+          : null,
+      isLocalOfflineVoice:
+        spec.voices.some((v) => v.localService) || nativeReady,
       neededByBooksCount: countBooksUsing(spec.code),
       downloadSteps: getLanguageVoiceDownloadSteps(spec.code, platform),
       sampleText: spec.sampleText,
