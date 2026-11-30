@@ -23,6 +23,7 @@ import {
   ApiHtmlFallbackError,
   isNativeCapacitorApp,
   parseJsonResponseSafely,
+  probeBuiltinCloudServer,
   resolveApiUrl,
 } from "./apiClient";
 
@@ -334,6 +335,14 @@ async function fetchTtsAudioPayload(body: Record<string, unknown>): Promise<{
   mimeType: string;
   provider?: string;
 }> {
+  if (isNativeCapacitorApp()) {
+    const serverProbe = await probeBuiltinCloudServer();
+    if (!serverProbe.connected) {
+      throw new ApiHtmlFallbackError(
+        "Using your Android phone's built-in Text-to-Speech offline."
+      );
+    }
+  }
   const apiUrl = resolveApiUrl("/api/tts");
   const isCrossOrigin = apiUrl.startsWith("http");
   const controller = new AbortController();
@@ -1220,11 +1229,20 @@ export class HybridTtsController {
         throw new Error("LOCAL_PRIVACY_NO_CLOUD");
       }
 
+      if (isNativeCapacitorApp()) {
+        const serverProbe = await probeBuiltinCloudServer();
+        if (!serverProbe.connected) {
+          throw new ApiHtmlFallbackError(
+            "Using your Android phone's built-in Text-to-Speech offline."
+          );
+        }
+      }
+
       const targetApiUrl = resolveApiUrl("/api/tts");
       if (failedTtsApiUrl && failedTtsApiUrl === targetApiUrl) {
         throw new ApiHtmlFallbackError(
           isNativeCapacitorApp()
-            ? "Offline APK mode uses Android TextToSpeech when no KitabSuno server URL is linked."
+            ? "Using your Android phone's built-in Text-to-Speech offline."
             : "Built-in voice endpoint is unavailable here."
         );
       }
@@ -1593,7 +1611,7 @@ export class HybridTtsController {
                 ? "Arabic"
                 : "English";
           this.callbacks.onNotice(
-            `Android TTS could not speak ${langLabel}. Install ${langLabel} voice data in Android Settings -> Text-to-speech, or connect a KitabSuno server URL in Setup.`
+            `Android TTS could not speak ${langLabel}. Install ${langLabel} voice data in Android Settings -> Text-to-speech output.`
           );
           this.stopInternal(true);
         }
@@ -1647,9 +1665,9 @@ export class HybridTtsController {
           ? "Local-Only Privacy Mode: playing with your on-device voice."
           : reason === "API_HTML_FALLBACK"
             ? isNativeCapacitorApp() && hasNativeAndroid
-              ? "Using your Android phone's built-in Text-to-Speech engine offline."
+              ? "Playing with your Android phone's built-in Google Text-to-Speech."
               : isNativeCapacitorApp()
-                ? "Standalone APK uses your phone's TTS engine when no KitabSuno server URL is linked."
+                ? "Playing in standalone on-device voice mode."
                 : "Built-in voice server unavailable on this static host — switched automatically to Device Voice."
             : reason === "OFFLINE_NO_CACHED_AUDIO"
               ? hasExplicitOsVoice

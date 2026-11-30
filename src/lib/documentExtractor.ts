@@ -6,7 +6,9 @@ import { isStrictLocalPrivacyEnabled, saveBookFileBlob } from "./storage";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
 import {
   ApiHtmlFallbackError,
+  isNativeCapacitorApp,
   parseJsonResponseSafely,
+  probeBuiltinCloudServer,
   resolveApiUrl,
 } from "./apiClient";
 
@@ -134,6 +136,8 @@ export function isLikelyOcrGibberish(text: string): boolean {
   return false;
 }
 
+const TESSDATA_BEST_URL = "https://tessdata.projectnaptha.com/4.0.0_best";
+
 async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
   if (tesseractWorkerPromise && tesseractWorkerLang !== langBundle) {
     try {
@@ -150,7 +154,14 @@ async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
     tesseractWorkerLang = langBundle;
     tesseractWorkerPromise = (async () => {
       const { createWorker } = await import("tesseract.js");
-      return await createWorker(langBundle);
+      try {
+        // Prefer full-precision tessdata_best LSTM models for crisp Urdu Nastaliq & Arabic
+        return await createWorker(langBundle, undefined, {
+          langPath: TESSDATA_BEST_URL,
+        });
+      } catch {
+        return await createWorker(langBundle);
+      }
     })().catch((err) => {
       tesseractWorkerPromise = null;
       tesseractWorkerLang = null;
@@ -332,7 +343,7 @@ export async function runOnDeviceTesseractOcr(
       paragraphs: [],
       detectedPrimaryLanguage: languageHint || "mixed",
       notes:
-        "Complex Nastaliq/watermarked page could not be cleanly decoded offline. Connect a KitabSuno Server URL in Setup & Voices for Gemini Cloud Vision OCR.",
+        "This decorative or heavily watermarked page had no cleanly readable text offline.",
     };
   }
 
@@ -355,8 +366,7 @@ export async function runOnDeviceTesseractOcr(
     detectedPrimaryLanguage: joined
       ? detectLanguage(joined, effectiveHint)
       : effectiveHint,
-    notes:
-      "Scanned with On-Device OCR (for highest Urdu Nastaliq & watermarked page accuracy, connect your KitabSuno server URL in Setup & Voices).",
+    notes: "Scanned cleanly with On-Device Urdu/Arabic/English OCR.",
   };
 }
 
@@ -381,6 +391,13 @@ export async function callGeminiOcr(
       return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
     }
 
+    if (isNativeCapacitorApp()) {
+      const serverProbe = await probeBuiltinCloudServer();
+      if (!serverProbe.connected) {
+        return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
+      }
+    }
+
     resp = await fetchJsonWithTimeout(
       "/api/ocr",
       {
@@ -397,9 +414,7 @@ export async function callGeminiOcr(
       return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
     }
     if (typeof navigator !== "undefined" && !navigator.onLine) {
-      throw new Error(
-        "You are offline. Scanned page OCR needs an internet connection once; already-opened PDFs and text documents work fully offline."
-      );
+      return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
     }
     throw err;
   }
@@ -437,6 +452,13 @@ export async function callGeminiOcrBatch(
     throw new Error(
       "You are offline. Scanned page OCR requires internet once; previously extracted pages and digital PDFs work offline."
     );
+  }
+
+  if (isNativeCapacitorApp()) {
+    const serverProbe = await probeBuiltinCloudServer();
+    if (!serverProbe.connected) {
+      throw new ApiHtmlFallbackError("Standalone offline mode active.", 200);
+    }
   }
 
   const payloadPages = pages.map((p) => {

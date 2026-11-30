@@ -1,4 +1,5 @@
 import type { Book, MonolingualCode } from "../types/book";
+import { isNativeCapacitorApp } from "./apiClient";
 import {
   hasNativeAndroidTtsLanguage,
   inspectDeviceVoicesAsync,
@@ -55,6 +56,7 @@ export function detectDevicePlatform(): DevicePlatform {
 export function isStandaloneInstalled(): boolean {
   if (typeof window === "undefined") return false;
   return (
+    isNativeCapacitorApp() ||
     window.matchMedia("(display-mode: standalone)").matches ||
     (window.navigator as unknown as { standalone?: boolean }).standalone === true
   );

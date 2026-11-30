@@ -13,6 +13,7 @@ import {
   isSparseOrWatermarkText,
   pageHasEmbeddedImage,
   renderPdfPageToDataUrl,
+  runOnDeviceTesseractOcr,
   stripWatermarksAndUrls,
 } from "./documentExtractor";
 import {
@@ -21,7 +22,11 @@ import {
   updateBookPagesPatch,
 } from "./storage";
 import { detectLanguage } from "./textProcessor";
-import { ApiHtmlFallbackError } from "./apiClient";
+import {
+  ApiHtmlFallbackError,
+  isNativeCapacitorApp,
+  probeBuiltinCloudServer,
+} from "./apiClient";
 
 export interface OcrSchedulerCallbacks {
   onPagesUpdated: (updatedMap: Map<number, BookPage>) => void;
@@ -53,6 +58,7 @@ export class PdfOcrScheduler {
   private running = false;
   private currentAnchorPage = 1;
   private concurrency = 3;
+  private onDeviceBackgroundOnly = false;
   private inFlightPages = new Set<number>();
   private errorMessage: string | null = null;
   private handleOnlineBound = () => {
@@ -209,12 +215,6 @@ export class PdfOcrScheduler {
       this.paused = true;
       this.errorMessage =
         "Local-Only Privacy Mode active — Cloud OCR paused.";
-      this.emitStatus();
-      return;
-    }
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      this.errorMessage =
-        "Offline — connect to the internet once to extract unread scanned pages.";
       this.emitStatus();
       return;
     }
@@ -435,6 +435,56 @@ export class PdfOcrScheduler {
       return;
     }
 
+    if (isNativeCapacitorApp()) {
+      const serverProbe = await probeBuiltinCloudServer();
+      if (!serverProbe.connected) {
+        this.onDeviceBackgroundOnly = true;
+        this.concurrency = 1;
+      }
+    }
+
+    const processBatchOnDevice = async (
+      batch: BookPage[],
+      rendered: Array<{ pageNumber: number; imageDataUrl: string }>
+    ) => {
+      const donePatch = new Map<number, BookPage>();
+      let detectedBookLang: LanguageCode | undefined;
+      for (const p of batch) {
+        if (this.destroyed || this.paused) break;
+        const foundImg = rendered.find((r) => r.pageNumber === p.pageNumber);
+        if (!foundImg) continue;
+        const ocr = await runOnDeviceTesseractOcr(
+          foundImg.imageDataUrl,
+          this.getPreferredOcrLanguage()
+        );
+        const text =
+          ocr.paragraphs.map((para) => para.text).join("\n\n") ||
+          "[No readable text detected on this page]";
+        const isReadable =
+          !text.startsWith("[") &&
+          !isLikelyOcrGibberish(text) &&
+          text.trim().length > 0;
+        if (isReadable && !detectedBookLang) {
+          const lang = detectLanguage(text);
+          if (lang === "ur" || lang === "ar") {
+            this.bookLanguageHint = lang;
+            detectedBookLang = lang;
+          }
+        }
+        donePatch.set(p.pageNumber, {
+          ...p,
+          text,
+          ocrStatus: "done",
+          ocrNotes: ocr.notes,
+        });
+      }
+      if (donePatch.size > 0 && !this.destroyed) {
+        this.applyLocalPatch(donePatch);
+        await updateBookPagesPatch(this.bookId, donePatch, detectedBookLang);
+      }
+      this.errorMessage = null;
+    };
+
     const worker = async () => {
       while (!this.paused && !this.destroyed) {
         if (isStrictLocalPrivacyEnabled()) {
@@ -444,12 +494,11 @@ export class PdfOcrScheduler {
           break;
         }
         if (typeof navigator !== "undefined" && !navigator.onLine) {
-          this.paused = true;
-          this.errorMessage =
-            "Offline — background OCR paused and will auto-resume when online.";
-          break;
+          this.onDeviceBackgroundOnly = true;
+          this.concurrency = 1;
         }
-        const batch = this.pickNextBatch(4);
+        const batchSize = this.onDeviceBackgroundOnly ? 1 : 4;
+        const batch = this.pickNextBatch(batchSize);
         if (batch.length === 0) break;
 
         for (const p of batch) {
@@ -462,9 +511,8 @@ export class PdfOcrScheduler {
         }
         this.applyLocalPatch(processingPatch);
 
+        let rendered: Array<{ pageNumber: number; imageDataUrl: string }> = [];
         try {
-          const rendered: Array<{ pageNumber: number; imageDataUrl: string }> =
-            [];
           for (const p of batch) {
             if (this.destroyed || this.paused) break;
             const pdfPage = await pdf.getPage(p.pageNumber);
@@ -485,38 +533,48 @@ export class PdfOcrScheduler {
             break;
           }
 
-          const resp = await callGeminiOcrBatch(rendered, this.speedMode);
-          if (this.destroyed) break;
+          if (this.onDeviceBackgroundOnly) {
+            await processBatchOnDevice(batch, rendered);
+            await new Promise((r) => setTimeout(r, 120));
+          } else {
+            const resp = await callGeminiOcrBatch(rendered, this.speedMode);
+            if (this.destroyed) break;
 
-          const donePatch = new Map<number, BookPage>();
-          for (const p of batch) {
-            const found = resp.results.find(
-              (r) => r.pageNumber === p.pageNumber
-            );
-            const text =
-              found?.paragraphs.map((para) => para.text).join("\n\n") ||
-              "[No readable text detected on this page]";
-            donePatch.set(p.pageNumber, {
-              ...p,
-              text,
-              ocrStatus: "done",
-            });
+            const donePatch = new Map<number, BookPage>();
+            for (const p of batch) {
+              const found = resp.results.find(
+                (r) => r.pageNumber === p.pageNumber
+              );
+              const text =
+                found?.paragraphs.map((para) => para.text).join("\n\n") ||
+                "[No readable text detected on this page]";
+              donePatch.set(p.pageNumber, {
+                ...p,
+                text,
+                ocrStatus: "done",
+              });
+            }
+
+            this.applyLocalPatch(donePatch);
+            await updateBookPagesPatch(this.bookId, donePatch);
+            this.errorMessage = null;
           }
-
-          this.applyLocalPatch(donePatch);
-          await updateBookPagesPatch(this.bookId, donePatch);
-          this.errorMessage = null;
         } catch (err) {
           if (err instanceof ApiHtmlFallbackError) {
-            this.paused = true;
-            this.errorMessage =
-              "Background full-book OCR needs a connected KitabSuno server URL in Setup & Voices. Current pages still scan automatically on-device.";
-            const revertPatch = new Map<number, BookPage>();
-            for (const p of batch) {
-              revertPatch.set(p.pageNumber, { ...p, ocrStatus: "pending" });
+            this.onDeviceBackgroundOnly = true;
+            this.concurrency = 1;
+            try {
+              await processBatchOnDevice(batch, rendered);
+              await new Promise((r) => setTimeout(r, 120));
+              continue;
+            } catch {
+              const revertPatch = new Map<number, BookPage>();
+              for (const p of batch) {
+                revertPatch.set(p.pageNumber, { ...p, ocrStatus: "pending" });
+              }
+              this.applyLocalPatch(revertPatch);
+              break;
             }
-            this.applyLocalPatch(revertPatch);
-            break;
           }
 
           const rawErr = err as Error & { status?: number; code?: string };

@@ -1,3 +1,6 @@
+export const BUILTIN_GOOGLE_CLOUD_URL =
+  "https://ais-pre-wacswpl6rz2ls3fxvbo4g2-767969636475.asia-southeast1.run.app";
+
 export class ApiHtmlFallbackError extends Error {
   public readonly code = "API_HTML_FALLBACK";
   public readonly status: number;
@@ -22,8 +25,7 @@ export function isNativeCapacitorApp(): boolean {
   return window.location.protocol === "capacitor:";
 }
 
-export function resolveApiUrl(path: string): string {
-  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+function getConfiguredCustomApiBase(): { storedBase: string; envBase: string } {
   const envBase =
     (
       import.meta as unknown as {
@@ -41,14 +43,105 @@ export function resolveApiUrl(path: string): string {
       storedBase = "";
     }
   }
+  return {
+    storedBase: storedBase.replace(/\/+$/, ""),
+    envBase: envBase.replace(/\/+$/, ""),
+  };
+}
 
-  const chosenBase = (storedBase || envBase).replace(/\/+$/, "");
+let builtinProbeResult: boolean | null = null;
+let builtinProbeInFlight: Promise<boolean> | null = null;
+
+/**
+ * In standalone Android APK builds without a custom server URL, automatically
+ * probes the built-in Google Cloud Run server once per session. If deployed,
+ * the APK uses Google's server automatically; otherwise it runs 100% on-device
+ * with zero manual server configuration.
+ */
+export async function probeBuiltinCloudServer(
+  force = false
+): Promise<{ connected: boolean; url: string | null; source: "web" | "custom" | "google_cloud" | "offline" }> {
+  const { storedBase, envBase } = getConfiguredCustomApiBase();
+  const customBase = storedBase || envBase;
+  if (customBase) {
+    return { connected: true, url: customBase, source: "custom" };
+  }
+
+  if (!isNativeCapacitorApp()) {
+    return {
+      connected: true,
+      url: typeof window !== "undefined" ? window.location.origin : "",
+      source: "web",
+    };
+  }
+
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return { connected: false, url: null, source: "offline" };
+  }
+
+  if (!force && builtinProbeResult !== null) {
+    return {
+      connected: builtinProbeResult,
+      url: builtinProbeResult ? BUILTIN_GOOGLE_CLOUD_URL : null,
+      source: builtinProbeResult ? "google_cloud" : "offline",
+    };
+  }
+
+  if (force) {
+    builtinProbeResult = null;
+    builtinProbeInFlight = null;
+  }
+
+  if (!builtinProbeInFlight) {
+    builtinProbeInFlight = (async () => {
+      const controller = new AbortController();
+      const timerId = window.setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`${BUILTIN_GOOGLE_CLOUD_URL}/api/health`, {
+          method: "GET",
+          credentials: "omit",
+          signal: controller.signal,
+        });
+        if (!res.ok) return false;
+        const data = await parseJsonResponseSafely<{ ok?: boolean }>(
+          res,
+          "Google Cloud Server"
+        );
+        return Boolean(data?.ok);
+      } catch {
+        return false;
+      } finally {
+        window.clearTimeout(timerId);
+        builtinProbeInFlight = null;
+      }
+    })();
+  }
+
+  const ok = await builtinProbeInFlight;
+  builtinProbeResult = ok;
+  return {
+    connected: ok,
+    url: ok ? BUILTIN_GOOGLE_CLOUD_URL : null,
+    source: ok ? "google_cloud" : "offline",
+  };
+}
+
+export function resolveApiUrl(path: string): string {
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  const { storedBase, envBase } = getConfiguredCustomApiBase();
+  const chosenBase = storedBase || envBase;
+
   if (chosenBase && (isNativeCapacitorApp() || !window.location.origin.startsWith("http"))) {
     return `${chosenBase}${cleanPath}`;
   }
-  if (chosenBase && isNativeCapacitorApp() === false && envBase) {
-    // Same-origin relative path on web unless explicit override stored
-    return storedBase ? `${storedBase.replace(/\/+$/, "")}${cleanPath}` : cleanPath;
+  if (isNativeCapacitorApp()) {
+    if (builtinProbeResult === true) {
+      return `${BUILTIN_GOOGLE_CLOUD_URL}${cleanPath}`;
+    }
+    return cleanPath;
+  }
+  if (chosenBase && !isNativeCapacitorApp() && envBase) {
+    return storedBase ? `${storedBase}${cleanPath}` : cleanPath;
   }
   return cleanPath;
 }
@@ -71,7 +164,7 @@ export async function parseJsonResponseSafely<T = Record<string, unknown>>(
   if (looksLikeHtml) {
     throw new ApiHtmlFallbackError(
       isNativeCapacitorApp()
-        ? `Built-in ${serviceLabel} endpoint is not embedded in this offline Android APK.`
+        ? `Running in standalone offline mode on this device.`
         : `${serviceLabel} returned a webpage instead of data (${response.status}).`,
       response.status
     );

@@ -2484,7 +2484,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       onClick={() => onOpenDeviceSetup("permissions")}
                       className="min-h-[32px] px-3 rounded-lg border border-amber-500/60 dark:border-amber-700 text-xs font-semibold whitespace-nowrap hover:bg-amber-100/60 dark:hover:bg-amber-900/40"
                     >
-                      Setup &amp; Server Link
+                      Device Setup
                     </button>
                   )}
                 </div>

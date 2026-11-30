@@ -34,7 +34,11 @@ import {
   previewAiVoice,
   resetServerTtsFallbackCache,
 } from "../lib/ttsEngine";
-import { isNativeCapacitorApp, parseJsonResponseSafely } from "../lib/apiClient";
+import {
+  isNativeCapacitorApp,
+  parseJsonResponseSafely,
+  probeBuiltinCloudServer,
+} from "../lib/apiClient";
 import { BrandMark } from "./BrandMark";
 
 interface DeviceSetupModalProps {
@@ -74,6 +78,11 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
     }
   });
   const isNativeApk = isNativeCapacitorApp();
+  const [cloudStatus, setCloudStatus] = useState<{
+    checked: boolean;
+    connected: boolean;
+    source: "web" | "custom" | "google_cloud" | "offline";
+  }>({ checked: false, connected: false, source: "offline" });
 
   const voicesSectionRef = useRef<HTMLElement | null>(null);
   const previewHandleRef = useRef<{ stop: () => void } | null>(null);
@@ -85,12 +94,20 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
   const refreshSnapshot = useCallback(async () => {
     const next = await getDeviceReadinessSnapshot(books);
     setSnapshot(next);
+    if (isNativeApk) {
+      const probe = await probeBuiltinCloudServer();
+      setCloudStatus({
+        checked: true,
+        connected: probe.connected,
+        source: probe.source,
+      });
+    }
     // Only auto-expand download steps when OS voice list is actually exposed and missing
     const firstMissing = next.osVoiceListHidden
       ? null
       : next.neededMissingCodes[0] || next.missingLanguageCodes[0] || null;
     setExpandedStepsLang((curr) => curr ?? firstMissing);
-  }, [books]);
+  }, [books, isNativeApk]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -344,6 +361,26 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
     synth.speak(utter);
   };
 
+  const handleRecheckGoogleCloud = async () => {
+    setBusyAction("server-url");
+    try {
+      const probe = await probeBuiltinCloudServer(true);
+      resetServerTtsFallbackCache();
+      setCloudStatus({
+        checked: true,
+        connected: probe.connected,
+        source: probe.source,
+      });
+      setStatusMessage(
+        probe.connected
+          ? "Connected to Google Cloud Server — Gemini 4 OCR and Studio AI Voices are active."
+          : "No external server active yet — Standalone On-Device mode (Android Google TTS & On-Device OCR) is ready with zero server needed."
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSaveApkServerUrl = async () => {
     const cleaned = apkServerUrl.trim().replace(/\/+$/, "");
     if (!cleaned) {
@@ -353,11 +390,17 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
         // Ignore
       }
       resetServerTtsFallbackCache();
-      setStatusMessage("Cleared server link — APK will use local Android Text-to-Speech.");
+      const probe = await probeBuiltinCloudServer(true);
+      setCloudStatus({
+        checked: true,
+        connected: probe.connected,
+        source: probe.source,
+      });
+      setStatusMessage("Cleared custom URL — using automatic built-in mode.");
       return;
     }
     if (!/^https?:\/\/.+/i.test(cleaned)) {
-      setStatusMessage("Enter a valid https:// server URL (for example https://your-app.run.app).");
+      setStatusMessage("Enter a valid https:// URL.");
       return;
     }
     setBusyAction("server-url");
@@ -370,12 +413,13 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
       window.localStorage.setItem("kitabsuno_api_base_url", cleaned);
       setApkServerUrl(cleaned);
       resetServerTtsFallbackCache();
-      setStatusMessage("Connected to KitabSuno server — Built-in App Voice and OCR are now active in this APK.");
+      setCloudStatus({ checked: true, connected: true, source: "custom" });
+      setStatusMessage("Connected to server — Cloud Vision OCR and Studio Voices are active.");
     } catch (err) {
       setStatusMessage(
         err instanceof Error
           ? err.message
-          : "Could not reach that KitabSuno server URL."
+          : "Could not reach that server URL."
       );
     } finally {
       setBusyAction(null);
@@ -477,38 +521,67 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
             </button>
           </section>
 
-          {/* Optional Hosted Server Link (Standalone Android APK only) */}
+          {/* Automatic Google Cloud & On-Device Status (Standalone Android APK only) */}
           {isNativeApk && (
             <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FAF8F2] dark:bg-[#0D1117] p-4 space-y-2.5">
-              <div className="space-y-0.5">
-                <div className="text-sm font-semibold">
-                  Android APK Server Link (Optional)
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold flex items-center gap-2">
+                    <span>
+                      {cloudStatus.connected
+                        ? "Google Cloud Server Connected"
+                        : "Standalone On-Device Mode (No Server Needed)"}
+                    </span>
+                    {cloudStatus.connected && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {cloudStatus.connected
+                      ? "Automatically connected for Gemini 4 Urdu/Arabic OCR and Studio AI voices."
+                      : "Built-in Android Google Text-to-Speech and On-Device Urdu/Arabic OCR run locally on your phone—you do not need your own server."}
+                  </p>
                 </div>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Built-in Android Text-to-Speech plays offline automatically. To also use server OCR and Studio AI voices from this APK, enter your deployed KitabSuno server URL.
-                </p>
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="url"
-                  inputMode="url"
-                  value={apkServerUrl}
-                  onChange={(e) => setApkServerUrl(e.target.value)}
-                  placeholder="https://your-kitabsuno-server.run.app"
-                  aria-label="Hosted KitabSuno server URL"
-                  className="flex-1 min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-600/30"
-                />
                 <button
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => {
-                    void handleSaveApkServerUrl();
+                    void handleRecheckGoogleCloud();
                   }}
-                  className="min-h-[40px] px-4 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap shrink-0"
+                  className="min-h-[36px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0"
                 >
-                  {busyAction === "server-url" ? "Checking..." : "Connect Server"}
+                  {busyAction === "server-url"
+                    ? "Checking..."
+                    : "Check Google Cloud"}
                 </button>
               </div>
+
+              <details className="pt-1">
+                <summary className="text-[11px] font-medium text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                  Advanced: Custom Server Link (Optional)
+                </summary>
+                <div className="mt-2 flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    inputMode="url"
+                    value={apkServerUrl}
+                    onChange={(e) => setApkServerUrl(e.target.value)}
+                    placeholder="https://your-deployed-app.run.app"
+                    aria-label="Optional custom server URL"
+                    className="flex-1 min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#141922] text-xs focus:outline-none focus:ring-2 focus:ring-teal-600/30"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                      void handleSaveApkServerUrl();
+                    }}
+                    className="min-h-[38px] px-3.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap shrink-0"
+                  >
+                    Connect
+                  </button>
+                </div>
+              </details>
             </section>
           )}
 
