@@ -1,4 +1,8 @@
-import { pdfjsLib, getPdfDocumentParams } from "./pdfConfig";
+import {
+  pdfjsLib,
+  openPdfFromBlob,
+  type ManagedPdfDocument,
+} from "./pdfConfig";
 import type { Book, BookPage } from "../types/book";
 import {
   callGeminiOcr,
@@ -16,6 +20,7 @@ import {
   updateBookPagesPatch,
 } from "./storage";
 import { detectLanguage } from "./textProcessor";
+import { ApiHtmlFallbackError } from "./apiClient";
 
 export interface OcrSchedulerCallbacks {
   onPagesUpdated: (updatedMap: Map<number, BookPage>) => void;
@@ -40,7 +45,8 @@ export class PdfOcrScheduler {
   private speedMode: "fast" | "accurate";
   private callbacks: OcrSchedulerCallbacks;
 
-  private pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
+  private managedPdf: ManagedPdfDocument | null = null;
+  private pdfLoadPromise: Promise<pdfjsLib.PDFDocumentProxy | null> | null = null;
   private destroyed = false;
   private paused = false;
   private running = false;
@@ -147,7 +153,11 @@ export class PdfOcrScheduler {
       const pdf = await this.ensurePdfLoaded();
       if (!pdf || this.destroyed) return null;
       const pdfPage = await pdf.getPage(pageNumber);
-      return await renderPdfPageToDataUrl(pdfPage);
+      try {
+        return await renderPdfPageToDataUrl(pdfPage);
+      } finally {
+        pdfPage.cleanup();
+      }
     } catch {
       return null;
     }
@@ -183,7 +193,12 @@ export class PdfOcrScheduler {
 
     try {
       const pdfPage = await pdf.getPage(pageNumber);
-      const imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
+      let imageDataUrl: string;
+      try {
+        imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
+      } finally {
+        pdfPage.cleanup();
+      }
       if (this.destroyed) return;
 
       const ocr = await callGeminiOcr(
@@ -209,7 +224,7 @@ export class PdfOcrScheduler {
         donePatch,
         detectLanguage(text)
       );
-      this.errorMessage = null;
+      this.errorMessage = ocr.notes ? ocr.notes : null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "OCR error";
       this.errorMessage = msg;
@@ -230,10 +245,11 @@ export class PdfOcrScheduler {
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.handleOnlineBound);
     }
-    if (this.pdfDoc) {
-      this.pdfDoc.cleanup().catch(() => {});
-      this.pdfDoc = null;
+    if (this.managedPdf) {
+      this.managedPdf.destroy().catch(() => {});
+      this.managedPdf = null;
     }
+    this.pdfLoadPromise = null;
   }
 
   private async repairMisclassifiedWatermarkPages(): Promise<void> {
@@ -266,8 +282,12 @@ export class PdfOcrScheduler {
           for (const p of urlCheckCandidates) {
             if (this.destroyed) break;
             const pdfPage = await pdf.getPage(p.pageNumber);
-            if (await pageHasEmbeddedImage(pdfPage)) {
-              toRepair.add(p.pageNumber);
+            try {
+              if (await pageHasEmbeddedImage(pdfPage)) {
+                toRepair.add(p.pageNumber);
+              }
+            } finally {
+              pdfPage.cleanup();
             }
           }
         }
@@ -299,15 +319,26 @@ export class PdfOcrScheduler {
   }
 
   private async ensurePdfLoaded(): Promise<pdfjsLib.PDFDocumentProxy | null> {
-    if (this.pdfDoc) return this.pdfDoc;
-    const blob = await loadBookFileBlob(this.bookId);
-    if (!blob || this.destroyed) return null;
-    const buffer = await blob.arrayBuffer();
-    if (this.destroyed) return null;
-    this.pdfDoc = await pdfjsLib.getDocument(
-      getPdfDocumentParams(buffer)
-    ).promise;
-    return this.pdfDoc;
+    if (this.managedPdf) return this.managedPdf.pdf;
+    if (this.pdfLoadPromise) return this.pdfLoadPromise;
+
+    this.pdfLoadPromise = (async () => {
+      const blob = await loadBookFileBlob(this.bookId);
+      if (!blob || this.destroyed) return null;
+      const managed = await openPdfFromBlob(blob);
+      if (this.destroyed) {
+        await managed.destroy();
+        return null;
+      }
+      this.managedPdf = managed;
+      return managed.pdf;
+    })();
+
+    try {
+      return await this.pdfLoadPromise;
+    } finally {
+      this.pdfLoadPromise = null;
+    }
   }
 
   private pickNextBatch(batchSize = 4): BookPage[] {
@@ -371,13 +402,18 @@ export class PdfOcrScheduler {
         this.applyLocalPatch(processingPatch);
 
         try {
-          const rendered = await Promise.all(
-            batch.map(async (p) => {
-              const pdfPage = await pdf.getPage(p.pageNumber);
+          const rendered: Array<{ pageNumber: number; imageDataUrl: string }> =
+            [];
+          for (const p of batch) {
+            if (this.destroyed || this.paused) break;
+            const pdfPage = await pdf.getPage(p.pageNumber);
+            try {
               const imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
-              return { pageNumber: p.pageNumber, imageDataUrl };
-            })
-          );
+              rendered.push({ pageNumber: p.pageNumber, imageDataUrl });
+            } finally {
+              pdfPage.cleanup();
+            }
+          }
 
           if (this.destroyed || this.paused) {
             const revertPatch = new Map<number, BookPage>();
@@ -410,6 +446,18 @@ export class PdfOcrScheduler {
           await updateBookPagesPatch(this.bookId, donePatch);
           this.errorMessage = null;
         } catch (err) {
+          if (err instanceof ApiHtmlFallbackError) {
+            this.paused = true;
+            this.errorMessage =
+              "Background full-book OCR needs a connected KitabSuno server URL in Setup & Voices. Current pages still scan automatically on-device.";
+            const revertPatch = new Map<number, BookPage>();
+            for (const p of batch) {
+              revertPatch.set(p.pageNumber, { ...p, ocrStatus: "pending" });
+            }
+            this.applyLocalPatch(revertPatch);
+            break;
+          }
+
           const rawErr = err as Error & { status?: number; code?: string };
           this.errorMessage = rawErr.message || "Background OCR error";
 
@@ -455,7 +503,7 @@ export class PdfOcrScheduler {
   private emitStatus(): void {
     const totalCount = this.pages.length;
     const completedCount = this.pages.filter(
-      (p) => p.ocrStatus !== "pending" && p.ocrStatus !== "processing"
+      (p) => p.ocrStatus === "done"
     ).length;
     this.callbacks.onStatusChange({
       isRunning: this.running,

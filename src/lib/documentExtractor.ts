@@ -1,10 +1,14 @@
-import { pdfjsLib, getPdfDocumentParams } from "./pdfConfig";
+import { pdfjsLib, openPdfFromBlob } from "./pdfConfig";
 import mammoth from "mammoth";
 import type { Book, BookPage, BookSourceType, LanguageCode } from "../types/book";
 import { detectLanguage } from "./textProcessor";
 import { isStrictLocalPrivacyEnabled, saveBookFileBlob } from "./storage";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
-import { parseJsonResponseSafely, resolveApiUrl } from "./apiClient";
+import {
+  ApiHtmlFallbackError,
+  parseJsonResponseSafely,
+  resolveApiUrl,
+} from "./apiClient";
 
 export interface ExtractionProgress {
   stage: string;
@@ -61,6 +65,46 @@ async function fetchJsonWithTimeout(
   }
 }
 
+let tesseractWorkerPromise: Promise<import("tesseract.js").Worker> | null =
+  null;
+
+async function getOnDeviceTesseractWorker() {
+  if (!tesseractWorkerPromise) {
+    tesseractWorkerPromise = (async () => {
+      const { createWorker } = await import("tesseract.js");
+      return await createWorker("urd+ara+eng");
+    })().catch((err) => {
+      tesseractWorkerPromise = null;
+      throw err;
+    });
+  }
+  return tesseractWorkerPromise;
+}
+
+export async function runOnDeviceTesseractOcr(
+  imageDataUrl: string
+): Promise<OcrApiResponse> {
+  const worker = await getOnDeviceTesseractWorker();
+  const {
+    data: { text },
+  } = await worker.recognize(imageDataUrl);
+  const rawParagraphs = (text || "")
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/\s+/g, " ").trim())
+    .filter((p) => p.length > 0 && /[\p{L}\p{N}]/u.test(p));
+  const paragraphs = rawParagraphs.map((p) => ({
+    text: applyLearnedOcrCorrections(p).text,
+    language: detectLanguage(p),
+  }));
+  const joined = paragraphs.map((p) => p.text).join("\n\n");
+  return {
+    paragraphs,
+    detectedPrimaryLanguage: joined ? detectLanguage(joined) : "mixed",
+    notes:
+      "Scanned with On-Device OCR (for higher Nastaliq accuracy & full-book background scanning, link a KitabSuno server URL in Setup & Voices).",
+  };
+}
+
 export async function callGeminiOcr(
   imageDataUrl: string,
   pageHint?: string,
@@ -72,26 +116,39 @@ export async function callGeminiOcr(
     );
   }
 
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    throw new Error(
-      "You are offline. Scanned page OCR needs an internet connection once; already-opened PDFs and text documents work fully offline."
-    );
-  }
-
   const mimeMatch = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
   const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
 
-  const { ok, status, data } = await fetchJsonWithTimeout(
-    "/api/ocr",
-    {
-      imageBase64: imageDataUrl,
-      mimeType,
-      pageHint,
-      speedMode,
-      focusMode: speedMode === "accurate" ? "nastaliq_strict" : "standard",
-    },
-    speedMode === "accurate" ? 55000 : 25000
-  );
+  let resp: { ok: boolean; status: number; data: Record<string, unknown> };
+  try {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      return await runOnDeviceTesseractOcr(imageDataUrl);
+    }
+
+    resp = await fetchJsonWithTimeout(
+      "/api/ocr",
+      {
+        imageBase64: imageDataUrl,
+        mimeType,
+        pageHint,
+        speedMode,
+        focusMode: speedMode === "accurate" ? "nastaliq_strict" : "standard",
+      },
+      speedMode === "accurate" ? 55000 : 25000
+    );
+  } catch (err) {
+    if (err instanceof ApiHtmlFallbackError) {
+      return await runOnDeviceTesseractOcr(imageDataUrl);
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      throw new Error(
+        "You are offline. Scanned page OCR needs an internet connection once; already-opened PDFs and text documents work fully offline."
+      );
+    }
+    throw err;
+  }
+
+  const { ok, status, data } = resp;
 
   if (!ok) {
     const err = new Error(
@@ -229,18 +286,23 @@ function resizeImageDataUrl(
         const canvas = document.createElement("canvas");
         canvas.width = w;
         canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          reject(new Error("Canvas not available."));
-          return;
+        try {
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            reject(new Error("Canvas not available."));
+            return;
+          }
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const originalDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+          enhanceCanvasForOcr(canvas);
+          const ocrDataUrl = canvas.toDataURL("image/jpeg", 0.76);
+          resolve({ originalDataUrl, ocrDataUrl });
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
         }
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        const originalDataUrl = canvas.toDataURL("image/jpeg", 0.85);
-        enhanceCanvasForOcr(canvas);
-        const ocrDataUrl = canvas.toDataURL("image/jpeg", 0.76);
-        resolve({ originalDataUrl, ocrDataUrl });
       } finally {
         URL.revokeObjectURL(objectUrl);
       }
@@ -421,19 +483,28 @@ export async function renderPdfPageToDataUrl(
   canvas.width = Math.round(viewport.width);
   canvas.height = Math.round(viewport.height);
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D context unavailable.");
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw new Error("Canvas 2D context unavailable.");
+  }
+  try {
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  await page.render({
-    canvasContext: ctx,
-    viewport,
-    canvas,
-    background: "#FFFFFF",
-  }).promise;
+    await page.render({
+      canvasContext: ctx,
+      viewport,
+      canvas,
+      background: "#FFFFFF",
+    }).promise;
 
-  enhanceCanvasForOcr(canvas);
-  return canvas.toDataURL("image/jpeg", 0.76);
+    enhanceCanvasForOcr(canvas);
+    return canvas.toDataURL("image/jpeg", 0.76);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 async function sniffFileHeader(file: File): Promise<{
@@ -525,145 +596,111 @@ export async function extractBookFromFile(
       detail: "Loading PDF structure...",
     });
 
-    const rawBytes = new Uint8Array(await file.arrayBuffer());
-    const storedPdfBlob = new Blob([rawBytes], { type: "application/pdf" });
-    const pdf = await pdfjsLib.getDocument(
-      getPdfDocumentParams(rawBytes.slice().buffer)
-    ).promise;
-    const totalPages = pdf.numPages;
+    const managedPdf = await openPdfFromBlob(file);
+    let totalPages = 0;
+    let coverDataUrl: string | undefined;
 
-    // Scan in mobile-safe batches of 8 pages to avoid out-of-memory errors on large PDFs
-    const SCAN_BATCH = 8;
-    for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
-      const end = Math.min(totalPages, start + SCAN_BATCH - 1);
-      onProgress?.({
-        stage: "Scanning PDF Pages",
-        currentPage: end,
-        totalPages,
-        detail: `Checking pages ${start}–${end} of ${totalPages}...`,
-      });
+    try {
+      const { pdf } = managedPdf;
+      totalPages = pdf.numPages;
 
-      const batchResults = await Promise.all(
-        Array.from({ length: end - start + 1 }, async (_, idx) => {
-          const pNum = start + idx;
+      // Scan sequentially in small mobile-safe batches and immediately call page.cleanup()
+      // so decoded streams, operator lists, and fonts never pile up in RAM on 400+ page PDFs.
+      const SCAN_BATCH = 4;
+      for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
+        const end = Math.min(totalPages, start + SCAN_BATCH - 1);
+        onProgress?.({
+          stage: "Scanning PDF Pages",
+          currentPage: end,
+          totalPages,
+          detail: `Checking pages ${start}–${end} of ${totalPages}...`,
+        });
+
+        for (let pNum = start; pNum <= end; pNum++) {
           const page = await pdf.getPage(pNum);
-          const textContent = await page.getTextContent();
-          const extractedText = reconstructPdfPageLines(
-            textContent.items as TextItemLike[]
-          );
-          const needsOcr = await pageNeedsOcr(page, extractedText);
-          return {
-            pageNumber: pNum,
-            text: needsOcr ? "" : extractedText,
-            isScanned: needsOcr,
-            ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
-          };
-        })
-      );
-      pages.push(...batchResults);
-    }
+          try {
+            const textContent = await page.getTextContent();
+            const extractedText = reconstructPdfPageLines(
+              textContent.items as TextItemLike[]
+            );
+            const needsOcr = await pageNeedsOcr(page, extractedText);
+            pages.push({
+              pageNumber: pNum,
+              text: needsOcr ? "" : extractedText,
+              isScanned: needsOcr,
+              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
+            });
+          } finally {
+            page.cleanup();
+          }
+        }
 
-    // Catch any repeating watermark/header text stamped identically across 3+ scanned pages
-    const watermarkPages = findRepeatingWatermarkPageNumbers(pages);
-    if (watermarkPages.size > 0) {
-      for (let i = 0; i < pages.length; i++) {
-        if (watermarkPages.has(pages[i].pageNumber)) {
-          pages[i] = {
-            ...pages[i],
-            text: "",
-            isScanned: true,
-            ocrStatus: "pending",
-          };
+        // Yield between batches so GC can reclaim page buffers and Android UI stays responsive
+        await new Promise((r) => setTimeout(r, 0));
+      }
+
+      // Catch any repeating watermark/header text stamped identically across 3+ scanned pages
+      const watermarkPages = findRepeatingWatermarkPageNumbers(pages);
+      if (watermarkPages.size > 0) {
+        for (let i = 0; i < pages.length; i++) {
+          if (watermarkPages.has(pages[i].pageNumber)) {
+            pages[i] = {
+              ...pages[i],
+              text: "",
+              isScanned: true,
+              ocrStatus: "pending",
+            };
+          }
         }
       }
+
+      // Generate lightweight cover thumbnail from Page 1 for Library cards
+      try {
+        const firstPage = await pdf.getPage(1);
+        const thumbCanvas = document.createElement("canvas");
+        try {
+          const vp = firstPage.getViewport({ scale: 0.42 });
+          thumbCanvas.width = Math.max(1, Math.round(vp.width));
+          thumbCanvas.height = Math.max(1, Math.round(vp.height));
+          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
+          if (tCtx) {
+            tCtx.fillStyle = "#FFFFFF";
+            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+            await firstPage.render({
+              canvasContext: tCtx,
+              viewport: vp,
+              canvas: thumbCanvas,
+              background: "#FFFFFF",
+            }).promise;
+            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.7);
+          }
+        } finally {
+          thumbCanvas.width = 0;
+          thumbCanvas.height = 0;
+          firstPage.cleanup();
+        }
+      } catch {
+        // Optional thumbnail
+      }
+    } finally {
+      // Terminate PDF.js worker and release Blob URL BEFORE persisting to IndexedDB
+      await managedPdf.destroy();
     }
 
-    // Store PDF blob when device quota allows so OriginalPageViewer renders crisp pages
+    onProgress?.({
+      stage: "Saving Book",
+      currentPage: totalPages,
+      totalPages: Math.max(1, totalPages),
+      detail: "Saving book to your library...",
+    });
+
+    // Store the original File directly (zero extra Blob/Uint8Array copies)
     try {
-      await saveBookFileBlob(bookId, storedPdfBlob);
+      await saveBookFileBlob(bookId, file);
       hasStoredPdfBlob = true;
     } catch {
       hasStoredPdfBlob = false;
     }
-
-    // Generate lightweight cover thumbnail from Page 1 for Library cards
-    let coverDataUrl: string | undefined;
-    try {
-      const firstPage = await pdf.getPage(1);
-      const vp = firstPage.getViewport({ scale: 0.45 });
-      const thumbCanvas = document.createElement("canvas");
-      thumbCanvas.width = Math.max(1, Math.round(vp.width));
-      thumbCanvas.height = Math.max(1, Math.round(vp.height));
-      const tCtx = thumbCanvas.getContext("2d");
-      if (tCtx) {
-        tCtx.fillStyle = "#FFFFFF";
-        tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
-        await firstPage.render({
-          canvasContext: tCtx,
-          viewport: vp,
-          canvas: thumbCanvas,
-          background: "#FFFFFF",
-        }).promise;
-        coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
-      }
-    } catch {
-      // Optional thumbnail
-    }
-
-    const pendingIndices = pages
-      .map((p, idx) => (p.ocrStatus === "pending" ? idx : -1))
-      .filter((idx) => idx >= 0);
-
-    if (
-      pendingIndices.length > 0 &&
-      !isStrictLocalPrivacyEnabled() &&
-      (typeof navigator === "undefined" || navigator.onLine !== false)
-    ) {
-      // Immediately OCR only the first 2 pending pages if online; never block PDF import if slow/offline
-      const initialSlice = pendingIndices.slice(0, 2);
-      onProgress?.({
-        stage: "Preparing First Pages",
-        currentPage: initialSlice.length,
-        totalPages,
-        detail: `Reading opening ${initialSlice.length === 1 ? "page" : "pages"} with OCR (remaining pages continue in Reader)...`,
-      });
-
-      try {
-        const renderedInitial = await Promise.all(
-          initialSlice.map(async (idx) => {
-            const page = await pdf.getPage(pages[idx].pageNumber);
-            const imageDataUrl = await renderPdfPageToDataUrl(page);
-            return { idx, pageNumber: pages[idx].pageNumber, imageDataUrl };
-          })
-        );
-
-        const batchResp = await callGeminiOcrBatch(
-          renderedInitial.map((r) => ({
-            pageNumber: r.pageNumber,
-            imageDataUrl: r.imageDataUrl,
-          })),
-          "fast"
-        );
-
-        for (const item of renderedInitial) {
-          const match = batchResp.results.find(
-            (r) => r.pageNumber === item.pageNumber
-          );
-          const text =
-            match?.paragraphs.map((p) => p.text).join("\n\n") ||
-            "[No readable text detected on this page]";
-          pages[item.idx] = {
-            ...pages[item.idx],
-            text,
-            ocrStatus: "done",
-          };
-        }
-      } catch {
-        // Non-fatal: PDF still saves and opens immediately; Reader scheduler/Edit modal can OCR pages
-      }
-    }
-
-    await pdf.cleanup();
 
     const previewText = pages
       .filter((p) => p.text)

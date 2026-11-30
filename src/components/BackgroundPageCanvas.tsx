@@ -1,5 +1,9 @@
 import React, { useEffect, useRef } from "react";
-import { pdfjsLib, getPdfDocumentParams } from "../lib/pdfConfig";
+import {
+  pdfjsLib,
+  openPdfFromBlob,
+  type ManagedPdfDocument,
+} from "../lib/pdfConfig";
 import { loadBookFileBlob } from "../lib/storage";
 
 interface BackgroundPageCanvasProps {
@@ -22,15 +26,15 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
   const renderSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
-      if (pdfDocRef.current) {
-        pdfDocRef.current.cleanup().catch(() => {});
-        pdfDocRef.current = null;
+      if (managedPdfRef.current) {
+        managedPdfRef.current.destroy().catch(() => {});
+        managedPdfRef.current = null;
         loadedBookIdRef.current = null;
       }
     };
@@ -80,27 +84,33 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
     if (!hasStoredPdfBlob) return;
 
     const renderPdfPage = async () => {
+      let activePage: pdfjsLib.PDFPageProxy | null = null;
+      let offscreen: HTMLCanvasElement | null = null;
+
       try {
-        if (!pdfDocRef.current || loadedBookIdRef.current !== bookId) {
+        if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
           const blob = await loadBookFileBlob(bookId);
           if (!blob || blob.size === 0 || cancelled || mySeq !== renderSeqRef.current) {
             return;
           }
-          const buffer = await blob.arrayBuffer();
-          if (cancelled || mySeq !== renderSeqRef.current) return;
-          if (pdfDocRef.current) {
-            pdfDocRef.current.cleanup().catch(() => {});
+          if (managedPdfRef.current) {
+            await managedPdfRef.current.destroy().catch(() => {});
+            managedPdfRef.current = null;
           }
-          pdfDocRef.current = await pdfjsLib.getDocument(
-            getPdfDocumentParams(buffer)
-          ).promise;
+          const loaded = await openPdfFromBlob(blob);
+          if (cancelled || mySeq !== renderSeqRef.current) {
+            await loaded.destroy().catch(() => {});
+            return;
+          }
+          managedPdfRef.current = loaded;
           loadedBookIdRef.current = bookId;
         }
 
-        const pdf = pdfDocRef.current;
+        const pdf = managedPdfRef.current?.pdf;
         if (!pdf || cancelled || mySeq !== renderSeqRef.current) return;
 
         const page = await pdf.getPage(pageNumber);
+        activePage = page;
         if (cancelled || mySeq !== renderSeqRef.current) return;
 
         const baseViewport = page.getViewport({ scale: 1.0 });
@@ -111,7 +121,7 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
         const renderScale = targetWidth / Math.max(1, baseViewport.width);
         const viewport = page.getViewport({ scale: renderScale });
 
-        const offscreen = document.createElement("canvas");
+        offscreen = document.createElement("canvas");
         offscreen.width = Math.max(1, Math.round(viewport.width));
         offscreen.height = Math.max(1, Math.round(viewport.height));
         const offCtx = offscreen.getContext("2d", { alpha: false });
@@ -143,6 +153,12 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
         }
       } catch {
         // Ignore cancellation or transient preview failures on background watermark
+      } finally {
+        if (offscreen) {
+          offscreen.width = 0;
+          offscreen.height = 0;
+        }
+        activePage?.cleanup();
       }
     };
 

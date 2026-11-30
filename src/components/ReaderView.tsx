@@ -160,9 +160,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [ocrStatus, setOcrStatus] = useState({
     isRunning: false,
     isPaused: false,
-    completedCount: book.pages.filter(
-      (p) => p.ocrStatus !== "pending" && p.ocrStatus !== "processing"
-    ).length,
+    completedCount: book.pages.filter((p) => p.ocrStatus === "done").length,
     totalCount: book.pages.length,
     errorMessage: null as string | null,
   });
@@ -2436,10 +2434,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             )}
 
-            {/* OCR Background Error */}
+            {/* OCR Background Notice / Action Bar */}
             {hasPendingBackgroundOcr && ocrStatus.errorMessage && (
-              <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
-                {ocrStatus.errorMessage}
+              <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <span>{ocrStatus.errorMessage}</span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {currentPage &&
+                    (currentPage.ocrStatus === "pending" ||
+                      currentPage.ocrStatus === "error") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void schedulerRef.current?.prioritizePage(
+                            currentPage.pageNumber
+                          );
+                        }}
+                        className="min-h-[32px] px-3 rounded-lg bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold whitespace-nowrap"
+                      >
+                        Scan Page {currentPage.pageNumber}
+                      </button>
+                    )}
+                  {onOpenDeviceSetup && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDeviceSetup("permissions")}
+                      className="min-h-[32px] px-3 rounded-lg border border-amber-500/60 dark:border-amber-700 text-xs font-semibold whitespace-nowrap hover:bg-amber-100/60 dark:hover:bg-amber-900/40"
+                    >
+                      Setup &amp; Server Link
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
