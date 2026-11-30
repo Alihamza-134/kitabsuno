@@ -1902,7 +1902,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 >
                   <span className="flex items-center gap-2">
                     <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                    <span>Gemini AI &amp; Device Setup</span>
+                    <span>Device Setup &amp; Voice Packs</span>
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-400" />
                 </button>

@@ -398,7 +398,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     >
                       <span className="flex items-center gap-2.5">
                         <Smartphone className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                        <span>Gemini AI &amp; Device Setup</span>
+                        <span>Setup &amp; Voices</span>
                       </span>
                       {setupAttentionCount > 0 && (
                         <span className="font-mono-tabular text-xs font-semibold text-amber-700 dark:text-amber-400">
@@ -699,8 +699,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <Smartphone className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
                   <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200">
                     <strong>Setup ({setupAttentionCount}):</strong>{" "}
-                    Configure free Gemini AI OCR, protected offline storage,
-                    or camera scanner permissions when ready.
+                    Allow protected offline storage, camera scanner, and check
+                    your device voices for smooth reading.
                   </p>
                 </div>
                 <button

@@ -1,6 +1,5 @@
 import type { Book, MonolingualCode } from "../types/book";
 import { inspectDeviceVoicesAsync } from "./ttsEngine";
-import { parseJsonResponseSafely, resolveApiUrl } from "./apiClient";
 
 export type DevicePlatform = "android" | "ios" | "windows" | "macos" | "linux";
 export type PermissionStateValue = "granted" | "denied" | "prompt" | "unsupported";
@@ -31,7 +30,6 @@ export interface DeviceReadinessSnapshot {
   missingLanguageCodes: MonolingualCode[];
   neededMissingCodes: MonolingualCode[];
   osVoiceListHidden: boolean;
-  geminiConfigured: boolean | null;
   attentionCount: number;
 }
 
@@ -277,27 +275,6 @@ export async function getDeviceReadinessSnapshot(
 
   const voiceStatus = await inspectDeviceVoicesAsync();
 
-  let geminiConfigured: boolean | null = null;
-  if (typeof navigator === "undefined" || navigator.onLine !== false) {
-    try {
-      const controller = new AbortController();
-      const tId = window.setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(resolveApiUrl("/api/health"), {
-        signal: controller.signal,
-      });
-      window.clearTimeout(tId);
-      if (res.ok) {
-        const data = await parseJsonResponseSafely<{ hasGeminiKey?: boolean }>(
-          res,
-          "Health"
-        );
-        geminiConfigured = Boolean(data?.hasGeminiKey);
-      }
-    } catch {
-      geminiConfigured = null;
-    }
-  }
-
   const countBooksUsing = (code: MonolingualCode) =>
     books.filter(
       (b) => b.primaryLanguage === code || b.primaryLanguage === "mixed"
@@ -366,7 +343,6 @@ export async function getDeviceReadinessSnapshot(
     (platform === "android" || platform === "ios");
 
   let attentionCount = 0;
-  if (geminiConfigured === false) attentionCount++;
   if (storageSupported && storagePersisted === false) attentionCount++;
   if (cameraPermission === "prompt" || cameraPermission === "denied")
     attentionCount++;
@@ -387,7 +363,6 @@ export async function getDeviceReadinessSnapshot(
     missingLanguageCodes,
     neededMissingCodes,
     osVoiceListHidden,
-    geminiConfigured,
     attentionCount,
   };
 }

@@ -4,9 +4,7 @@ import {
   Camera,
   CheckCircle2,
   Download,
-  ExternalLink,
   HardDrive,
-  KeyRound,
   Languages,
   RefreshCw,
   Smartphone,
@@ -381,90 +379,6 @@ export const DeviceSetupModal: React.FC<DeviceSetupModalProps> = ({
                 ? "Enabling..."
                 : "Allow All Recommended"}
             </button>
-          </section>
-
-          {/* Gemini Free API Setup Status & Path Guide */}
-          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FAF8F2] dark:bg-[#0D1117] p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <KeyRound className="w-4 h-4 text-teal-700 dark:text-[#E5F463] shrink-0 mt-0.5" />
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-sm font-semibold flex flex-wrap items-center gap-2">
-                    <span>Gemini Free AI Setup (OCR &amp; Voices)</span>
-                    {snapshot?.geminiConfigured === true ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 text-[11px] font-semibold">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Connected
-                      </span>
-                    ) : snapshot?.geminiConfigured === false ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
-                        <AlertTriangle className="w-3 h-3" />
-                        Key Not Set
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-medium">
-                        {isOnline ? "Checking..." : "Offline Mode"}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {snapshot?.geminiConfigured
-                      ? "Your free Gemini server key is active via /api/* for scanned Urdu/Arabic OCR and Studio voices."
-                      : "Digital PDFs, Word files, and offline device voices work without a key. Add a free Gemini API key on the server to unlock scanned page OCR."}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={async () => {
-                  setBusyAction("gemini");
-                  await refreshSnapshot();
-                  setBusyAction(null);
-                }}
-                className="min-h-[36px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${busyAction === "gemini" ? "animate-spin" : ""}`}
-                />
-                <span>Re-check</span>
-              </button>
-            </div>
-
-            <div className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#141922] p-3 space-y-2 text-xs text-slate-700 dark:text-slate-300">
-              <div className="font-semibold text-slate-900 dark:text-white">
-                Where to get your Free Gemini API &amp; configure it:
-              </div>
-              <ol className="space-y-1.5 list-decimal pl-4 leading-relaxed">
-                <li>
-                  Open Google AI Studio{" "}
-                  <span className="font-mono-tabular text-[11px] text-teal-800 dark:text-[#E5F463]">
-                    (aistudio.google.com/apikey)
-                  </span>{" "}
-                  with your Google account, then choose{" "}
-                  <strong>Get API key &rarr; Create API key</strong> (free tier included).
-                </li>
-                <li>
-                  Add it securely as{" "}
-                  <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono-tabular text-[11px]">
-                    GEMINI_API_KEY
-                  </code>{" "}
-                  in <strong>AI Studio Settings &rarr; Secrets</strong> (or in{" "}
-                  <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono-tabular text-[11px]">
-                    .env
-                  </code>{" "}
-                  for self-hosted servers). Keys stay strictly on{" "}
-                  <code className="font-mono-tabular text-[11px]">/api/*</code> and are never exposed in browser storage.
-                </li>
-              </ol>
-              <div className="pt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1">
-                  <ExternalLink className="w-3 h-3" />
-                  Path: Google AI Studio &rarr; Get API key &rarr; Settings &gt; Secrets
-                </span>
-              </div>
-            </div>
           </section>
 
           {/* Install Prompt if still in browser */}
