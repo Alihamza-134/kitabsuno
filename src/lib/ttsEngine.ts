@@ -112,12 +112,31 @@ export function updateNativeMediaState(
     window as unknown as {
       KitabSunoMedia?: {
         updateState?: (t: string, s: string, p: boolean) => void;
+        clearNotification?: () => void;
       };
     }
   ).KitabSunoMedia;
   if (mediaBridge && typeof mediaBridge.updateState === "function") {
     try {
       mediaBridge.updateState(title, subtitle, isPlaying);
+    } catch {
+      // Ignore media bridge errors
+    }
+  }
+}
+
+export function clearNativeMediaNotification(): void {
+  if (typeof window === "undefined") return;
+  const mediaBridge = (
+    window as unknown as {
+      KitabSunoMedia?: {
+        clearNotification?: () => void;
+      };
+    }
+  ).KitabSunoMedia;
+  if (mediaBridge && typeof mediaBridge.clearNotification === "function") {
+    try {
+      mediaBridge.clearNotification();
     } catch {
       // Ignore media bridge errors
     }

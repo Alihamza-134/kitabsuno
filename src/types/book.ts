@@ -70,6 +70,10 @@ export interface BookPage {
   ocrStatus?: "done" | "pending" | "processing" | "error";
   imageDataUrl?: string;
   ocrNotes?: string;
+  ocrConfidence?: number;
+  ocrEngine?: string;
+  ocrVersion?: number;
+  userEdited?: boolean;
   ocrWordBoxes?: Array<{
     text: string;
     leftPct: number;
@@ -133,7 +137,12 @@ export interface Book {
   chapters?: Array<{ title: string; pageNumber: number }>;
   isSample?: boolean;
   hasStoredPdfBlob?: boolean;
+  hasFolderOriginal?: boolean;
   coverDataUrl?: string;
+  contentHash?: string;
+  fileSizeBytes?: number;
+  originalFileName?: string;
+  originalExt?: string;
 }
 
 export type ReadingSurfaceMode = "standard" | "sepia" | "high-contrast";
@@ -219,4 +228,37 @@ export interface ImportPreviewDraft {
   pages: BookPage[];
   chapters?: Array<{ title: string; pageNumber: number }>;
   sourceFile?: File;
+  sourceContentUri?: string;
+  contentHash?: string;
+  originalExt?: string;
 }
+
+export type LibraryFolderBackend = "android-saf" | "web-fsa" | "opfs" | "none";
+
+export interface LibraryFolderConfig {
+  backend: LibraryFolderBackend;
+  uri?: string;
+  rootSubdir?: string;
+  displayName: string;
+  configuredAt: number;
+}
+
+export type DeleteBookMode = "appOnly" | "deleteFiles";
+
+export interface DeleteFailureDetail {
+  bookId: string;
+  title: string;
+  mode: DeleteBookMode;
+  failedSteps: string[];
+  errors: string[];
+}
+
+export interface PendingDeleteBatch {
+  batchId: string;
+  bookIds: string[];
+  mode: DeleteBookMode;
+  createdAt: number;
+  expiresAt: number;
+  snapshots: Book[];
+}
+

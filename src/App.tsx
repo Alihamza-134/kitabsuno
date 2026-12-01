@@ -2,7 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, FolderCheck, Trash2 } from "lucide-react";
 import { useAppStore } from "./store/useAppStore";
 import { useThemeSync } from "./hooks/useThemeSync";
 import { AppShell } from "./components/AppShell";
@@ -10,7 +11,7 @@ import { BrandMark } from "./components/BrandMark";
 import { ImageCropModal } from "./components/ImageCropModal";
 import { PdfPasswordModal } from "./components/PdfPasswordModal";
 import { PublicLegalPage } from "./components/PublicLegalPage";
-import { SplashOnboarding } from "./screens/SplashOnboarding";
+import { FolderSetupModal, SplashOnboarding } from "./screens/SplashOnboarding";
 import { LibraryScreen } from "./screens/LibraryScreen";
 import { ImportPreviewScreen } from "./screens/ImportPreviewScreen";
 import { ReaderScreen } from "./screens/ReaderScreen";
@@ -21,11 +22,14 @@ import { VoicesDictionaryScreen } from "./screens/VoicesDictionaryScreen";
 import { OcrManagerScreen } from "./screens/OcrManagerScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { t } from "./i18n";
+import { formatBytes, triggerHaptic } from "./lib/rtl";
+import type { DeleteBookMode } from "./types/book";
 
 interface IncomingAndroidFilePayload {
   name: string;
   mimeType?: string;
-  base64: string;
+  base64?: string;
+  contentUri?: string;
 }
 
 declare global {
@@ -57,15 +61,35 @@ export default function App() {
   const legalRoute = useAppStore((s) => s.legalRoute);
   const cropPrompt = useAppStore((s) => s.cropPrompt);
   const passwordPrompt = useAppStore((s) => s.passwordPrompt);
+  const restoreSummary = useAppStore((s) => s.restoreSummary);
+  const duplicatePrompt = useAppStore((s) => s.duplicatePrompt);
+  const deletePrompt = useAppStore((s) => s.deletePrompt);
   const isPlaying = useAppStore((s) => s.playback.ttsState.isPlaying);
 
   const initApp = useAppStore((s) => s.initApp);
   const setLegalRoute = useAppStore((s) => s.setLegalRoute);
   const handleIncomingFile = useAppStore((s) => s.handleIncomingFile);
+  const handleIncomingContentUri = useAppStore(
+    (s) => s.handleIncomingContentUri
+  );
   const confirmCroppedImage = useAppStore((s) => s.confirmCroppedImage);
   const cancelCropPrompt = useAppStore((s) => s.cancelCropPrompt);
   const cancelPasswordPrompt = useAppStore((s) => s.cancelPasswordPrompt);
+  const dismissRestoreSummary = useAppStore((s) => s.dismissRestoreSummary);
+  const resolveDuplicateImport = useAppStore((s) => s.resolveDuplicateImport);
+  const cancelDuplicatePrompt = useAppStore((s) => s.cancelDuplicatePrompt);
+  const confirmDeleteBooks = useAppStore((s) => s.confirmDeleteBooks);
+  const cancelDeletePrompt = useAppStore((s) => s.cancelDeletePrompt);
   const showToast = useAppStore((s) => s.showToast);
+
+  const [selectedDeleteMode, setSelectedDeleteMode] =
+    useState<DeleteBookMode>("appOnly");
+
+  useEffect(() => {
+    if (deletePrompt) {
+      setSelectedDeleteMode("appOnly");
+    }
+  }, [deletePrompt]);
 
   useEffect(() => {
     void initApp();
@@ -92,10 +116,20 @@ export default function App() {
     if (isLoadingLibrary || typeof window === "undefined") return;
 
     const handleIncoming = (payload: IncomingAndroidFilePayload) => {
-      if (!payload || !payload.base64) return;
+      if (!payload) return;
       try {
-        const file = decodeBase64ToFile(payload);
-        void handleIncomingFile(file);
+        if (payload.contentUri) {
+          void handleIncomingContentUri({
+            name: payload.name || "SharedDocument",
+            mimeType: payload.mimeType,
+            contentUri: payload.contentUri,
+          });
+          return;
+        }
+        if (payload.base64) {
+          const file = decodeBase64ToFile(payload);
+          void handleIncomingFile(file);
+        }
       } catch (err) {
         showToast(
           err instanceof Error
@@ -121,7 +155,7 @@ export default function App() {
         delete window.__kitabsunoOpenIncomingFile;
       }
     };
-  }, [isLoadingLibrary, handleIncomingFile, showToast]);
+  }, [isLoadingLibrary, handleIncomingFile, handleIncomingContentUri, showToast]);
 
   // Screen WakeLock while reading/listening when Keep Screen Awake is enabled
   useEffect(() => {
@@ -222,6 +256,8 @@ export default function App() {
     }
   };
 
+  const uiLang = settings.uiLanguage;
+
   return (
     <>
       <AppShell
@@ -229,27 +265,253 @@ export default function App() {
         mainContent={renderMainContent()}
       />
 
+      <FolderSetupModal />
+
       <ImageCropModal
         isOpen={Boolean(cropPrompt)}
         imageDataUrl={cropPrompt?.imageDataUrl || ""}
         title={cropPrompt?.title || "Scanned Page"}
-        uiLanguage={settings.uiLanguage}
+        uiLanguage={uiLang}
         onConfirm={(croppedUrl) => void confirmCroppedImage(croppedUrl)}
         onCancel={cancelCropPrompt}
       />
 
       <PdfPasswordModal
         isOpen={Boolean(passwordPrompt)}
-        fileName={passwordPrompt?.file.name || ""}
+        fileName={
+          passwordPrompt?.file?.name || passwordPrompt?.contentUri?.name || ""
+        }
         incorrectPassword={Boolean(passwordPrompt?.incorrectPassword)}
-        uiLanguage={settings.uiLanguage}
+        uiLanguage={uiLang}
         onUnlock={(password) => {
-          if (passwordPrompt) {
+          if (passwordPrompt?.file) {
             void handleIncomingFile(passwordPrompt.file, password);
+          } else if (passwordPrompt?.contentUri) {
+            void handleIncomingContentUri(passwordPrompt.contentUri, password);
           }
         }}
         onCancel={cancelPasswordPrompt}
       />
+
+      {/* Restore Summary Modal */}
+      {restoreSummary && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-summary-title"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-2xl p-5 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[var(--ks-success)]/15 text-[var(--ks-success)] flex items-center justify-center shrink-0">
+                <FolderCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 id="restore-summary-title" className="text-base font-bold">
+                  {t(uiLang, "restoreSummaryTitle")}
+                </h2>
+                <p className="text-xs font-semibold text-[var(--ks-accent)]">
+                  {t(uiLang, "restoreSummaryStats", {
+                    books: restoreSummary.books,
+                    ocrPages: restoreSummary.ocrPages,
+                  })}
+                </p>
+              </div>
+            </div>
+
+            {restoreSummary.rebuiltFromScan && (
+              <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3 text-xs text-[var(--ks-text-secondary)]">
+                {t(uiLang, "restoreSummaryRebuiltFromScan")}
+              </div>
+            )}
+
+            {restoreSummary.skippedItems.length > 0 && (
+              <div className="rounded-xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3 space-y-1">
+                <div className="text-xs font-bold text-[var(--ks-warning)]">
+                  {t(uiLang, "restoreSummarySkipped", {
+                    count: restoreSummary.skippedItems.length,
+                  })}
+                </div>
+                <ul className="text-[11px] text-[var(--ks-text)] space-y-0.5 max-h-28 overflow-y-auto">
+                  {restoreSummary.skippedItems.map((item, idx) => (
+                    <li key={idx} className="truncate">
+                      • {item}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={dismissRestoreSummary}
+              className="w-full min-h-[48px] rounded-2xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-sm font-semibold flex items-center justify-center gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{t(uiLang, "restoreSummaryDoneBtn")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Book Import Prompt */}
+      {duplicatePrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dup-book-title"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-[var(--ks-warning-soft)] text-[var(--ks-warning)] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h2 id="dup-book-title" className="text-base font-bold">
+                  {t(uiLang, "duplicateBookTitle")}
+                </h2>
+                <p className="text-xs text-[var(--ks-text-secondary)] leading-relaxed">
+                  {t(uiLang, "duplicateBookDesc", {
+                    title: duplicatePrompt.existingBook.title,
+                  })}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={cancelDuplicatePrompt}
+                className="min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] text-xs font-semibold"
+              >
+                {t(uiLang, "cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void resolveDuplicateImport("importAnyway")}
+                className="min-h-[48px] px-3 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold"
+              >
+                {t(uiLang, "duplicateImportAnyway")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void resolveDuplicateImport("open")}
+                className="min-h-[48px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold"
+              >
+                {t(uiLang, "duplicateOpenExisting")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transactional Delete Confirmation Modal (Bilingual UR + EN) */}
+      {deletePrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-book-modal-title"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[var(--ks-danger-soft)] text-[var(--ks-danger)] flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h2
+                  id="delete-book-modal-title"
+                  className="text-base font-bold leading-snug"
+                >
+                  {deletePrompt.books.length === 1
+                    ? t(uiLang, "deleteBookTitle", {
+                        title: deletePrompt.books[0].title,
+                      })
+                    : t(uiLang, "deleteBooksTitle", {
+                        count: deletePrompt.books.length,
+                      })}
+                </h2>
+                <p className="text-xs font-mono-tabular text-[var(--ks-text-muted)]">
+                  {t(uiLang, "deleteTotalSize", {
+                    size: formatBytes(deletePrompt.totalBytes),
+                  })}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5" role="radiogroup">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedDeleteMode === "appOnly"}
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setSelectedDeleteMode("appOnly");
+                }}
+                className={`w-full min-h-[60px] p-3.5 rounded-2xl border text-start transition-colors ${
+                  selectedDeleteMode === "appOnly"
+                    ? "border-[var(--ks-accent)] bg-[var(--ks-accent-soft)]"
+                    : "border-[var(--ks-border)]"
+                }`}
+              >
+                <div className="text-xs font-bold">
+                  {t(uiLang, "deleteModeAppOnly")}
+                </div>
+                <div className="text-[11px] text-[var(--ks-text-secondary)] mt-0.5 leading-snug">
+                  {t(uiLang, "deleteModeAppOnlyHint")}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedDeleteMode === "deleteFiles"}
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setSelectedDeleteMode("deleteFiles");
+                }}
+                className={`w-full min-h-[60px] p-3.5 rounded-2xl border text-start transition-colors ${
+                  selectedDeleteMode === "deleteFiles"
+                    ? "border-[var(--ks-danger)] bg-[var(--ks-danger-soft)]"
+                    : "border-[var(--ks-border)]"
+                }`}
+              >
+                <div className="text-xs font-bold text-[var(--ks-danger)]">
+                  {t(uiLang, "deleteModeAllFiles")}
+                </div>
+                <div className="text-[11px] text-[var(--ks-text-secondary)] mt-0.5 leading-snug">
+                  {t(uiLang, "deleteModeAllFilesHint")}
+                </div>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={cancelDeletePrompt}
+                className="min-h-[48px] rounded-2xl border border-[var(--ks-border-strong)] text-sm font-semibold"
+              >
+                {t(uiLang, "cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("medium");
+                  void confirmDeleteBooks(selectedDeleteMode);
+                }}
+                className={`min-h-[48px] rounded-2xl text-white text-sm font-semibold ${
+                  selectedDeleteMode === "deleteFiles"
+                    ? "bg-[var(--ks-danger)]"
+                    : "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
+                }`}
+              >
+                {t(uiLang, "deleteConfirmBtn")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

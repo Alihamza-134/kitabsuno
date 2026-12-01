@@ -194,6 +194,12 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                     />
                   </div>
 
+                  {status?.errorMessage && (
+                    <div className="rounded-xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] px-3 py-2 text-xs text-[var(--ks-warning)] font-medium">
+                      {status.errorMessage}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {donePages < total && (
                       <>

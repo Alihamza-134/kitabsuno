@@ -207,3 +207,141 @@ export async function openPdfFromBlob(
     throw classifyPdfOpenError(err);
   }
 }
+
+class SafDataRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+  private readonly bookId: string;
+  private readonly ext: string;
+  private readonly totalLength: number;
+  private aborted = false;
+
+  constructor(
+    bookId: string,
+    ext: string,
+    totalLength: number,
+    initialData: Uint8Array
+  ) {
+    super(totalLength, initialData, false);
+    this.bookId = bookId;
+    this.ext = ext;
+    this.totalLength = totalLength;
+  }
+
+  override async requestDataRange(begin: number, end: number): Promise<void> {
+    if (this.aborted) return;
+    try {
+      const { readOriginalBookSliceFromFolder } = await import("./folderStorage");
+      const clampedBegin = Math.max(0, begin);
+      const clampedEnd = Math.min(this.totalLength, end);
+      const len = Math.max(0, clampedEnd - clampedBegin);
+      const slice = await readOriginalBookSliceFromFolder(
+        this.bookId,
+        this.ext,
+        clampedBegin,
+        len
+      );
+      if (!this.aborted) {
+        this.onDataRange(clampedBegin, slice);
+      }
+    } catch {
+      this.onDataRange(begin, null);
+    }
+  }
+
+  override abort(): void {
+    this.aborted = true;
+  }
+}
+
+export async function openPdfFromFolder(
+  bookId: string,
+  ext = "pdf",
+  password?: string
+): Promise<ManagedPdfDocument | null> {
+  const {
+    getOriginalBookInfoFromFolder,
+    readOriginalBookSliceFromFolder,
+  } = await import("./folderStorage");
+
+  const info = await getOriginalBookInfoFromFolder(bookId, ext);
+  if (!info.exists || info.size <= 0) return null;
+
+  if (
+    info.size > DIRECT_BUFFER_THRESHOLD_BYTES &&
+    typeof pdfjsLib.PDFDataRangeTransport === "function"
+  ) {
+    const initialSlice = await readOriginalBookSliceFromFolder(
+      bookId,
+      ext,
+      0,
+      Math.min(info.size, RANGE_CHUNK_BYTES)
+    );
+    const transport = new SafDataRangeTransport(
+      bookId,
+      ext,
+      info.size,
+      initialSlice
+    );
+    const loadingTask = pdfjsLib.getDocument({
+      range: transport,
+      rangeChunkSize: RANGE_CHUNK_BYTES,
+      ...(password ? { password } : {}),
+      ...getPdfAssetParams(),
+    });
+    try {
+      const pdf = await loadingTask.promise;
+      let disposed = false;
+      return {
+        pdf,
+        destroy: async () => {
+          if (disposed) return;
+          disposed = true;
+          transport.abort();
+          try {
+            await pdf.cleanup(false);
+          } catch {
+            // Ignore cleanup errors
+          }
+          try {
+            await loadingTask.destroy();
+          } catch {
+            // Ignore worker destroy errors
+          }
+        },
+      };
+    } catch (err) {
+      transport.abort();
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Ignore
+      }
+      const classified = classifyPdfOpenError(err);
+      if (classified instanceof PdfPasswordRequiredError) {
+        throw classified;
+      }
+    }
+  }
+
+  const { readOriginalBookBlobFromFolder } = await import("./folderStorage");
+  const blob = await readOriginalBookBlobFromFolder(bookId, ext, "application/pdf");
+  if (!blob || blob.size === 0) return null;
+  return await openPdfFromBlob(blob, password);
+}
+
+/**
+ * Opens a PDF from IndexedDB fast cache first, falling back seamlessly
+ * to SAF/Library Folder range-streaming (supporting >1 GB PDFs).
+ */
+export async function openPdfForBook(
+  bookId: string,
+  ext = "pdf",
+  password?: string
+): Promise<ManagedPdfDocument | null> {
+  const { loadBookFileBlob } = await import("./storage");
+  const blob = await loadBookFileBlob(bookId);
+  if (blob && blob.size > 0) {
+    return await openPdfFromBlob(blob, password);
+  }
+  return await openPdfFromFolder(bookId, ext, password);
+}
+

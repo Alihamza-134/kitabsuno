@@ -2,14 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import {
   pdfjsLib,
-  openPdfFromBlob,
+  openPdfForBook,
   type ManagedPdfDocument,
 } from "../lib/pdfConfig";
-import { loadBookFileBlob } from "../lib/storage";
 
 interface OriginalPageViewerProps {
   bookId: string;
   hasStoredPdfBlob?: boolean;
+  hasFolderOriginal?: boolean;
+  originalExt?: string;
   pageNumber: number;
   imageDataUrl?: string;
   isScanned?: boolean;
@@ -28,6 +29,8 @@ interface TextBox {
 export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   bookId,
   hasStoredPdfBlob,
+  hasFolderOriginal,
+  originalExt,
   pageNumber,
   imageDataUrl,
   isScanned,
@@ -79,7 +82,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   }, [bookId]);
 
   useEffect(() => {
-    if (!hasStoredPdfBlob || imageDataUrl) return;
+    if ((!hasStoredPdfBlob && !hasFolderOriginal) || imageDataUrl) return;
 
     const mySeq = ++renderSeqRef.current;
     let cancelled = false;
@@ -95,21 +98,19 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
 
       try {
         if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
-          const blob = await loadBookFileBlob(bookId);
-          if (cancelled || mySeq !== renderSeqRef.current) return;
-          if (!blob || blob.size === 0) {
-            setRenderError(
-              "Original PDF file is unavailable locally. Switch to Text View above to continue reading."
-            );
-            return;
-          }
           if (managedPdfRef.current) {
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
-          const loaded = await openPdfFromBlob(blob);
+          const loaded = await openPdfForBook(bookId, originalExt || "pdf");
           if (cancelled || mySeq !== renderSeqRef.current) {
-            await loaded.destroy().catch(() => {});
+            await loaded?.destroy().catch(() => {});
+            return;
+          }
+          if (!loaded) {
+            setRenderError(
+              "Original PDF file is unavailable locally. Switch to Text View above to continue reading."
+            );
             return;
           }
           managedPdfRef.current = loaded;
@@ -250,6 +251,8 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   }, [
     bookId,
     hasStoredPdfBlob,
+    hasFolderOriginal,
+    originalExt,
     pageNumber,
     imageDataUrl,
     isScanned,

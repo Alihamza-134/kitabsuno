@@ -92,6 +92,9 @@ export const VoicesDictionaryScreen: React.FC = () => {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const popSubScreen = useAppStore((s) => s.popSubScreen);
   const showToast = useAppStore((s) => s.showToast);
+  const syncPronunciationDictionaryToFolder = useAppStore(
+    (s) => s.syncPronunciationDictionaryToFolder
+  );
 
   const { voiceStatus, checkingVoices, recheckVoices } = useDeviceVoices();
 
@@ -124,6 +127,7 @@ export const VoicesDictionaryScreen: React.FC = () => {
     setWordRules(next.wordRules);
     setOriginalWord("");
     setSpokenAs("");
+    void syncPronunciationDictionaryToFolder();
     showToast(t(uiLang, "wordPronunciationSaved"), "success");
   };
 
@@ -131,6 +135,7 @@ export const VoicesDictionaryScreen: React.FC = () => {
     triggerHaptic("light");
     const next = removeWordRule(id);
     setWordRules(next.wordRules);
+    void syncPronunciationDictionaryToFolder();
   };
 
   const handleTestRule = (text: string, script: MonolingualCode = "ur") => {

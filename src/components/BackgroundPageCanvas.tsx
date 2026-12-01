@@ -1,14 +1,15 @@
 import React, { useEffect, useRef } from "react";
 import {
   pdfjsLib,
-  openPdfFromBlob,
+  openPdfForBook,
   type ManagedPdfDocument,
 } from "../lib/pdfConfig";
-import { loadBookFileBlob } from "../lib/storage";
 
 interface BackgroundPageCanvasProps {
   bookId: string;
   hasStoredPdfBlob?: boolean;
+  hasFolderOriginal?: boolean;
+  originalExt?: string;
   pageNumber: number;
   imageDataUrl?: string;
 }
@@ -21,6 +22,8 @@ interface BackgroundPageCanvasProps {
 export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
   bookId,
   hasStoredPdfBlob,
+  hasFolderOriginal,
+  originalExt,
   pageNumber,
   imageDataUrl,
 }) => {
@@ -81,7 +84,7 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
       };
     }
 
-    if (!hasStoredPdfBlob) return;
+    if (!hasStoredPdfBlob && !hasFolderOriginal) return;
 
     const renderPdfPage = async () => {
       let activePage: pdfjsLib.PDFPageProxy | null = null;
@@ -89,17 +92,13 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
 
       try {
         if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
-          const blob = await loadBookFileBlob(bookId);
-          if (!blob || blob.size === 0 || cancelled || mySeq !== renderSeqRef.current) {
-            return;
-          }
           if (managedPdfRef.current) {
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
-          const loaded = await openPdfFromBlob(blob);
-          if (cancelled || mySeq !== renderSeqRef.current) {
-            await loaded.destroy().catch(() => {});
+          const loaded = await openPdfForBook(bookId, originalExt || "pdf");
+          if (!loaded || cancelled || mySeq !== renderSeqRef.current) {
+            await loaded?.destroy().catch(() => {});
             return;
           }
           managedPdfRef.current = loaded;
@@ -172,9 +171,9 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
         // Ignore
       }
     };
-  }, [bookId, hasStoredPdfBlob, pageNumber, imageDataUrl]);
+  }, [bookId, hasStoredPdfBlob, hasFolderOriginal, originalExt, pageNumber, imageDataUrl]);
 
-  if (!hasStoredPdfBlob && !imageDataUrl) return null;
+  if (!hasStoredPdfBlob && !hasFolderOriginal && !imageDataUrl) return null;
 
   return (
     <div

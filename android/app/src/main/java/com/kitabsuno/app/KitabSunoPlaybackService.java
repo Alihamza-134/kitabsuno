@@ -29,6 +29,7 @@ public class KitabSunoPlaybackService extends Service {
     public static final int NOTIFICATION_ID = 4108;
 
     public static final String ACTION_UPDATE = "com.kitabsuno.app.SERVICE_UPDATE";
+    public static final String ACTION_CLEAR = "com.kitabsuno.app.SERVICE_CLEAR";
     public static final String ACTION_CMD_PLAY = "com.kitabsuno.app.CMD_PLAY";
     public static final String ACTION_CMD_PAUSE = "com.kitabsuno.app.CMD_PAUSE";
     public static final String ACTION_CMD_NEXT = "com.kitabsuno.app.CMD_NEXT";
@@ -165,6 +166,10 @@ public class KitabSunoPlaybackService extends Service {
         }
         if (ACTION_CMD_STOP.equals(action)) {
             emitMediaAction("stop");
+            stopPlaybackService();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_CLEAR.equals(action)) {
             stopPlaybackService();
             return START_NOT_STICKY;
         }

@@ -1,5 +1,16 @@
 import React from "react";
-import { BookOpen, Headphones, Loader2, Plus, Settings, X } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  FolderOpen,
+  Headphones,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  X,
+} from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
 import { useResponsiveLayout } from "../hooks/useResponsiveLayout";
 import { MiniPlayer } from "./MiniPlayer";
@@ -24,8 +35,17 @@ export const AppShell: React.FC<AppShellProps> = ({
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const setAddSheetOpen = useAppStore((s) => s.setAddSheetOpen);
   const extractionProgress = useAppStore((s) => s.extractionProgress);
+  const migrationState = useAppStore((s) => s.migrationState);
+  const deleteProgress = useAppStore((s) => s.deleteProgress);
+  const folderIssue = useAppStore((s) => s.folderIssue);
+  const failedCleanups = useAppStore((s) => s.failedCleanups);
+  const undoDeleteToast = useAppStore((s) => s.undoDeleteToast);
   const toast = useAppStore((s) => s.toast);
   const dismissToast = useAppStore((s) => s.dismissToast);
+  const relinkLibraryFolder = useAppStore((s) => s.relinkLibraryFolder);
+  const undoPendingDelete = useAppStore((s) => s.undoPendingDelete);
+  const retryFailedCleanup = useAppStore((s) => s.retryFailedCleanup);
+  const dismissFailedCleanup = useAppStore((s) => s.dismissFailedCleanup);
   const isPlaying = useAppStore((s) => s.playback.ttsState.isPlaying);
 
   const { isTabletOrDesktop } = useResponsiveLayout();
@@ -34,14 +54,106 @@ export const AppShell: React.FC<AppShellProps> = ({
     subScreen?.type === "reader" ||
     subScreen?.type === "importPreview";
 
+  const activeProgressBanner = migrationState?.active
+    ? {
+        stage: migrationState.detail,
+        detail:
+          migrationState.total > 0
+            ? `${migrationState.current} / ${migrationState.total}`
+            : "",
+      }
+    : deleteProgress?.active
+      ? {
+          stage: t(uiLang, "deleteConfirmBtn"),
+          detail: `${deleteProgress.current} / ${deleteProgress.total}`,
+        }
+      : extractionProgress;
+
   return (
     <div className="min-h-dvh ks-surface flex flex-col">
       <a href="#main-content" className="skip-to-content">
         {t(uiLang, "tabLibrary")}
       </a>
 
-      {/* Extraction progress banner */}
-      {extractionProgress && (
+      {/* Top Recovery / Partial Delete Failure Banners */}
+      {(folderIssue || failedCleanups.length > 0) && !isFullscreenSub && (
+        <div className="px-3 pt-2 max-w-2xl w-full mx-auto space-y-2 z-30">
+          {folderIssue && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[var(--ks-warning)]/45 bg-[var(--ks-warning-soft)] p-3.5 flex items-start gap-3"
+            >
+              <AlertTriangle className="w-5 h-5 text-[var(--ks-warning)] shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="text-xs font-bold text-[var(--ks-warning)]">
+                  {t(uiLang, "folderPermissionLostTitle")}
+                </div>
+                <p className="text-xs text-[var(--ks-text)] leading-relaxed">
+                  {folderIssue.reason === "not_found"
+                    ? t(uiLang, "folderNotFoundDesc")
+                    : t(uiLang, "folderPermissionLostDesc")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("medium");
+                    void relinkLibraryFolder();
+                  }}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  <span>{t(uiLang, "folderRelinkBtn")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {failedCleanups.map((item) => (
+            <div
+              key={item.bookId}
+              role="alert"
+              className="rounded-2xl border border-[var(--ks-danger)]/45 bg-[var(--ks-danger-soft)] p-3.5 flex items-start gap-3"
+            >
+              <AlertTriangle className="w-5 h-5 text-[var(--ks-danger)] shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="text-xs font-bold text-[var(--ks-danger)]">
+                  {t(uiLang, "deletePartialFailureTitle", {
+                    title: item.title,
+                  })}
+                </div>
+                <p className="text-xs text-[var(--ks-text)] leading-relaxed">
+                  {t(uiLang, "deletePartialFailureSteps", {
+                    steps: item.failedSteps.join(", "),
+                  })}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic("medium");
+                      void retryFailedCleanup(item.bookId);
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[var(--ks-danger)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{t(uiLang, "retryCleanup")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissFailedCleanup(item.bookId)}
+                    className="min-h-[44px] px-3.5 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold"
+                  >
+                    {t(uiLang, "dismiss")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Extraction / Migration / Bulk Delete Progress Banner */}
+      {activeProgressBanner && (
         <div
           role="status"
           aria-live="polite"
@@ -50,17 +162,19 @@ export const AppShell: React.FC<AppShellProps> = ({
           <Loader2 className="w-5 h-5 animate-spin text-[var(--ks-accent)] shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold truncate">
-              {extractionProgress.stage}
+              {activeProgressBanner.stage}
             </div>
-            <div className="text-[11px] text-[var(--ks-text-muted)] truncate">
-              {extractionProgress.detail}
-            </div>
+            {activeProgressBanner.detail && (
+              <div className="text-[11px] text-[var(--ks-text-muted)] truncate">
+                {activeProgressBanner.detail}
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Non-blocking toast */}
-      {toast && !extractionProgress && (
+      {toast && !activeProgressBanner && (
         <div
           role="status"
           aria-live="polite"
@@ -111,6 +225,36 @@ export const AppShell: React.FC<AppShellProps> = ({
           <section className="w-full min-w-0">{mainContent}</section>
         )}
       </main>
+
+      {/* 8-Second Delete Undo Snackbar */}
+      {undoDeleteToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed inset-x-3 z-50 max-w-md mx-auto rounded-2xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-[var(--ks-shadow-float)] px-4 py-2.5 flex items-center justify-between gap-3 ks-fade-enter ${
+            isFullscreenSub ? "bottom-4" : "bottom-[84px]"
+          }`}
+        >
+          <span className="text-xs font-semibold truncate">
+            {undoDeleteToast.count === 1
+              ? `${t(uiLang, "deleteUndoToastSingle")} — ${undoDeleteToast.titles[0] || ""}`
+              : t(uiLang, "deleteUndoToastMulti", {
+                  count: undoDeleteToast.count,
+                })}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("medium");
+              void undoPendingDelete(undoDeleteToast.batchId);
+            }}
+            className="min-h-[44px] px-3.5 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{t(uiLang, "undo")}</span>
+          </button>
+        </div>
+      )}
 
       {/* Bottom Floating Mini-Player + 4-Tab Bar (Mobile & Tablet Base Chrome) */}
       {!isFullscreenSub && (

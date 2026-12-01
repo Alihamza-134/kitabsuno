@@ -11,7 +11,15 @@ import {
   isLikelyOcrGibberish,
   isSparseOrWatermarkText,
 } from "./textProcessor";
+import {
+  inferOriginalExtension,
+  loadFolderConfig,
+  readOriginalBookBlobFromFolder,
+  syncFullBookToFolder,
+  syncLibraryManifestToFolder,
+} from "./folderStorage";
 
+export const MAX_IDB_BLOB_BYTES = 80 * 1024 * 1024;
 const DB_NAME = "KitabSunoDB";
 const DB_VERSION = 3;
 const STORE_BOOKS = "books";
@@ -380,7 +388,8 @@ export async function getAllBooks(): Promise<Book[]> {
       req.onerror = () => reject(req.error);
     });
 
-    if (rawBooks.length === 0 && !localStorage.getItem(SEEDED_KEY)) {
+    const folderCfg = loadFolderConfig();
+    if (rawBooks.length === 0 && !localStorage.getItem(SEEDED_KEY) && !folderCfg) {
       const samples = getSampleBooks();
       for (const sample of samples) {
         await saveBook(sample);
@@ -424,6 +433,9 @@ export async function saveBookFileBlob(
   bookId: string,
   fileBlob: Blob
 ): Promise<void> {
+  if (fileBlob.size > MAX_IDB_BLOB_BYTES) {
+    throw new Error("FILE_EXCEEDS_IDB_CACHE_LIMIT");
+  }
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_BOOK_FILES, "readwrite");
@@ -522,6 +534,31 @@ export async function updateBookProgress(
   });
 }
 
+export async function verifyBookRemovedFromIndexedDb(
+  bookId: string
+): Promise<boolean> {
+  try {
+    const db = await openDB();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction([STORE_BOOKS, STORE_BOOK_FILES], "readonly");
+      const reqBook = tx.objectStore(STORE_BOOKS).get(bookId);
+      const reqFile = tx.objectStore(STORE_BOOK_FILES).get(bookId);
+      let bookRes: unknown = undefined;
+      let fileRes: unknown = undefined;
+      reqBook.onsuccess = () => {
+        bookRes = reqBook.result;
+      };
+      reqFile.onsuccess = () => {
+        fileRes = reqFile.result;
+      };
+      tx.oncomplete = () => resolve(bookRes === undefined && fileRes === undefined);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteBook(bookId: string): Promise<void> {
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
@@ -529,8 +566,25 @@ export async function deleteBook(bookId: string): Promise<void> {
     tx.objectStore(STORE_BOOKS).delete(bookId);
     tx.objectStore(STORE_BOOK_FILES).delete(bookId);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error || new Error("IndexedDB delete failed"));
+    tx.onabort = () => reject(tx.error || new Error("IndexedDB delete aborted"));
   });
+
+  const clean = await verifyBookRemovedFromIndexedDb(bookId);
+  if (!clean) {
+    // Second explicit pass before reporting error
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_BOOKS, STORE_BOOK_FILES], "readwrite");
+      tx.objectStore(STORE_BOOKS).delete(bookId);
+      tx.objectStore(STORE_BOOK_FILES).delete(bookId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("IndexedDB delete retry failed"));
+    });
+    const cleanAfterRetry = await verifyBookRemovedFromIndexedDb(bookId);
+    if (!cleanAfterRetry) {
+      throw new Error(`IndexedDB still contains records for ${bookId}`);
+    }
+  }
 }
 
 export async function clearOcrCacheForBook(bookId: string): Promise<number> {
@@ -583,6 +637,9 @@ export async function getPerBookStorageBreakdown(
     if (b.hasStoredPdfBlob) {
       const blob = await loadBookFileBlob(b.id);
       if (blob) bytes += blob.size;
+      else if (b.fileSizeBytes) bytes += b.fileSizeBytes;
+    } else if (b.hasFolderOriginal && b.fileSizeBytes) {
+      bytes += b.fileSizeBytes;
     }
     out.push({
       bookId: b.id,
@@ -842,11 +899,25 @@ export async function buildLibraryBackupZipBlob(
     const filesFolder = zip.folder("files");
     if (filesFolder) {
       for (const b of books) {
-        if (!b.hasStoredPdfBlob) continue;
-        const blob = await loadBookFileBlob(b.id);
-        if (blob && blob.size > 0) {
+        const ext = inferOriginalExtension(b);
+        let blob: Blob | null = null;
+        if (b.hasStoredPdfBlob) {
+          blob = await loadBookFileBlob(b.id);
+        }
+        if (
+          !blob &&
+          b.hasFolderOriginal &&
+          (b.fileSizeBytes || 0) <= 150 * 1024 * 1024
+        ) {
+          blob = await readOriginalBookBlobFromFolder(
+            b.id,
+            ext,
+            b.sourceType === "pdf" ? "application/pdf" : "application/octet-stream"
+          );
+        }
+        if (blob && blob.size > 0 && blob.size <= 150 * 1024 * 1024) {
           const buf = await blob.arrayBuffer();
-          filesFolder.file(`${b.id}.pdf`, buf);
+          filesFolder.file(`${b.id}.${ext}`, buf);
         }
       }
     }
@@ -930,29 +1001,62 @@ export async function importLibraryBackupZip(
       continue;
     }
 
-    // Restore associated PDF binary if bundled
+    // Restore associated original binary if bundled (supports both legacy .pdf and .<ext>)
+    const ext = inferOriginalExtension(book);
     let hasPdf = Boolean(book.hasStoredPdfBlob);
-    const pdfEntry = zip.file(`files/${book.id}.pdf`);
-    if (pdfEntry) {
-      const pdfBytes = await pdfEntry.async("uint8array");
-      const pdfBlob = new Blob([new Uint8Array(pdfBytes)], {
-        type: "application/pdf",
-      });
-      await saveBookFileBlob(book.id, pdfBlob);
-      hasPdf = true;
+    let hasFolderOriginal = Boolean(book.hasFolderOriginal);
+    const fileEntry =
+      zip.file(`files/${book.id}.${ext}`) || zip.file(`files/${book.id}.pdf`);
+    let restoredBlob: Blob | undefined;
+
+    if (fileEntry) {
+      const bytes = await fileEntry.async("uint8array");
+      const mime =
+        book.sourceType === "pdf"
+          ? "application/pdf"
+          : "application/octet-stream";
+      restoredBlob = new Blob([new Uint8Array(bytes)], { type: mime });
+      if (book.sourceType === "pdf") {
+        try {
+          await saveBookFileBlob(book.id, restoredBlob);
+          hasPdf = true;
+        } catch {
+          hasPdf = false;
+        }
+      }
     } else if (!existingIds.has(book.id)) {
       hasPdf = false;
+      hasFolderOriginal = false;
     }
 
-    await saveBook({
+    const nextBook: Book = {
       ...book,
+      originalExt: ext,
       hasStoredPdfBlob: hasPdf,
+      hasFolderOriginal,
       updatedAt: Date.now(),
-    });
+    };
+
+    if (loadFolderConfig()) {
+      try {
+        const syncedOrig = await syncFullBookToFolder(nextBook, {
+          sourceFile: restoredBlob,
+        });
+        if (syncedOrig) nextBook.hasFolderOriginal = true;
+      } catch {
+        // Keep IDB save even if folder write hits transient error
+      }
+    }
+
+    await saveBook(nextBook);
     importedBooks++;
   }
 
   localStorage.setItem(SEEDED_KEY, "1");
+  if (loadFolderConfig()) {
+    const allBooks = await getAllBooks();
+    await syncLibraryManifestToFolder(allBooks, loadSettings()).catch(() => {});
+  }
   return { importedBooks, skippedBooks, restoredSettings };
 }
 

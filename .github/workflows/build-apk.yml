@@ -48,7 +48,14 @@ jobs:
       - name: Make Gradle Wrapper Executable
         run: chmod +x android/gradlew
 
-      - name: Decode Release Keystore (If Configured)
+      - name: Compute Increasing Android Version
+        id: ver
+        run: |
+          VC=$((GITHUB_RUN_NUMBER + 10))
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+          echo "version_name=2.1.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Decode Fixed App Signing Keystore (Required for Update Without Uninstall)
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -56,19 +63,28 @@ jobs:
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/android/release-keystore.jks"
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/android/release-keystore.jks" >> "$GITHUB_ENV"
           else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Debug APKs will fall back to runner ephemeral keystore and will NOT update cleanly over future CI builds until secrets are configured."
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Debug APK
+      - name: Build Debug APK (Signed With Fixed Keystore When Configured)
+        env:
+          ANDROID_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          ANDROID_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           ./gradlew assembleDebug --stacktrace
 
-      - name: Build Signed Release APK & AAB (If Keystore Provided)
+      - name: Build Signed Release APK & AAB
         if: steps.keystore.outputs.has_keystore == 'true'
         env:
-          KEYSTORE_FILE: ${{ github.workspace }}/android/release-keystore.jks
+          ANDROID_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          ANDROID_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -79,12 +95,12 @@ jobs:
       - name: Collect Build Artifacts
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/KitabSuno-v2.0.0-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-debug.apk"
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk apk-output/KitabSuno-v2.0.0-release.apk
+            cp android/app/build/outputs/apk/release/app-release.apk "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.apk"
           fi
           if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
-            cp android/app/build/outputs/bundle/release/app-release.aab apk-output/KitabSuno-v2.0.0-release.aab
+            cp android/app/build/outputs/bundle/release/app-release.aab "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.aab"
           fi
           ls -lh apk-output
 

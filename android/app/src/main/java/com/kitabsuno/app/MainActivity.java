@@ -78,6 +78,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(LibraryFolderPlugin.class);
         super.onCreate(savedInstanceState);
 
         Window window = getWindow();
@@ -323,7 +324,8 @@ public class MainActivity extends BridgeActivity {
                     mimeType = "application/octet-stream";
                 }
 
-                byte[] bytes;
+                boolean tooLargeForBase64 = false;
+                byte[] bytes = null;
                 try (InputStream is = resolver.openInputStream(targetUri)) {
                     if (is == null) return;
                     ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -333,18 +335,25 @@ public class MainActivity extends BridgeActivity {
                     while ((read = is.read(buf)) != -1) {
                         total += read;
                         if (total > MAX_INCOMING_FILE_BYTES) {
-                            return;
+                            tooLargeForBase64 = true;
+                            break;
                         }
                         baos.write(buf, 0, read);
                     }
-                    bytes = baos.toByteArray();
+                    if (!tooLargeForBase64) {
+                        bytes = baos.toByteArray();
+                    }
                 }
 
-                String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
                 JSONObject payload = new JSONObject();
                 payload.put("name", fileName);
                 payload.put("mimeType", mimeType);
-                payload.put("base64", b64);
+                if (tooLargeForBase64) {
+                    payload.put("contentUri", targetUri.toString());
+                } else {
+                    String b64 = Base64.encodeToString(bytes != null ? bytes : new byte[0], Base64.NO_WRAP);
+                    payload.put("base64", b64);
+                }
 
                 String js =
                     "(function(p){" +
@@ -591,6 +600,16 @@ public class MainActivity extends BridgeActivity {
                 } else {
                     startService(serviceIntent);
                 }
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void clearNotification() {
+            try {
+                Intent serviceIntent = new Intent(MainActivity.this, KitabSunoPlaybackService.class);
+                serviceIntent.setAction(KitabSunoPlaybackService.ACTION_CLEAR);
+                startService(serviceIntent);
             } catch (Exception ignored) {
             }
         }

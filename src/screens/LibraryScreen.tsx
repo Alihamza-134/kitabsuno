@@ -47,7 +47,7 @@ export const LibraryScreen: React.FC = () => {
   const openBookInReader = useAppStore((s) => s.openBookInReader);
   const pushSubScreen = useAppStore((s) => s.pushSubScreen);
   const setAddSheetOpen = useAppStore((s) => s.setAddSheetOpen);
-  const deleteBooksByIds = useAppStore((s) => s.deleteBooksByIds);
+  const requestDeleteBooks = useAppStore((s) => s.requestDeleteBooks);
   const toggleBookFinished = useAppStore((s) => s.toggleBookFinished);
 
   const [filter, setFilter] = useState<FilterKey>("all");
@@ -167,7 +167,9 @@ export const LibraryScreen: React.FC = () => {
                 type="button"
                 onClick={() => {
                   triggerHaptic("medium");
-                  void deleteBooksByIds(selectedIds).then(() => setSelectedIds([]));
+                  void requestDeleteBooks(selectedIds).then(() =>
+                    setSelectedIds([])
+                  );
                 }}
                 aria-label={t(uiLang, "deleteSelected")}
                 className="min-h-[44px] px-3 rounded-xl bg-[var(--ks-danger-soft)] text-[var(--ks-danger)] text-xs font-semibold flex items-center gap-1.5"
@@ -536,7 +538,7 @@ export const LibraryScreen: React.FC = () => {
                                 type="button"
                                 onClick={() => {
                                   setSwipedBookId(null);
-                                  void deleteBooksByIds([book.id]);
+                                  void requestDeleteBooks([book.id]);
                                 }}
                                 aria-label={t(uiLang, "delete")}
                                 className="touch-target flex items-center justify-center rounded-xl bg-[var(--ks-danger-soft)] text-[var(--ks-danger)]"

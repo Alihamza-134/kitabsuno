@@ -128,21 +128,43 @@ npm run build
 npx cap sync android
 ```
 
-### Generating an Android Release Keystore & GitHub Secrets
+### Update Without Uninstall: Release & Debug Keystore Setup
 
-Generate a release signing keystore locally using Java `keytool`:
+All GitHub Actions APK builds (`debug` and `release`) sign with the **exact same keystore** and keep a constant `applicationId` (`com.kitabsuno.app`) alongside a monotonically increasing `versionCode` (automatically computed from `GITHUB_RUN_NUMBER + 10` or `version_code_offset` in `.github/workflows/build-apk.yml`). Installing a newer APK over an older build preserves all app data without uninstalling.
+
+Generate your signing keystore **once** locally using Java `keytool` and keep it backed up safely:
 
 ```bash
 keytool -genkeypair -v -keystore kitabsuno-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias kitabsuno
 base64 -w 0 kitabsuno-release.jks
 ```
 
-Add these 4 repository secrets in **GitHub → Settings → Secrets and variables → Actions** for `.github/workflows/build-apk.yml` to produce signed release `.apk` & `.aab` builds:
+Add these 4 repository secrets in **GitHub → Settings → Secrets and variables → Actions**:
 
-- `ANDROID_KEYSTORE_BASE64`: Base64 string of `kitabsuno-release.jks`
-- `ANDROID_KEYSTORE_PASSWORD`: Keystore password
-- `ANDROID_KEY_ALIAS`: `kitabsuno`
-- `ANDROID_KEY_PASSWORD`: Key password (usually same as keystore password)
+- `ANDROID_KEYSTORE_BASE64`: Single-line Base64 output of `kitabsuno-release.jks`
+- `ANDROID_KEYSTORE_PASSWORD`: Keystore password you entered in `keytool`
+- `ANDROID_KEY_ALIAS`: `kitabsuno` (or the alias you passed to `-alias`)
+- `ANDROID_KEY_PASSWORD`: Key password (same as keystore password if unchanged)
+
+> **Note:** Android refuses to update an APK in place if the signing certificate changes. Once your repository secrets are set, every CI APK (both debug and release) shares that single certificate so upgrades always install smoothly over older versions.
+
+## Permanent Library Folder & Android Auto Backup
+
+KitabSuno uses Android's **Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`)** with persisted tree URI permissions (`takePersistableUriPermission`) — never `MANAGE_EXTERNAL_STORAGE` / all-files access. Your chosen shared folder (recommended: `Documents/KitabSuno`) acts as the **permanent source of truth** that survives app uninstall and reinstall:
+
+```text
+KitabSuno/
+  library.json                     # Atomic manifest (schemaVersion, books index, settings, pendingDeletes)
+  books/<bookId>/book.<ext>        # Original PDF, EPUB, DOCX, TXT, or image (chunked >1 GB streaming)
+  books/<bookId>/meta.json         # Book title, author, language, pageCount, contentHash
+  books/<bookId>/progress.json     # Last read page, sentence, word, speed, voice, finished flag
+  books/<bookId>/annotations.json  # Bookmarks, notes, highlights, custom pronunciation words
+  books/<bookId>/ocr/page-0001.json# Per-page OCR text, sentences, confidence, engine, userEdited
+  covers/<bookId>.jpg              # Cached book cover image
+```
+
+- **Atomic Write-Through & Crash Safety:** JSON and binary writes write `.tmp` first, flush to disk, rotate `.bak` recovery copies, and rename atomically. Interrupted writes and corrupted `library.json` files automatically fall back to `.bak` or rebuild cleanly by scanning `books/*/meta.json`.
+- **Android Auto Backup Scope:** `android/app/src/main/AndroidManifest.xml`, `res/xml/backup_rules.xml`, and `res/xml/data_extraction_rules.xml` restrict Android Auto Backup strictly to tiny `sharedpref` preferences (`android:allowBackup="true"`), explicitly excluding large book caches and databases.
 
 ## Installing Urdu Offline Voice on Android
 
@@ -153,16 +175,21 @@ Add these 4 repository secrets in **GitHub → Settings → Secrets and variable
 
 ## Known On-Device Nastaliq Limitations
 
-- **Scanned Urdu Nastaliq OCR Accuracy:** Tesseract LSTM (`urd.traineddata` fast) was trained primarily on printed Urdu fonts rather than multi-level calligraphic Nastaliq ligatures; crisp 300 DPI Naskh or modern book typography extracts accurately, whereas ornate overlapping Nastaliq scans may have word-level typos (editable directly per page and saved permanently in IndexedDB).
+- **Scanned Urdu Nastaliq OCR Accuracy:** Tesseract LSTM (`urd.traineddata` fast) was trained primarily on printed Urdu fonts rather than multi-level calligraphic Nastaliq ligatures; crisp 300 DPI Naskh or modern book typography extracts accurately, whereas ornate overlapping Nastaliq scans may have word-level typos (editable directly per page via **Edit page text** and saved permanently to both IndexedDB and `books/<bookId>/ocr/page-XXXX.json`).
 - **Android Word-Level Highlighting (`onRangeStart`):** Some OEM Android TTS engines do not emit `onRangeStart` word offsets for `ur-PK` voices; when unsupported by the OS engine, KitabSuno cleanly highlights the active sentence rather than guessing word offsets with synthetic timers.
 
 ## Verification & QA Test Checklist
 
+- [ ] **Permanent Folder Setup & Uninstall/Reinstall Restore**: Complete 4-step onboarding by choosing a shared folder (`Documents/KitabSuno`), import PDFs/OCR pages/notes/progress, uninstall KitabSuno, reinstall, select **"Restore my library"**, and confirm the summary displays restored books and OCR pages accurately.
+- [ ] **Corrupt Manifest & Partial Folder Resilience**: Corrupt or delete `library.json` and place one damaged `books/<bad>/meta.json`; run **Restore** or **Settings → Storage → Rebuild index** and confirm valid books recover while damaged items are skipped and reported.
+- [ ] **Lost Folder Permission & Change Folder**: Revoke folder permission or move the folder, launch KitabSuno, confirm the recovery banner preserves cached books and allows **Re-pick folder**; test **Settings → Storage → Change folder** (Move and Copy modes).
+- [ ] **Large File (>1 GB) Streaming & Duplicate Import**: Import a large PDF over 64 MB / 1 GB (streaming chunks + range slice reads) and re-import the same file to verify duplicate `contentHash` detection offers **Open existing** or **Import anyway**.
+- [ ] **Transactional Book Removal & 8-Second Undo**: Delete single, swiped, and multi-selected books using both **"Remove from app only (keep the file in my folder)"** (default) and **"Delete everything including the saved file"**; verify active TTS/notification stops, OCR worker cancels, **Undo** restores within 8s, killing app during the 8s window auto-commits pending deletes on next launch, and a deleted book can be cleanly re-imported without deleting unrelated books.
+- [ ] **Update APK Over Old Version**: Build two CI APKs with the same repository keystore secrets (`versionCode` N and N+1) and `adb install -r` the newer APK over the older one, verifying zero data loss.
 - [ ] **RTL & LTR Parity (`ur` / `en`)**: Switch App Language between `اردو (RTL)` and `English (LTR)` in Settings; confirm `html[dir]`, `.rtl-flip` back/next icons, margins, and book reading directions flip seamlessly without horizontal overflow.
 - [ ] **All 5 Theme Modes**: Test `Follow System`, `Light`, `Dark`, `Sepia`, and `AMOLED Black` across Library cards, Reader Text Mode, Original PDF frame, and Bottom Sheets; confirm AA contrast.
 - [ ] **Font Scaling up to 200% & Nastaliq Line Height**: Slide Font Size up to `200%` in Settings and verify Nastaliq reading text keeps `line-height >= 2.0`, zero clipped lines, and bottom controls remain reachable.
 - [ ] **Compact 360px Phone & Tablet Split Pane**: Verify zero overlapping buttons, >= 48px touch targets on 360px width, and automatic 2-pane library sidebar on `>= 900px` screens.
-- [ ] **Screen Rotation & Keep Awake**: Rotate between portrait and landscape inside Reader Screen; verify `OriginalPageViewer` re-fits canvas width smoothly without black-canvas flashes.
 - [ ] **100% Offline Verification**: Confirm `dist/` contains zero `/api/` routes and zero external Google Fonts/CDN URLs, and that PDF, DOCX, EPUB, TXT, Image Crop + OCR, TTS Playback, Search, Bookmarks/Notes/Highlights, and `.zip` Backup/Restore work offline.
 
 ## License

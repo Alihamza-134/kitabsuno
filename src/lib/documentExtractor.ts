@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import mammoth from "mammoth";
-import { pdfjsLib, openPdfFromBlob } from "./pdfConfig";
+import { pdfjsLib, openPdfFromBlob, openPdfFromFolder } from "./pdfConfig";
 import type {
   Book,
   BookPage,
@@ -22,6 +22,12 @@ import {
 } from "./textProcessor";
 import { saveBookFileBlob } from "./storage";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
+import {
+  computeContentHash,
+  deleteBookFolderOnly,
+  syncFullBookToFolder,
+  writeOriginalBookFileToFolder,
+} from "./folderStorage";
 
 export {
   cleanPdfExtractedText,
@@ -2314,6 +2320,19 @@ export async function prepareImportPreview(
       ? "mixed"
       : "en";
 
+  const contentHash = await computeContentHash(file);
+  const resolvedExt =
+    ext ||
+    (sourceType === "pdf"
+      ? "pdf"
+      : sourceType === "docx"
+        ? "docx"
+        : sourceType === "epub"
+          ? "epub"
+          : sourceType === "image"
+            ? "jpg"
+            : "txt");
+
   return {
     id: bookId,
     fileName: file.name,
@@ -2334,7 +2353,191 @@ export async function prepareImportPreview(
     coverDataUrl,
     pages,
     chapters,
-    sourceFile: isPdfFile ? file : undefined,
+    sourceFile: file,
+    contentHash,
+    originalExt: resolvedExt,
+  };
+}
+
+/**
+ * Handles >64MB Android shared content:// URIs by copying directly inside native Java
+ * into the Library Folder (`books/<id>/book.<ext>`) and streaming pages for preview.
+ */
+export async function prepareImportPreviewFromContentUri(
+  payload: { name: string; mimeType?: string; contentUri: string },
+  onProgress?: (progress: ExtractionProgress) => void,
+  options?: {
+    password?: string;
+    ocrLanguageOverride?: OcrLanguageOverride;
+    autoOcrDefault?: boolean;
+  }
+): Promise<import("../types/book").ImportPreviewDraft> {
+  const fileName = payload.name || "SharedDocument.pdf";
+  const ext = fileName.split(".").pop()?.toLowerCase() || "pdf";
+  const baseTitle =
+    fileName
+      .replace(/\.[^.]+$/, "")
+      .replace(/[_-]+/g, " ")
+      .trim() || "Untitled Document";
+  const now = Date.now();
+  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+
+  onProgress?.({
+    stage: "Copying Large File",
+    currentPage: 0,
+    totalPages: 1,
+    detail: fileName,
+  });
+
+  const copyRes = await writeOriginalBookFileToFolder(bookId, ext, {
+    contentUri: payload.contentUri,
+    mimeType: payload.mimeType,
+  });
+
+  if (!copyRes.ok || copyRes.bytes <= 0) {
+    throw new Error(
+      "Could not copy large shared file into your library folder. Check folder access or free space."
+    );
+  }
+
+  let pages: BookPage[] = [];
+  let title = baseTitle;
+  let author = "";
+  let coverDataUrl: string | undefined;
+
+  const isPdf = ext === "pdf" || payload.mimeType === "application/pdf";
+  if (!isPdf) {
+    throw new Error(
+      "Large content URI streaming currently supports PDF files over 64 MB."
+    );
+  }
+
+  try {
+    const managedPdf = await openPdfFromFolder(
+      bookId,
+      ext,
+      options?.password
+    );
+    if (!managedPdf) {
+      throw new Error("Could not stream PDF file from library folder.");
+    }
+    try {
+      const { pdf } = managedPdf;
+      const totalPages = pdf.numPages;
+
+      try {
+        const meta = await pdf.getMetadata();
+        const info = (meta?.info || {}) as { Title?: string; Author?: string };
+        if (info.Title && info.Title.trim().length > 1) title = info.Title.trim();
+        if (info.Author && info.Author.trim().length > 0) author = info.Author.trim();
+      } catch {
+        // Ignore metadata failure
+      }
+
+      const SCAN_BATCH = 5;
+      for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
+        const end = Math.min(totalPages, start + SCAN_BATCH - 1);
+        onProgress?.({
+          stage: "Inspecting Large PDF",
+          currentPage: end,
+          totalPages,
+          detail: `${end} / ${totalPages}`,
+        });
+        for (let pNum = start; pNum <= end; pNum++) {
+          const page = await pdf.getPage(pNum);
+          try {
+            const textContent = await page.getTextContent();
+            const extractedText = reconstructPdfPageLines(
+              textContent.items as TextItemLike[]
+            );
+            const needsOcr = await pageNeedsOcr(page, extractedText);
+            pages.push({
+              pageNumber: pNum,
+              text: needsOcr ? "" : extractedText,
+              isScanned: needsOcr,
+              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
+            });
+          } finally {
+            page.cleanup();
+          }
+        }
+        await new Promise((r) => setTimeout(r, 0));
+      }
+
+      pages = stripRepeatingHeadersFooters(pages);
+
+      try {
+        const firstPage = await pdf.getPage(1);
+        const thumbCanvas = document.createElement("canvas");
+        try {
+          const vp = firstPage.getViewport({ scale: 0.45 });
+          thumbCanvas.width = Math.max(1, Math.round(vp.width));
+          thumbCanvas.height = Math.max(1, Math.round(vp.height));
+          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
+          if (tCtx) {
+            tCtx.fillStyle = "#FFFFFF";
+            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+            await firstPage.render({
+              canvasContext: tCtx,
+              viewport: vp,
+              canvas: thumbCanvas,
+              background: "#FFFFFF",
+            }).promise;
+            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+          }
+        } finally {
+          thumbCanvas.width = 0;
+          thumbCanvas.height = 0;
+          firstPage.cleanup();
+        }
+      } catch {
+        // Optional cover
+      }
+    } finally {
+      await managedPdf.destroy();
+    }
+  } catch (err) {
+    // Clean up partially copied folder if inspection failed (e.g. cancelled password)
+    await deleteBookFolderOnly(bookId).catch(() => {});
+    throw err;
+  }
+
+  const sampleText = pages
+    .filter((p) => p.text)
+    .slice(0, 5)
+    .map((p) => p.text)
+    .join("\n\n");
+  const isScannedDoc = pages.some((p) => p.isScanned);
+  const detectedLanguage: LanguageCode = sampleText.trim()
+    ? detectLanguage(sampleText, isScannedDoc ? "mixed" : undefined)
+    : isScannedDoc
+      ? "mixed"
+      : "en";
+
+  return {
+    id: bookId,
+    fileName,
+    fileSizeBytes: copyRes.bytes,
+    title,
+    author,
+    sourceType: "pdf",
+    pageCount: Math.max(1, pages.length),
+    detectedLanguage,
+    isScannedDoc,
+    autoRunOcr:
+      options?.autoOcrDefault !== undefined
+        ? options.autoOcrDefault
+        : isScannedDoc,
+    languageOverride: options?.ocrLanguageOverride || "auto",
+    sampleLines: buildSampleLines(pages, 5),
+    hasGarbledText:
+      Boolean(sampleText.trim()) &&
+      (isLikelyOcrGibberish(sampleText) || isSparseOrWatermarkText(sampleText)),
+    coverDataUrl,
+    pages,
+    sourceContentUri: payload.contentUri,
+    originalExt: ext,
+    contentHash: `uri_${copyRes.bytes}_${fileName}`,
   };
 }
 
@@ -2345,17 +2548,23 @@ export async function runPreviewSampleOcr(
   const lang = languageOverride || draft.languageOverride || "auto";
   let imageUrl = draft.pages[0]?.imageDataUrl;
 
-  if (!imageUrl && draft.sourceFile && draft.sourceType === "pdf") {
-    const managedPdf = await openPdfFromBlob(draft.sourceFile);
-    try {
-      const firstPage = await managedPdf.pdf.getPage(1);
+  if (!imageUrl && draft.sourceType === "pdf") {
+    const managedPdf = draft.sourceFile
+      ? await openPdfFromBlob(draft.sourceFile)
+      : draft.sourceContentUri
+        ? await openPdfFromFolder(draft.id, draft.originalExt || "pdf")
+        : null;
+    if (managedPdf) {
       try {
-        imageUrl = await renderPdfPageToDataUrl(firstPage, 2100);
+        const firstPage = await managedPdf.pdf.getPage(1);
+        try {
+          imageUrl = await renderPdfPageToDataUrl(firstPage, 2100);
+        } finally {
+          firstPage.cleanup();
+        }
       } finally {
-        firstPage.cleanup();
+        await managedPdf.destroy();
       }
-    } finally {
-      await managedPdf.destroy();
     }
   }
 
@@ -2400,7 +2609,8 @@ export async function runPreviewSampleOcr(
 }
 
 export async function commitImportPreviewToLibrary(
-  draft: import("../types/book").ImportPreviewDraft
+  draft: import("../types/book").ImportPreviewDraft,
+  onProgress?: (written: number, total: number) => void
 ): Promise<Book> {
   let hasStoredPdfBlob = false;
   if (draft.sourceFile && draft.sourceType === "pdf") {
@@ -2426,7 +2636,7 @@ export async function commitImportPreviewToLibrary(
         ? detectLanguage(previewText, draft.detectedLanguage)
         : draft.detectedLanguage;
 
-  return {
+  const baseBook: Book = {
     id: draft.id,
     title: draft.title.trim() || draft.fileName,
     author: draft.author.trim() || undefined,
@@ -2438,7 +2648,12 @@ export async function commitImportPreviewToLibrary(
     chapters: draft.chapters,
     rawText: previewText.slice(0, 1200),
     hasStoredPdfBlob,
+    hasFolderOriginal: Boolean(draft.sourceContentUri),
     coverDataUrl: draft.coverDataUrl || draft.pages[0]?.imageDataUrl,
+    contentHash: draft.contentHash,
+    fileSizeBytes: draft.fileSizeBytes,
+    originalFileName: draft.fileName,
+    originalExt: draft.originalExt,
     lastRead: {
       pageIndex: 0,
       sentenceIndex: 0,
@@ -2447,4 +2662,17 @@ export async function commitImportPreviewToLibrary(
       updatedAt: now,
     },
   };
+
+  // Write-through to chosen Library Folder (metadata, OCR pages, progress, annotations, original file)
+  const syncedOriginal = await syncFullBookToFolder(baseBook, {
+    // If copied via contentUri earlier during preview, original is already at books/<id>/book.<ext>
+    sourceFile: draft.sourceContentUri ? undefined : draft.sourceFile,
+    onFileProgress: onProgress,
+  });
+
+  if (syncedOriginal || draft.sourceContentUri) {
+    baseBook.hasFolderOriginal = true;
+  }
+
+  return baseBook;
 }

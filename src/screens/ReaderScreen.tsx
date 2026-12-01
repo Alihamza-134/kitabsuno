@@ -10,6 +10,7 @@ import {
   Highlighter,
   Layers,
   MoreVertical,
+  Pencil,
   RefreshCw,
   ScanText,
   Search,
@@ -63,6 +64,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const addHighlight = useAppStore((s) => s.addHighlight);
   const addNote = useAppStore((s) => s.addNote);
   const retryPageOcr = useAppStore((s) => s.retryPageOcr);
+  const updatePageText = useAppStore((s) => s.updatePageText);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -74,7 +76,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         : (book?.lastRead?.pageIndex ?? 0) + 1;
 
   const canShowOriginal = Boolean(
-    book && (book.hasStoredPdfBlob || book.pages.some((p) => p.imageDataUrl))
+    book &&
+      (book.hasStoredPdfBlob ||
+        book.hasFolderOriginal ||
+        book.pages.some((p) => p.imageDataUrl))
   );
   const [viewMode, setViewMode] = useState<"original" | "text">(() =>
     canShowOriginal && settings.preferredViewMode === "original"
@@ -88,6 +93,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const [noteSheetTarget, setNoteSheetTarget] =
     useState<SelectedWordTarget | null>(null);
   const [noteInput, setNoteInput] = useState("");
+  const [editPageOpen, setEditPageOpen] = useState(false);
+  const [editPageText, setEditPageText] = useState("");
   const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [pinchScale, setPinchScale] = useState(1);
 
@@ -529,6 +536,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               <OriginalPageViewer
                 bookId={book.id}
                 hasStoredPdfBlob={book.hasStoredPdfBlob}
+                hasFolderOriginal={book.hasFolderOriginal}
+                originalExt={book.originalExt}
                 pageNumber={currentPageNumber}
                 imageDataUrl={currentPage.imageDataUrl}
                 isScanned={currentPage.isScanned}
@@ -545,6 +554,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 <BackgroundPageCanvas
                   bookId={book.id}
                   hasStoredPdfBlob={book.hasStoredPdfBlob}
+                  hasFolderOriginal={book.hasFolderOriginal}
+                  originalExt={book.originalExt}
                   pageNumber={currentPageNumber}
                   imageDataUrl={currentPage.imageDataUrl}
                 />
@@ -1005,6 +1016,21 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             type="button"
             onClick={() => {
               setMoreMenuOpen(false);
+              setEditPageText(currentPage.text || "");
+              setEditPageOpen(true);
+            }}
+            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
+          >
+            <Pencil className="w-5 h-5 text-[var(--ks-accent)]" />
+            <span className="text-sm font-medium">
+              {t(uiLang, "readerEditPageText")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMoreMenuOpen(false);
               void retryPageOcr(book.id, currentPageNumber);
             }}
             className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
@@ -1178,6 +1204,36 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               showToast(t(uiLang, "noteSaved"), "success");
             }}
             className="w-full min-h-[50px] rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-45"
+          >
+            <Check className="w-4 h-4" />
+            {t(uiLang, "save")}
+          </button>
+        </div>
+      </BottomSheet>
+
+      {/* Edit Page Text Bottom Sheet */}
+      <BottomSheet
+        isOpen={editPageOpen}
+        onClose={() => setEditPageOpen(false)}
+        title={t(uiLang, "readerEditPageText")}
+        closeLabel={t(uiLang, "close")}
+      >
+        <div className="space-y-4">
+          <textarea
+            rows={10}
+            dir="auto"
+            value={editPageText}
+            onChange={(e) => setEditPageText(e.target.value)}
+            className="w-full rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] p-3 text-sm text-[var(--ks-text)] leading-relaxed"
+          />
+          <button
+            type="button"
+            onClick={async () => {
+              await updatePageText(book.id, currentPageNumber, editPageText);
+              setEditPageOpen(false);
+              showToast(t(uiLang, "readerPageTextSaved"), "success");
+            }}
+            className="w-full min-h-[50px] rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] font-semibold text-sm flex items-center justify-center gap-2"
           >
             <Check className="w-4 h-4" />
             {t(uiLang, "save")}

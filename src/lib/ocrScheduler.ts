@@ -4,15 +4,16 @@ import type {
   LanguageCode,
   OcrLanguageOverride,
 } from "../types/book";
-import { openPdfFromBlob, type ManagedPdfDocument } from "./pdfConfig";
+import { openPdfForBook, type ManagedPdfDocument } from "./pdfConfig";
 import {
   renderPdfPageToDataUrl,
   runOnDeviceTesseractOcr,
 } from "./documentExtractor";
+import { updateBookPagesPatch } from "./storage";
 import {
-  loadBookFileBlob,
-  updateBookPagesPatch,
-} from "./storage";
+  LowStorageError,
+  syncBookPageOcrToFolder,
+} from "./folderStorage";
 import {
   detectLanguage,
   isLikelyOcrGibberish,
@@ -47,6 +48,7 @@ export interface OcrSchedulerCallbacks {
  */
 export class PdfOcrScheduler {
   private bookId: string;
+  private originalExt?: string;
   private pages: BookPage[];
   private currentPrimaryLang: LanguageCode;
   private speedMode: "fast" | "balanced" | "accurate";
@@ -72,6 +74,7 @@ export class PdfOcrScheduler {
     autoOcr = true
   ) {
     this.bookId = book.id;
+    this.originalExt = book.originalExt;
     this.speedMode = speedMode;
     this.ocrLanguageOverride = ocrLanguageOverride;
     this.autoOcr = autoOcr;
@@ -228,9 +231,8 @@ export class PdfOcrScheduler {
 
   private async getPdfDocument() {
     if (this.managedPdf) return this.managedPdf.pdf;
-    const blob = await loadBookFileBlob(this.bookId);
-    if (!blob || blob.size === 0) return null;
-    const loaded = await openPdfFromBlob(blob);
+    const loaded = await openPdfForBook(this.bookId, this.originalExt || "pdf");
+    if (!loaded) return null;
     this.managedPdf = loaded;
     return loaded.pdf;
   }
@@ -410,6 +412,9 @@ export class PdfOcrScheduler {
             text: finalText,
             ocrStatus: "done",
             ocrNotes,
+            ocrEngine: "tesseract-wasm-v7",
+            ocrVersion: 1,
+            userEdited: false,
             // Drop per-page dataURL on PDFs once OCR completes to keep memory minimal on 500+ page books
             imageDataUrl: undefined,
           };
@@ -427,10 +432,30 @@ export class PdfOcrScheduler {
             new Map([[targetPage.pageNumber, savedPage]]),
             this.currentPrimaryLang
           );
+          await syncBookPageOcrToFolder(
+            this.bookId,
+            savedPage,
+            this.currentPrimaryLang
+          );
 
           this.errorMessage = undefined;
           this.callbacks.onPagesUpdated(this.pages, this.currentPrimaryLang);
         } catch (err) {
+          const isLowSpace =
+            err instanceof LowStorageError ||
+            (err as { code?: string })?.code === "LOW_STORAGE" ||
+            /enospc|no space|quota/i.test(err instanceof Error ? err.message : "");
+          if (isLowSpace) {
+            this.paused = true;
+            this.updatePageInMemory(targetPage.pageNumber, {
+              ocrStatus: "pending",
+            });
+            this.errorMessage =
+              err instanceof Error && err.message
+                ? err.message
+                : "Not enough free storage space to save OCR results.";
+            break;
+          }
           this.updatePageInMemory(targetPage.pageNumber, {
             ocrStatus: "error",
           });

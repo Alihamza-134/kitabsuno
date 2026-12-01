@@ -3,8 +3,10 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FolderOpen,
   HardDrive,
   HelpCircle,
+  RefreshCw,
   ScanText,
   ShieldCheck,
   StickyNote,
@@ -25,6 +27,10 @@ import {
   importLibraryBackupZip,
   type BookStorageInfo,
 } from "../lib/storage";
+import {
+  getFolderStorageSummary,
+  type FolderBookStorageBreakdown,
+} from "../lib/folderStorage";
 import { BottomSheet } from "../components/BottomSheet";
 import { formatBytes, triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
@@ -47,6 +53,8 @@ export const SettingsScreen: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
   const uiLang = settings.uiLanguage;
 
+  const folderConfig = useAppStore((s) => s.folderConfig);
+  const migrationState = useAppStore((s) => s.migrationState);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const pushSubScreen = useAppStore((s) => s.pushSubScreen);
   const clearAllOcrCache = useAppStore((s) => s.clearAllOcrCache);
@@ -54,11 +62,26 @@ export const SettingsScreen: React.FC = () => {
   const eraseAllData = useAppStore((s) => s.eraseAllData);
   const setLegalRoute = useAppStore((s) => s.setLegalRoute);
   const showToast = useAppStore((s) => s.showToast);
+  const chooseLibraryFolder = useAppStore((s) => s.chooseLibraryFolder);
+  const rebuildFolderIndexAction = useAppStore(
+    (s) => s.rebuildFolderIndexAction
+  );
+  const changeLibraryFolderAction = useAppStore(
+    (s) => s.changeLibraryFolderAction
+  );
 
   const importRef = useRef<HTMLInputElement | null>(null);
   const [totalStorageBytes, setTotalStorageBytes] = useState(0);
   const [perBookStorage, setPerBookStorage] = useState<BookStorageInfo[]>([]);
+  const [folderSummary, setFolderSummary] = useState<{
+    configured: boolean;
+    displayName: string;
+    availableBytes: number;
+    totalUsedBytes: number;
+    perBook: FolderBookStorageBreakdown[];
+  } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [changeFolderSheetOpen, setChangeFolderSheetOpen] = useState(false);
   const [licensesOpen, setLicensesOpen] = useState(false);
   const [faqOpen, setFaqOpen] = useState<number | null>(0);
   const [eraseSheetOpen, setEraseSheetOpen] = useState(false);
@@ -67,7 +90,8 @@ export const SettingsScreen: React.FC = () => {
   useEffect(() => {
     void getStorageUsageEstimate().then((s) => setTotalStorageBytes(s.usedBytes));
     void getPerBookStorageBreakdown(books).then(setPerBookStorage);
-  }, [books]);
+    void getFolderStorageSummary(books).then(setFolderSummary);
+  }, [books, folderConfig]);
 
   const handleExportZip = async () => {
     setBusyBackup(true);
@@ -437,6 +461,62 @@ export const SettingsScreen: React.FC = () => {
             {t(uiLang, "settingsStorage")} · {t(uiLang, "settingsBackup")}
           </h2>
           <div className="ks-card p-4 space-y-3">
+            {/* Permanent Library Folder Info */}
+            <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ks-text-muted)]">
+                    {t(uiLang, "libraryFolderLabel")}
+                  </div>
+                  <div className="text-xs font-bold truncate mt-0.5">
+                    {folderSummary?.configured
+                      ? folderSummary.displayName || folderConfig?.displayName
+                      : t(uiLang, "libraryFolderNotSet")}
+                  </div>
+                </div>
+                {folderSummary?.configured && folderSummary.availableBytes >= 0 && (
+                  <span className="text-[11px] font-mono-tabular text-[var(--ks-text-secondary)] shrink-0">
+                    {t(uiLang, "folderFreeSpace")}:{" "}
+                    {formatBytes(folderSummary.availableBytes)}
+                  </span>
+                )}
+              </div>
+
+              {folderSummary?.configured && (
+                <div className="text-[11px] text-[var(--ks-text-muted)] font-mono-tabular">
+                  {t(uiLang, "folderTotalSize")}:{" "}
+                  {formatBytes(folderSummary.totalUsedBytes)}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(migrationState?.active)}
+                  onClick={() => {
+                    if (folderConfig) {
+                      setChangeFolderSheetOpen(true);
+                    } else {
+                      void chooseLibraryFolder("fresh");
+                    }
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+                  <span>{t(uiLang, "folderChangeBtn")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!folderConfig || Boolean(migrationState?.active)}
+                  onClick={() => void rebuildFolderIndexAction()}
+                  className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+                  <span>{t(uiLang, "folderRebuildIndexBtn")}</span>
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={() => setStorageOpen((o) => !o)}
@@ -455,17 +535,31 @@ export const SettingsScreen: React.FC = () => {
 
             {storageOpen && (
               <div className="space-y-2 pt-1 border-t border-[var(--ks-border)]">
-                {perBookStorage.map((b) => (
-                  <div
-                    key={b.bookId}
-                    className="flex items-center justify-between gap-2 text-xs text-[var(--ks-text-secondary)]"
-                  >
-                    <span className="truncate">{b.title}</span>
-                    <span className="font-mono-tabular shrink-0">
-                      {formatBytes(b.estimatedBytes)}
-                    </span>
-                  </div>
-                ))}
+                {(folderSummary?.configured && folderSummary.perBook.length > 0
+                  ? folderSummary.perBook.map((b) => (
+                      <div
+                        key={b.bookId}
+                        className="flex items-center justify-between gap-2 text-xs text-[var(--ks-text-secondary)]"
+                      >
+                        <span className="truncate">{b.title}</span>
+                        <span className="font-mono-tabular shrink-0 text-[11px]">
+                          {t(uiLang, "folderOriginalBytes")}{" "}
+                          {formatBytes(b.originalBytes)} +{" "}
+                          {t(uiLang, "folderOcrBytes")} {formatBytes(b.ocrBytes)}
+                        </span>
+                      </div>
+                    ))
+                  : perBookStorage.map((b) => (
+                      <div
+                        key={b.bookId}
+                        className="flex items-center justify-between gap-2 text-xs text-[var(--ks-text-secondary)]"
+                      >
+                        <span className="truncate">{b.title}</span>
+                        <span className="font-mono-tabular shrink-0">
+                          {formatBytes(b.estimatedBytes)}
+                        </span>
+                      </div>
+                    )))}
                 <button
                   type="button"
                   onClick={async () => {
@@ -637,6 +731,44 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* Change Library Folder Bottom Sheet */}
+      <BottomSheet
+        isOpen={changeFolderSheetOpen}
+        onClose={() => setChangeFolderSheetOpen(false)}
+        title={t(uiLang, "folderChangeTitle")}
+        closeLabel={t(uiLang, "close")}
+      >
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setChangeFolderSheetOpen(false);
+              void changeLibraryFolderAction(true);
+            }}
+            className="w-full min-h-[52px] px-4 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-sm font-semibold"
+          >
+            {t(uiLang, "folderMoveBtn")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChangeFolderSheetOpen(false);
+              void changeLibraryFolderAction(false);
+            }}
+            className="w-full min-h-[52px] px-4 rounded-xl border border-[var(--ks-border-strong)] text-sm font-semibold"
+          >
+            {t(uiLang, "folderCopyBtn")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setChangeFolderSheetOpen(false)}
+            className="w-full min-h-[48px] rounded-xl text-xs font-semibold text-[var(--ks-text-muted)]"
+          >
+            {t(uiLang, "cancel")}
+          </button>
+        </div>
+      </BottomSheet>
 
       {/* Confirm Erase Bottom Sheet */}
       <BottomSheet
