@@ -5,13 +5,24 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export { pdfjsLib };
 
-const PDF_ASSET_PARAMS = {
-  cMapUrl: "/pdfjs/cmaps/",
-  cMapPacked: true,
-  standardFontDataUrl: "/pdfjs/standard_fonts/",
-  iccUrl: "/pdfjs/iccs/",
-  wasmUrl: "/pdfjs/wasm/",
-};
+const RANGE_CHUNK_BYTES = 64 * 1024;
+const DIRECT_BUFFER_THRESHOLD_BYTES = 4 * 1024 * 1024;
+
+function getPdfAssetParams() {
+  const originPrefix =
+    typeof window !== "undefined" &&
+    window.location?.origin &&
+    /^https?:/i.test(window.location.origin)
+      ? window.location.origin
+      : "";
+  return {
+    cMapUrl: `${originPrefix}/pdfjs/cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${originPrefix}/pdfjs/standard_fonts/`,
+    iccUrl: `${originPrefix}/pdfjs/iccs/`,
+    wasmUrl: `${originPrefix}/pdfjs/wasm/`,
+  };
+}
 
 export class PdfPasswordRequiredError extends Error {
   public readonly incorrectPassword: boolean;
@@ -30,7 +41,7 @@ export function getPdfDocumentParams(data: ArrayBuffer, password?: string) {
   return {
     data,
     ...(password ? { password } : {}),
-    ...PDF_ASSET_PARAMS,
+    ...getPdfAssetParams(),
   };
 }
 
@@ -38,8 +49,36 @@ export function getPdfDocumentParamsFromUrl(url: string, password?: string) {
   return {
     url,
     ...(password ? { password } : {}),
-    ...PDF_ASSET_PARAMS,
+    ...getPdfAssetParams(),
   };
+}
+
+class BlobDataRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+  private readonly blob: Blob;
+  private aborted = false;
+
+  constructor(blob: Blob, initialData: Uint8Array) {
+    super(blob.size, initialData, false);
+    this.blob = blob;
+  }
+
+  override async requestDataRange(begin: number, end: number): Promise<void> {
+    if (this.aborted) return;
+    try {
+      const clampedBegin = Math.max(0, begin);
+      const clampedEnd = Math.min(this.blob.size, end);
+      const buf = await this.blob.slice(clampedBegin, clampedEnd).arrayBuffer();
+      if (!this.aborted) {
+        this.onDataRange(clampedBegin, new Uint8Array(buf));
+      }
+    } catch {
+      this.onDataRange(begin, null);
+    }
+  }
+
+  override abort(): void {
+    this.aborted = true;
+  }
 }
 
 export interface ManagedPdfDocument {
@@ -73,20 +112,37 @@ function classifyPdfOpenError(err: unknown): Error {
 }
 
 /**
- * Opens a PDF from a Blob/File using an Object URL first so PDF.js streams
- * directly from the underlying Blob without duplicating the entire file into
- * multiple JS ArrayBuffers. Falls back cleanly to a single ArrayBuffer if
- * blob URL fetching is blocked in a restricted WebView.
+ * Opens a PDF from a Blob/File using Blob.slice().arrayBuffer() range streaming
+ * for large PDFs (no ObjectURL XHR and no full-file memory duplication), with a
+ * direct single-buffer path for small PDFs (<= 4 MB).
  */
 export async function openPdfFromBlob(
   blob: Blob,
   password?: string
 ): Promise<ManagedPdfDocument> {
-  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-    const objectUrl = URL.createObjectURL(blob);
-    const loadingTask = pdfjsLib.getDocument(
-      getPdfDocumentParamsFromUrl(objectUrl, password)
+  if (!blob || blob.size === 0) {
+    throw new Error(
+      "This PDF file appears corrupted or incomplete and cannot be opened."
     );
+  }
+
+  if (
+    blob.size > DIRECT_BUFFER_THRESHOLD_BYTES &&
+    typeof pdfjsLib.PDFDataRangeTransport === "function"
+  ) {
+    const initialSlice = await blob
+      .slice(0, Math.min(blob.size, RANGE_CHUNK_BYTES))
+      .arrayBuffer();
+    const transport = new BlobDataRangeTransport(
+      blob,
+      new Uint8Array(initialSlice)
+    );
+    const loadingTask = pdfjsLib.getDocument({
+      range: transport,
+      rangeChunkSize: RANGE_CHUNK_BYTES,
+      ...(password ? { password } : {}),
+      ...getPdfAssetParams(),
+    });
     try {
       const pdf = await loadingTask.promise;
       let disposed = false;
@@ -95,6 +151,7 @@ export async function openPdfFromBlob(
         destroy: async () => {
           if (disposed) return;
           disposed = true;
+          transport.abort();
           try {
             await pdf.cleanup(false);
           } catch {
@@ -104,22 +161,21 @@ export async function openPdfFromBlob(
             await loadingTask.destroy();
           } catch {
             // Ignore worker destroy errors
-          } finally {
-            URL.revokeObjectURL(objectUrl);
           }
         },
       };
     } catch (err) {
+      transport.abort();
       try {
         await loadingTask.destroy();
       } catch {
         // Ignore
       }
-      URL.revokeObjectURL(objectUrl);
       const classified = classifyPdfOpenError(err);
       if (classified instanceof PdfPasswordRequiredError) {
         throw classified;
       }
+      // Fall through to full-buffer retry if the PDF lacked linearized/tail range metadata
     }
   }
 
