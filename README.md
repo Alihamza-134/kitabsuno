@@ -1,95 +1,75 @@
-# KitabSuno — Multilingual Document Reader & Audio Sync
+# KitabSuno — 100% Offline Multilingual Book Reader
 
-**KitabSuno** is an offline-ready, mobile-first document reader and audio-sync PWA (with an Android Capacitor wrapper) built for **Urdu (Nastaliq & Naskh), Arabic, English, and mixed-script books**. Upload digital PDFs, Word (`.docx`) files, scanned book PDFs, or camera photos, inspect extracted text with synchronized word-by-word highlighting, and listen online or offline.
+**KitabSuno** (`com.kitabsuno.app`) is a **100% offline, zero-cloud, open-source** Android & web book reader built for **Urdu (Nastaliq & Naskh), Arabic, English, and mixed-script books**. It parses PDF, EPUB, DOCX, TXT, and camera/gallery images directly on your phone and reads them aloud using your phone's built-in Android `TextToSpeech` engine.
 
-## Key Features
+- **Zero Paid Services & Zero Accounts:** No backend server, no API keys, no logins, no tracking, no analytics, no ads.
+- **Strict Offline Android APK:** `android.permission.INTERNET` is completely removed from `AndroidManifest.xml`. Every font (`Noto Nastaliq Urdu`, `Noto Naskh Arabic`, `Outfit`, `Lora`, `JetBrains Mono`), PDF worker/cmaps, Tesseract OCR WASM, and `urd`/`ara`/`eng` fast traineddata files are bundled locally inside the app.
 
-- **Multilingual & Mixed-Script Auto-Detection:** Automatically detects Urdu, Arabic, English, and mixed/multilingual pages (such as Urdu books containing Arabic verses or English terms) without forcing single-language lock-in.
-- **Digital & Scanned Document Support:**
-  - **PDFs & DOCX:** Fast text extraction powered by `pdfjs-dist` and `mammoth`.
-  - **Scanned Pages & Camera Capture:** Server-side Gemini Vision OCR (`/api/ocr` & `/api/ocr-batch`) for Nastaliq Urdu, Arabic diacritics, and English pages, with on-page editing and strict re-scan support.
-- **Synchronized Read-Aloud & Word Highlighting:**
-  - Tap any word in the horizontal transcript or page body to start reading from that position with live yellow word tracking.
-  - **Voice Engines:** Built-in natural neural voices (`ur-PK`, `ar-SA`, `en-US` via server `/api/tts`), Gemini AI voices, browser speech synthesis, and a **native Android `TextToSpeech` bridge** (`MainActivity.java`) for offline playback in Capacitor APK builds.
-  - **Offline Audio & Book Storage:** Books, reading positions, bookmarks, and cached TTS audio are stored locally in IndexedDB.
-- **Reader Productivity & Accessibility:**
-  - **Bookmarks & Shelves:** Bookmark chapters/pages directly from the reader and filter your library by **All Books**, **Reading**, **Scanned**, and **Bookmarks**.
-  - **Reading & Sleep Timer:** Track session duration, daily goals, and set auto-pause sleep countdowns.
-  - **Typography & Comfort Controls:** Urdu Nastaliq (`Noto Nastaliq Urdu`) & Naskh fonts, adjustable text size, line spacing, page width, Focus Ruler, Dyslexia spacing, Light/Sepia/Dark themes, and Keep-Screen-Awake toggle.
-- **Self-Learning Pronunciation & Calibration:** Teach custom word pronunciations and adapt reading-speed timing calibration locally on-device.
+## Features
 
-## Tech Stack
+- **Local File & Share Support:** PDF (`pdfjs-dist` with password-protected & corrupt file handling), DOCX (`mammoth`), EPUB (`jszip`), TXT, and JPG/PNG/WebP images with interactive crop & 90° rotation (`ImageCropModal`). Supports Android **Open With / Share To KitabSuno** from WhatsApp, Files, and Gallery.
+- **Intelligent On-Device OCR:** Attempts the PDF text layer first and falls back per-page to offline Tesseract.js OCR (`urd+eng` / `ara+eng` / `eng`) only when needed. Queues background OCR with **Cancel**, **Pause/Resume**, **2–3 page prefetching**, **Auto / Urdu / Arabic / English language override**, and permanent **IndexedDB OCR caching**.
+- **Native Android Text-to-Speech:**
+  - Lists installed voices grouped by language with **Urdu (`ur-PK`) prioritized first**.
+  - Includes a bilingual **Urdu Voice Install Guide** that opens Android TTS Settings and auto-rechecks when you return.
+  - Gapless sentence queueing (`QUEUE_FLUSH` / `QUEUE_ADD`), **0.5x–3.0x** speed, **pitch**, **volume**, optional diacritic stripping, mixed-script voice switching, and local **Pronunciation Dictionary**.
+  - Genuine sentence & word highlighting synchronized strictly to real OS events (`onRangeStart` / `onboundary`) without fake timers.
+- **Background Playback & Lock-Screen Controls:** `KitabSunoPlaybackService` (`mediaPlayback`) provides notification & lock-screen controls (`Play/Pause/Next/Previous/Stop`), headphone unplug handling, audio focus duck/pause, and CPU wake lock strictly during active playback.
+- **Library, Themes & Backups:** Light / Dark / Sepia themes, **EN / اردو** RTL-aware UI toggle, sort controls, page notes/bookmarks/color highlights, sleep timer (`15/30/60m`, `End of Page`, `End of Chapter`), and `.zip` library export/import backups.
 
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons
-- **Backend Proxy:** Express (`server.ts`), `@google/genai`, `msedge-tts`
-- **Document & PWA Tooling:** `pdfjs-dist`, `mammoth`, `vite-plugin-pwa` (Workbox offline cache & Web App Manifest)
-- **Mobile Wrapper:** Capacitor 8 (`android/`) with custom native `TextToSpeech` JavaScript bridge (`KitabSunoNativeTts`)
+## Open-Source Dependencies & Licenses
 
-## Getting Started
+| Dependency / Asset | Version | License |
+| --- | --- | --- |
+| `react` / `react-dom` | `^19.0.1` | MIT |
+| `@capacitor/core` / `@capacitor/android` | `^8.6.2` | MIT |
+| `pdfjs-dist` | `^6.5.438` | Apache-2.0 |
+| `tesseract.js` + `urd`/`ara`/`eng` fast traineddata | `^7.0.0` | Apache-2.0 |
+| `mammoth` | `^1.13.0` | BSD-2-Clause |
+| `jszip` | `^3.10.2` | MIT / GPLv3 dual (MIT elected) |
+| `lucide-react` | `^0.546.0` | ISC |
+| `motion` | `^12.23.24` | MIT |
+| `vite` / `tailwindcss` / `vite-plugin-pwa` | `8.3.0` / `4.3.3` / `2.0.0` | MIT |
+| `androidx.media:media` | `1.7.0` | Apache-2.0 |
+| Fonts (`Noto Nastaliq Urdu`, `Noto Naskh Arabic`, `Outfit`, `Lora`, `JetBrains Mono`) | Bundled TTF | SIL OFL-1.1 |
 
-### 1. Prerequisites
-
-- Node.js 20+
-- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) (used strictly on the server side)
-
-### 2. Installation
+## Local Development & Android Build
 
 ```bash
 npm install
-```
-
-### 3. Environment Variables
-
-Copy `.env.example` to `.env` and configure your server environment variables:
-
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-GOOGLE_CLOUD_TTS_API_KEY=optional_google_cloud_tts_key
-```
-
-> **Security Note:** Never prefix secret keys with `VITE_` or expose them in browser code. All Gemini OCR and TTS requests proxy through `/api/*` in `server.ts`.
-
-### 4. Run Locally
-
-```bash
-# Development server (Express + Vite middleware on port 3000)
-npm run dev
-
-# Type-check
 npm run lint
-
-# Production build & server
 npm run build
-npm start
+npx cap sync android
 ```
 
-## Building for Android (Capacitor)
+### Generating an Android Release Keystore & GitHub Secrets
+
+Generate a release signing keystore locally using Java `keytool`:
 
 ```bash
-# Build dist/ and sync web assets into android/
-npm run build:android
-
-# Open Android Studio to compile APK / AAB
-npm run cap:open
+keytool -genkeypair -v -keystore kitabsuno-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias kitabsuno
+base64 -w 0 kitabsuno-release.jks
 ```
 
-- **Offline Speech:** The Android wrapper includes a native `TextToSpeech` bridge for offline Urdu, Arabic, and English playback.
-- **Optional Server Link:** Inside **Setup & Voices** in an installed APK, you can optionally link your hosted KitabSuno server URL to use server OCR and Studio AI voices remotely.
+Add these 4 repository secrets in **GitHub → Settings → Secrets and variables → Actions** for `.github/workflows/build-apk.yml` to produce signed release `.apk` & `.aab` builds:
 
-## Project Structure
+- `ANDROID_KEYSTORE_BASE64`: Base64 string of `kitabsuno-release.jks`
+- `ANDROID_KEYSTORE_PASSWORD`: Keystore password
+- `ANDROID_KEY_ALIAS`: `kitabsuno`
+- `ANDROID_KEY_PASSWORD`: Key password (usually same as keystore password)
 
-```text
-├── server.ts                 # Express server, /api/ocr, /api/ocr-batch, /api/tts & static serving
-├── src/
-│   ├── App.tsx               # App state, routing, PWA install & setup prompt orchestration
-│   ├── components/           # LibraryView, ReaderView, DeviceSetupModal, BrandMark, etc.
-│   └── lib/                  # Document extractor, textProcessor, ttsEngine, storage, PWA hooks
-├── public/                   # App icons, OG cover, manifest & static assets
-├── android/                  # Capacitor Android native project & TextToSpeech bridge
-├── vite.config.ts            # Vite + Workbox PWA configuration
-└── .env.example              # Environment variable template
-```
+## Installing Urdu Offline Voice on Android
 
-## License & Author
+1. Open **Settings → Accessibility → Text-to-speech output** (or tap **Install Urdu Voice** inside KitabSuno).
+2. Ensure **Speech Recognition and Synthesis from Google** is selected as the preferred engine.
+3. Open engine Settings (gear icon) → **Install voice data** → **Urdu (Pakistan)** and download the offline voice pack.
+4. Return to KitabSuno — the Urdu voice will be detected automatically.
 
-Created by **Ali Hamza**. Licensed under the **Apache-2.0** license.
+## Known On-Device Nastaliq Limitations
+
+- **Scanned Urdu Nastaliq OCR Accuracy:** Tesseract LSTM (`urd.traineddata` fast) was trained primarily on printed Urdu fonts rather than multi-level calligraphic Nastaliq ligatures; crisp 300 DPI Naskh or modern book typography extracts accurately, whereas ornate overlapping Nastaliq scans may have word-level typos (editable directly per page and saved permanently in IndexedDB).
+- **Android Word-Level Highlighting (`onRangeStart`):** Some OEM Android TTS engines do not emit `onRangeStart` word offsets for `ur-PK` voices; when unsupported by the OS engine, KitabSuno cleanly highlights the active sentence (`#E5F463`) rather than guessing word offsets with synthetic timers.
+
+## License
+
+Created by **Ali Hamza**. Licensed under **Apache-2.0**.

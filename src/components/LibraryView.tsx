@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
+  Archive,
   ArrowUpRight,
   BookOpen,
   Bookmark,
@@ -8,6 +9,8 @@ import {
   Download,
   FileText,
   Flame,
+  FolderUp,
+  Languages,
   LayoutGrid,
   List,
   Moon,
@@ -26,9 +29,22 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import type { Book, PageBookmark, ReaderSettings } from "../types/book";
+import type {
+  Book,
+  PageBookmark,
+  ReaderSettings,
+  ThemeMode,
+} from "../types/book";
 import type { ExtractionProgress } from "../lib/documentExtractor";
-import { detectBookScriptSummary } from "../lib/textProcessor";
+import {
+  cleanPdfExtractedText,
+  detectBookScriptSummary,
+} from "../lib/textProcessor";
+import { t } from "../lib/i18n";
+import {
+  exportLibraryBackupZip,
+  importLibraryBackupZip,
+} from "../lib/storage";
 import { useOnlineStatus, usePWAInstall } from "../lib/usePwa";
 import {
   formatMinutesLabel,
@@ -39,26 +55,29 @@ import {
 } from "../lib/readingTimer";
 import { VoiceDiagnosticView } from "./VoiceDiagnosticView";
 import { SelfLearningPanel } from "./SelfLearningPanel";
-import {
-  ComplianceCenterModal,
-  type ComplianceTab,
-} from "./ComplianceCenterModal";
+import { ComplianceCenterModal } from "./ComplianceCenterModal";
 import { BrandMark } from "./BrandMark";
+
+type ComplianceTab = "privacy" | "accessibility" | "licenses";
+type LibrarySortMode = "recent" | "title" | "progress" | "newest";
 
 interface LibraryViewProps {
   books: Book[];
   settings: ReaderSettings;
   onUpdateSettings: (next: ReaderSettings) => void;
-  theme: "light" | "dark";
+  theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenBook: (book: Book, pageNumber?: number) => void;
   onUploadFile: (file: File) => Promise<void>;
   onCreateTextBook: (title: string, text: string) => Promise<void>;
   onDeleteBook: (bookId: string) => Promise<void>;
   onUpdateBook?: (updatedBook: Book) => Promise<void>;
+  onBooksReloaded?: () => Promise<void>;
   onEraseAllData: () => Promise<void>;
   onOpenDeviceSetup: (focus?: "permissions" | "voices") => void;
   setupAttentionCount?: number;
+  setupBannerDismissed?: boolean;
+  onDismissSetupBanner?: () => void;
   extractionProgress: ExtractionProgress | null;
   uploadError: string | null;
   onClearError: () => void;
@@ -86,20 +105,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onCreateTextBook,
   onDeleteBook,
   onUpdateBook,
+  onBooksReloaded,
   onEraseAllData,
   onOpenDeviceSetup,
   setupAttentionCount = 0,
+  setupBannerDismissed = false,
+  onDismissSetupBanner,
   extractionProgress,
   uploadError,
   onClearError,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const inlineSearchRef = useRef<HTMLInputElement | null>(null);
   const headerSearchRef = useRef<HTMLInputElement | null>(null);
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const [filterLang, setFilterLang] = useState<LibraryFilterTab>("all");
+  const [sortMode, setSortMode] = useState<LibrarySortMode>("recent");
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [isDragging, setIsDragging] = useState(false);
@@ -109,6 +133,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [showTimerModal, setShowTimerModal] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [readingStats, setReadingStats] = useState<ReadingTimerStats>(() =>
     loadReadingTimerStats()
   );
@@ -119,6 +144,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteBody, setPasteBody] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [dismissedOfflineBanner, setDismissedOfflineBanner] = useState(false);
 
   React.useEffect(() => {
     return subscribeReadingTimerStats(setReadingStats);
@@ -260,14 +286,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           ? books.filter(isBookScanned)
           : books;
 
-    if (!searchQuery.trim()) return byShelf;
-    const q = searchQuery.toLowerCase();
-    return byShelf.filter(
-      (b) =>
-        b.title.toLowerCase().includes(q) ||
-        b.rawText.toLowerCase().includes(q)
-    );
-  }, [books, filterLang, searchQuery]);
+    const searched = !searchQuery.trim()
+      ? byShelf
+      : byShelf.filter((b) => {
+          const q = searchQuery.toLowerCase();
+          return (
+            b.title.toLowerCase().includes(q) ||
+            b.rawText.toLowerCase().includes(q)
+          );
+        });
+
+    return [...searched].sort((a, b) => {
+      if (sortMode === "title") {
+        return a.title.localeCompare(b.title);
+      }
+      if (sortMode === "progress") {
+        return (b.lastRead?.progressPct || 0) - (a.lastRead?.progressPct || 0);
+      }
+      if (sortMode === "newest") {
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      }
+      return (
+        Math.max(b.lastRead?.updatedAt || 0, b.updatedAt || 0) -
+        Math.max(a.lastRead?.updatedAt || 0, a.updatedAt || 0)
+      );
+    });
+  }, [books, filterLang, searchQuery, sortMode]);
 
   const resumeBook = useMemo(() => {
     if (books.length === 0) return null;
@@ -339,19 +383,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             <button
               type="button"
-              onClick={onToggleTheme}
-              aria-label={
-                theme === "dark"
-                  ? "Switch to light mode"
-                  : "Switch to dark mode"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  uiLanguage: settings.uiLanguage === "ur" ? "en" : "ur",
+                })
               }
-              title={theme === "dark" ? "Light mode" : "Dark mode"}
+              aria-label={t(settings.uiLanguage, "uiLanguageLabel")}
+              title={t(settings.uiLanguage, "uiLanguageLabel")}
+              className="min-h-[38px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white/95 dark:bg-[#181E25] hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-xs font-semibold text-[#14171A] dark:text-slate-200 flex items-center gap-1 transition-colors"
+            >
+              <Languages className="w-3.5 h-3.5 text-teal-700 dark:text-[#E5F463]" />
+              <span>{settings.uiLanguage === "ur" ? "اردو" : "EN"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={`Theme: ${theme}`}
+              title={`Theme: ${theme}`}
               className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full border border-[#E2DDD0] dark:border-slate-700 bg-white/95 dark:bg-[#181E25] hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors"
             >
               {theme === "dark" ? (
-                <Sun className="w-4 h-4 text-amber-400" />
+                <Moon className="w-4 h-4 text-amber-400" />
+              ) : theme === "sepia" ? (
+                <BookOpen className="w-4 h-4 text-amber-800" />
               ) : (
-                <Moon className="w-4 h-4" />
+                <Sun className="w-4 h-4" />
               )}
             </button>
 
@@ -416,7 +474,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
                       <Brain className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                      <span>Self-Learning AI</span>
+                      <span>{t(settings.uiLanguage, "pronunciationDict")}</span>
                     </button>
                     <button
                       type="button"
@@ -433,6 +491,37 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <button
                       type="button"
                       role="menuitem"
+                      onClick={async () => {
+                        setShowToolsMenu(false);
+                        try {
+                          await exportLibraryBackupZip(true);
+                          setBackupNotice("Backup archive (.zip) exported.");
+                        } catch (err) {
+                          setBackupNotice(
+                            err instanceof Error ? err.message : "Could not export backup."
+                          );
+                        }
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Archive className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>{t(settings.uiLanguage, "exportBackup")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        backupInputRef.current?.click();
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <FolderUp className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
+                      <span>{t(settings.uiLanguage, "importBackup")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={() => {
                         setShowToolsMenu(false);
                         setComplianceTab("privacy");
@@ -440,7 +529,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       className="w-full min-h-[40px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
                       <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                      <span>Standards &amp; Privacy</span>
+                      <span>Privacy &amp; Licenses</span>
                     </button>
                     {canShowInstall && (
                       <button
@@ -497,7 +586,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
                       <Upload className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                      <span>Upload PDF / Word</span>
+                      <span>{t(settings.uiLanguage, "uploadDocument")}</span>
                     </button>
                     <button
                       type="button"
@@ -509,7 +598,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
                       <Camera className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                      <span>Scan Book Page</span>
+                      <span>{t(settings.uiLanguage, "scanCamera")}</span>
                     </button>
                     <button
                       type="button"
@@ -521,7 +610,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs sm:text-sm font-medium text-[#14171A] dark:text-slate-200 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-2.5"
                     >
                       <FileText className="w-4 h-4 text-teal-700 dark:text-[#E5F463]" />
-                      <span>Paste Text</span>
+                      <span>{t(settings.uiLanguage, "pasteText")}</span>
                     </button>
                   </div>
                 </>
@@ -531,16 +620,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       </header>
 
-      {!isOnline && (
+      {!isOnline && !dismissedOfflineBanner && (
         <div
           role="status"
-          className="bg-[#14171A] text-slate-100 dark:bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-2 text-xs flex items-center justify-center gap-2 text-center"
+          className="bg-[#14171A] text-slate-100 dark:bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-2 text-xs flex items-center justify-between gap-2"
         >
-          <WifiOff className="w-3.5 h-3.5 text-[#E5F463] shrink-0" />
-          <span>
-            Offline Mode active — your saved books, digital PDFs, cached voices,
-            and local device voices continue working offline.
-          </span>
+          <div className="flex items-center justify-center gap-2 text-center flex-1">
+            <WifiOff className="w-3.5 h-3.5 text-[#E5F463] shrink-0" />
+            <span>
+              100% Offline Ready — saved PDFs, EPUBs, OCR, and device voices work without internet.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissedOfflineBanner(true)}
+            aria-label="Dismiss offline notice"
+            className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full text-slate-300 hover:bg-slate-800 shrink-0 transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -563,7 +661,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,text/plain,.txt,image/*"
+            accept="application/pdf,.pdf,application/epub+zip,.epub,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,text/plain,.txt,image/*"
             className="sr-only"
             onChange={(e) => {
               const selectedFile = e.target.files?.[0];
@@ -587,6 +685,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               }
             }}
           />
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept=".zip,application/zip"
+            className="sr-only"
+            onChange={async (e) => {
+              const zipFile = e.target.files?.[0];
+              e.target.value = "";
+              if (!zipFile) return;
+              try {
+                const res = await importLibraryBackupZip(zipFile);
+                if (onBooksReloaded) {
+                  await onBooksReloaded();
+                }
+                setBackupNotice(
+                  `Restored ${res.importedBooks} book(s) from backup.`
+                );
+              } catch (err) {
+                setBackupNotice(
+                  err instanceof Error ? err.message : "Invalid backup file."
+                );
+              }
+            }}
+          />
+          {backupNotice && (
+            <div className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/90 dark:bg-teal-950/30 px-4 py-2.5 text-xs text-teal-900 dark:text-teal-200 flex items-center justify-between gap-2">
+              <span>{backupNotice}</span>
+              <button
+                type="button"
+                onClick={() => setBackupNotice(null)}
+                aria-label="Dismiss backup notice"
+                className="p-1"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Extraction Progress / Error Feedback */}
           {(extractionProgress || uploadError || isDragging) && (
@@ -690,12 +825,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </section>
           )}
 
-            {setupAttentionCount > 0 && (
+            {!setupBannerDismissed && setupAttentionCount > 0 && (
               <section
                 aria-label="Device setup and language voices"
                 className="rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
                   <Smartphone className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
                   <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200">
                     <strong>Setup ({setupAttentionCount}):</strong>{" "}
@@ -703,13 +838,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     your device voices for smooth reading.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenDeviceSetup("permissions")}
-                  className="min-h-[38px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-                >
-                  Allow &amp; Configure
-                </button>
+                <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenDeviceSetup("permissions")}
+                    className="min-h-[38px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap transition-colors"
+                  >
+                    Allow &amp; Configure
+                  </button>
+                  {onDismissSetupBanner && (
+                    <button
+                      type="button"
+                      onClick={onDismissSetupBanner}
+                      aria-label="Close setup notification"
+                      title="Dismiss setup notification"
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-amber-900/70 dark:text-amber-300/80 hover:bg-amber-200/50 dark:hover:bg-amber-900/40 transition-colors"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </section>
             )}
 
@@ -895,6 +1043,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       className="w-full min-h-[42px] pl-10 pr-4 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
                     />
                   </div>
+
+                  {/* Sort Dropdown */}
+                  {filterLang !== "bookmarks" && (
+                    <select
+                      value={sortMode}
+                      onChange={(e) =>
+                        setSortMode(e.target.value as LibrarySortMode)
+                      }
+                      aria-label={t(settings.uiLanguage, "sortBy")}
+                      className="min-h-[38px] px-3 rounded-full border border-[#E2DDD0] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] text-xs font-medium text-slate-700 dark:text-slate-200"
+                    >
+                      <option value="recent">{t(settings.uiLanguage, "sortRecent")}</option>
+                      <option value="title">{t(settings.uiLanguage, "sortTitle")}</option>
+                      <option value="progress">{t(settings.uiLanguage, "sortProgress")}</option>
+                      <option value="newest">{t(settings.uiLanguage, "sortNewest")}</option>
+                    </select>
+                  )}
 
                   {/* Grid / List View Switch */}
                   {filterLang !== "bookmarks" && (
@@ -1185,15 +1350,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 /* Document Grid View */
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   {filteredBooks.map((book) => {
-                    const isRtlTitle =
-                      book.primaryLanguage === "ur" ||
-                      book.primaryLanguage === "ar";
+                    const hasRtlTitle = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(
+                      book.title
+                    );
                     const progressPct = Math.round(
                       book.lastRead?.progressPct || 0
                     );
-                    const snippet = book.rawText
+                    const cleanSnippet = cleanPdfExtractedText(book.rawText || "")
                       .slice(0, 120)
-                      .replace(/\s+/g, " ");
+                      .replace(/\s+/g, " ")
+                      .trim();
+                    const isScanningPending = book.pages.some(
+                      (p) =>
+                        p.ocrStatus === "pending" || p.ocrStatus === "processing"
+                    );
+                    const snippet =
+                      cleanSnippet ||
+                      (isScanningPending
+                        ? "Scanning clean pages with OCR..."
+                        : "");
 
                     return (
                       <article
@@ -1218,7 +1393,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               <div className="flex flex-col items-center justify-center gap-1 px-1">
                                 <span
                                   className={`text-sm font-semibold text-teal-800 dark:text-[#E5F463] ${
-                                    isRtlTitle
+                                    hasRtlTitle
                                       ? "font-arabic-naskh"
                                       : "font-prose-en"
                                   }`}
@@ -1238,7 +1413,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <h3
                               dir="auto"
                               className={`font-semibold text-base text-[#14171A] dark:text-slate-100 line-clamp-2 ${
-                                isRtlTitle ? "font-arabic-naskh text-right" : ""
+                                hasRtlTitle ? "font-arabic-naskh" : ""
                               }`}
                             >
                               {book.title}
@@ -1262,18 +1437,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono-tabular text-teal-700 dark:text-[#E5F463] font-medium">
-                                    {progressPct}% read
+                                    {progressPct}% · p.{(book.lastRead?.pageIndex || 0) + 1}
+                                  </span>
+                                </>
+                              )}
+                              {book.lastRead?.updatedAt && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {new Date(book.lastRead.updatedAt).toLocaleDateString()}
                                   </span>
                                 </>
                               )}
                             </div>
 
-                            <p
-                              dir="auto"
-                              className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 pt-0.5 leading-relaxed"
-                            >
-                              {snippet}
-                            </p>
+                            {snippet && (
+                              <p
+                                dir="auto"
+                                className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 pt-0.5 leading-relaxed"
+                              >
+                                {snippet}
+                              </p>
+                            )}
                           </div>
                         </button>
 
@@ -1362,10 +1547,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setComplianceTab("legal")}
+                  onClick={() => setComplianceTab("licenses")}
                   className="hover:text-slate-900 dark:hover:text-white underline-offset-4 hover:underline"
                 >
-                  Terms &amp; Standards
+                  Open-Source Licenses
                 </button>
               </div>
             </footer>
@@ -1447,47 +1632,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      {/* Voice Diagnostic Modal */}
+      {/* Voice Diagnostic Fullscreen Modal */}
       {showDiagnosticModal && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Voice Diagnostic"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
-          onClick={() => setShowDiagnosticModal(false)}
+          className="fixed inset-0 z-50 overflow-y-auto bg-white dark:bg-[#0e1114]"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-1.5rem)] overflow-y-auto"
-          >
-            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
-            <VoiceDiagnosticView
-              settings={settings}
-              onUpdateSettings={onUpdateSettings}
-              onBack={() => setShowDiagnosticModal(false)}
-            />
-          </div>
+          <VoiceDiagnosticView
+            settings={settings}
+            onUpdateSettings={(next) =>
+              onUpdateSettings({ ...settings, ...next })
+            }
+            onBack={() => setShowDiagnosticModal(false)}
+            onOpenDeviceSetup={() => {
+              setShowDiagnosticModal(false);
+              onOpenDeviceSetup("voices");
+            }}
+          />
         </div>
       )}
 
-      {/* Self-Learning AI Modal */}
-      {showLearningModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Self-Learning Intelligence"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:p-4"
-          onClick={() => setShowLearningModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg bg-white dark:bg-[#141922] rounded-t-2xl sm:rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-1.5rem)] overflow-y-auto"
-          >
-            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
-            <SelfLearningPanel onBack={() => setShowLearningModal(false)} />
-          </div>
-        </div>
-      )}
+      {/* Pronunciation Dictionary & Local Fixes Modal */}
+      <SelfLearningPanel
+        isOpen={showLearningModal}
+        onClose={() => setShowLearningModal(false)}
+        onRulesChanged={() => {}}
+      />
 
       {/* iOS Add to Home Screen Guide */}
       {showIOSInstallModal && (
@@ -1743,16 +1915,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      {/* International Standards & Privacy Compliance Center */}
-      {complianceTab && (
-        <ComplianceCenterModal
-          initialTab={complianceTab}
-          settings={settings}
-          onUpdateSettings={onUpdateSettings}
-          onEraseAllData={onEraseAllData}
-          onClose={() => setComplianceTab(null)}
-        />
-      )}
+      {/* Offline Privacy & OSS Licenses Modal */}
+      <ComplianceCenterModal
+        isOpen={Boolean(complianceTab)}
+        initialTab={complianceTab || "privacy"}
+        settings={settings}
+        onUpdateSettings={(next) =>
+          onUpdateSettings({ ...settings, ...next })
+        }
+        onAllDataErased={onEraseAllData}
+        onClose={() => setComplianceTab(null)}
+      />
     </div>
   );
 };

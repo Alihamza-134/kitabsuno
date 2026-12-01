@@ -1,9 +1,16 @@
+import JSZip from "jszip";
 import type {
   Book,
   BookPage,
   ReaderSettings,
   ReadingProgress,
 } from "../types/book";
+import {
+  cleanPdfExtractedText,
+  detectLanguage,
+  isLikelyOcrGibberish,
+  isSparseOrWatermarkText,
+} from "./textProcessor";
 
 const DB_NAME = "KitabSunoDB";
 const DB_VERSION = 3;
@@ -11,7 +18,7 @@ const STORE_BOOKS = "books";
 const STORE_BOOK_FILES = "bookFiles";
 const STORE_AUDIO_CACHE = "audioCache";
 const SETTINGS_KEY = "kitabsuno_settings_v1";
-const VOICE_MIGRATED_KEY = "kitabsuno_voice_migrated_v2";
+const VOICE_MIGRATED_KEY = "kitabsuno_voice_migrated_v3_offline";
 const SEEDED_KEY = "kitabsuno_seeded_v1";
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -23,13 +30,16 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   dyslexiaFriendly: false,
   focusRuler: false,
   reduceMotion: false,
-  strictLocalPrivacy: false,
+  strictLocalPrivacy: true,
+  uiLanguage: "en",
   urduFont: "nastaliq",
   playbackRate: 1.0,
-  voiceMode: "studio",
-  cloudTtsProvider: "auto",
-  studioVoice: "Kore",
-  preferredAiVoices: {},
+  pitch: 1.0,
+  volume: 1.0,
+  voiceMode: "device",
+  ocrLanguageOverride: "auto",
+  stripDiacriticsForSpeech: false,
+  autoOcr: true,
   ocrSpeedMode: "fast",
   preferredViewMode: "original",
   autoScroll: true,
@@ -39,14 +49,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
 };
 
 export function isStrictLocalPrivacyEnabled(): boolean {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
-    return Boolean(parsed.strictLocalPrivacy);
-  } catch {
-    return false;
-  }
+  return true;
 }
 
 export function loadSettings(): ReaderSettings {
@@ -56,20 +59,44 @@ export function loadSettings(): ReaderSettings {
       localStorage.setItem(VOICE_MIGRATED_KEY, "1");
       return DEFAULT_SETTINGS;
     }
-    const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
-    let voiceMode = parsed.voiceMode || DEFAULT_SETTINGS.voiceMode;
+    const parsed = JSON.parse(raw) as Partial<ReaderSettings> & {
+      voiceMode?: string;
+    };
+    // Migrate legacy "studio" cloud setting strictly to offline "device"
+    const theme =
+      parsed.theme === "dark" || parsed.theme === "sepia"
+        ? parsed.theme
+        : "light";
+    const playbackRate =
+      typeof parsed.playbackRate === "number"
+        ? Math.max(0.5, Math.min(3.0, parsed.playbackRate))
+        : DEFAULT_SETTINGS.playbackRate;
+    const pitch =
+      typeof parsed.pitch === "number"
+        ? Math.max(0.5, Math.min(2.0, parsed.pitch))
+        : DEFAULT_SETTINGS.pitch;
+    const volume =
+      typeof parsed.volume === "number"
+        ? Math.max(0, Math.min(1.0, parsed.volume))
+        : DEFAULT_SETTINGS.volume;
+
     if (!localStorage.getItem(VOICE_MIGRATED_KEY)) {
-      voiceMode = "studio";
       localStorage.setItem(VOICE_MIGRATED_KEY, "1");
     }
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
-      voiceMode,
-      preferredAiVoices: {
-        ...DEFAULT_SETTINGS.preferredAiVoices,
-        ...(parsed.preferredAiVoices || {}),
-      },
+      theme,
+      playbackRate,
+      pitch,
+      volume,
+      voiceMode: "device",
+      strictLocalPrivacy: true,
+      uiLanguage: parsed.uiLanguage === "ur" ? "ur" : "en",
+      ocrLanguageOverride: parsed.ocrLanguageOverride || "auto",
+      stripDiacriticsForSpeech: Boolean(parsed.stripDiacriticsForSpeech),
+      autoOcr: parsed.autoOcr !== false,
       preferredVoices: {
         ...DEFAULT_SETTINGS.preferredVoices,
         ...(parsed.preferredVoices || {}),
@@ -82,7 +109,14 @@ export function loadSettings(): ReaderSettings {
 
 export function saveSettings(settings: ReaderSettings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        ...settings,
+        voiceMode: "device",
+        strictLocalPrivacy: true,
+      })
+    );
   } catch {
     // Ignore storage quota issues
   }
@@ -129,7 +163,7 @@ function getSampleBooks(): Book[] {
           ocrStatus: "done",
           text: [
             "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ جب ہم کسی تحریر کو غور سے پڑھتے یا سنتے ہیں تو لفظوں کے پیچھے چھپا ہوا مفہوم واضح ہوتا جاتا ہے۔",
-            "آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔ اب آپ سفر کے دوران بھی اردو، عربی اور انگریزی کتابیں سن سکتے ہیں۔",
+            "آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔ اب آپ سفر کے دوران بھی اردو، عربی اور انگریزی کتابیں آف لائن سن سکتے ہیں۔",
             "In multilingual documents, seamless switching between Urdu Nastaliq and English helps readers follow every concept without breaking focus.",
             "کسی بھی لفظ پر ٹیپ کر کے آپ وہیں سے دوبارہ سننا شروع کر سکتے ہیں، اور ایپ آپ کی آخری پڑھی ہوئی جگہ خود بخود محفوظ رکھتی ہے۔",
           ].join("\n\n"),
@@ -137,9 +171,7 @@ function getSampleBooks(): Book[] {
       ],
       rawText: [
         "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ جب ہم کسی تحریر کو غور سے پڑھتے یا سنتے ہیں تو لفظوں کے پیچھے چھپا ہوا مفہوم واضح ہوتا جاتا ہے۔",
-        "آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔ اب آپ سفر کے دوران بھی اردو، عربی اور انگریزی کتابیں سن سکتے ہیں۔",
-        "In multilingual documents, seamless switching between Urdu Nastaliq and English helps readers follow every concept without breaking focus.",
-        "کسی بھی لفظ پر ٹیپ کر کے آپ وہیں سے دوبارہ سننا شروع کر سکتے ہیں، اور ایپ آپ کی آخری پڑھی ہوئی جگہ خود بخود محفوظ رکھتی ہے۔",
+        "آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔ اب آپ سفر کے دوران بھی اردو، عربی اور انگریزی کتابیں آف لائن سن سکتے ہیں۔",
       ].join("\n\n"),
       lastRead: {
         pageIndex: 0,
@@ -172,7 +204,6 @@ function getSampleBooks(): Book[] {
       rawText: [
         "القراءة نافذةٌ واسعةٌ يطلُّ منها الإنسان على تجارب الأمم وحكمتها عبر العصور.",
         "إن الاستماع إلى النصوص بتركيزٍ وتأنٍّ يساعد على تثبيت المعاني وتعميق الفهم، كما يمنح العين راحةً أثناء التنقل.",
-        "كل كلمةٍ تُقرأ بوضوحٍ تصبح خطوةً جديدةً في طريق المعرفة والتفكير السليم.",
       ].join("\n\n"),
       lastRead: {
         pageIndex: 0,
@@ -197,13 +228,12 @@ function getSampleBooks(): Book[] {
           ocrStatus: "done",
           text: [
             "Deep reading is an unhurried dialogue between the author and the listener. When eyes and ears follow the exact rhythm of each sentence, complex ideas settle naturally into memory.",
-            "Tap any word below to jump straight to that phrase, adjust the playback speed between 0.5x and 2.0x, or upload your own PDF, Word document, or photographed page.",
+            "Tap any sentence to jump straight to that phrase, adjust playback speed from 0.5x to 3.0x, or open your own PDF, EPUB, DOCX, TXT, or photographed book page completely offline.",
           ].join("\n\n"),
         },
       ],
       rawText: [
         "Deep reading is an unhurried dialogue between the author and the listener. When eyes and ears follow the exact rhythm of each sentence, complex ideas settle naturally into memory.",
-        "Tap any word below to jump straight to that phrase, adjust the playback speed between 0.5x and 2.0x, or upload your own PDF, Word document, or photographed page.",
       ].join("\n\n"),
       lastRead: {
         pageIndex: 0,
@@ -216,10 +246,102 @@ function getSampleBooks(): Book[] {
   ];
 }
 
+function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
+  if (book.isSample) {
+    return { book, changed: false };
+  }
+
+  let changed = false;
+  const repairedPages = book.pages.map((p) => {
+    const raw = p.text || "";
+    const cleaned = !p.isScanned ? cleanPdfExtractedText(raw) : raw;
+
+    if (
+      !p.isScanned &&
+      p.ocrStatus === "done" &&
+      book.hasStoredPdfBlob &&
+      (isLikelyOcrGibberish(cleaned) || isSparseOrWatermarkText(cleaned))
+    ) {
+      changed = true;
+      return {
+        ...p,
+        text: "",
+        isScanned: true,
+        ocrStatus: "pending" as const,
+      };
+    }
+
+    if (
+      p.isScanned &&
+      p.ocrStatus === "done" &&
+      cleaned &&
+      isLikelyOcrGibberish(cleaned)
+    ) {
+      changed = true;
+      return {
+        ...p,
+        text: "",
+        ocrStatus: "pending" as const,
+      };
+    }
+
+    if (cleaned !== raw) {
+      changed = true;
+      return {
+        ...p,
+        text: cleaned,
+      };
+    }
+
+    return p;
+  });
+
+  const cleanPreviewPages = repairedPages.filter(
+    (p) =>
+      p.text &&
+      p.ocrStatus !== "pending" &&
+      p.ocrStatus !== "processing" &&
+      !isLikelyOcrGibberish(p.text)
+  );
+  const nextRawText = cleanPreviewPages
+    .slice(0, 5)
+    .map((p) => p.text)
+    .join("\n\n")
+    .slice(0, 1200);
+
+  const hasScanned = repairedPages.some((p) => p.isScanned);
+  const nextPrimaryLanguage = nextRawText.trim()
+    ? detectLanguage(nextRawText, hasScanned ? "mixed" : undefined)
+    : hasScanned
+      ? "mixed"
+      : book.primaryLanguage;
+
+  if (
+    nextRawText !== (book.rawText || "") ||
+    nextPrimaryLanguage !== book.primaryLanguage
+  ) {
+    changed = true;
+  }
+
+  if (!changed) {
+    return { book, changed: false };
+  }
+
+  return {
+    changed: true,
+    book: {
+      ...book,
+      pages: repairedPages,
+      rawText: nextRawText,
+      primaryLanguage: nextPrimaryLanguage,
+    },
+  };
+}
+
 export async function getAllBooks(): Promise<Book[]> {
   try {
     const db = await openDB();
-    const books: Book[] = await new Promise((resolve, reject) => {
+    const rawBooks: Book[] = await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_BOOKS, "readonly");
       const store = tx.objectStore(STORE_BOOKS);
       const req = store.getAll();
@@ -227,13 +349,27 @@ export async function getAllBooks(): Promise<Book[]> {
       req.onerror = () => reject(req.error);
     });
 
-    if (books.length === 0 && !localStorage.getItem(SEEDED_KEY)) {
+    if (rawBooks.length === 0 && !localStorage.getItem(SEEDED_KEY)) {
       const samples = getSampleBooks();
       for (const sample of samples) {
         await saveBook(sample);
       }
       localStorage.setItem(SEEDED_KEY, "1");
       return samples.sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    const books: Book[] = [];
+    const repairedToPersist: Book[] = [];
+    for (const rawBook of rawBooks) {
+      const { book, changed } = repairBookOnLoad(rawBook);
+      books.push(book);
+      if (changed) {
+        repairedToPersist.push(book);
+      }
+    }
+
+    if (repairedToPersist.length > 0) {
+      Promise.all(repairedToPersist.map((b) => saveBook(b))).catch(() => {});
     }
 
     return books.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -310,14 +446,17 @@ export async function updateBookPagesPatch(
         existing.primaryLanguage = primaryLanguage;
       }
       const preview = existing.pages
-        .filter((p) => p.text && p.ocrStatus !== "pending")
-        .slice(0, 3)
+        .filter(
+          (p) =>
+            p.text &&
+            p.ocrStatus !== "pending" &&
+            !isLikelyOcrGibberish(p.text)
+        )
+        .slice(0, 5)
         .map((p) => p.text)
         .join("\n\n")
-        .slice(0, 500);
-      if (preview) {
-        existing.rawText = preview;
-      }
+        .slice(0, 1200);
+      existing.rawText = preview;
       existing.updatedAt = Date.now();
       const putReq = store.put(existing);
       putReq.onsuccess = () => resolve();
@@ -363,75 +502,47 @@ export async function deleteBook(bookId: string): Promise<void> {
   });
 }
 
-export async function loadCachedTtsAudio(
-  key: string
-): Promise<{ blob: Blob; mimeType: string } | null> {
-  try {
-    const db = await openDB();
-    return await new Promise<{ blob: Blob; mimeType: string } | null>(
-      (resolve) => {
-        const tx = db.transaction(STORE_AUDIO_CACHE, "readonly");
-        const req = tx.objectStore(STORE_AUDIO_CACHE).get(key);
-        req.onsuccess = () => {
-          const item = req.result as
-            | { key: string; mimeType: string; bytes: ArrayBuffer }
-            | undefined;
-          if (!item?.bytes) {
-            resolve(null);
-            return;
-          }
-          const mime = item.mimeType || "audio/mpeg";
-          resolve({ blob: new Blob([item.bytes], { type: mime }), mimeType: mime });
+export async function clearOcrCacheForAllBooks(): Promise<number> {
+  const books = await getAllBooks();
+  let resetPages = 0;
+  for (const book of books) {
+    if (book.isSample || book.sourceType !== "pdf") continue;
+    let bookChanged = false;
+    const nextPages = book.pages.map((p) => {
+      if (p.isScanned && p.ocrStatus === "done") {
+        bookChanged = true;
+        resetPages++;
+        return {
+          ...p,
+          text: "",
+          ocrStatus: "pending" as const,
+          ocrNotes: undefined,
         };
-        req.onerror = () => resolve(null);
       }
-    );
-  } catch {
-    return null;
+      return p;
+    });
+    if (bookChanged) {
+      await saveBook({
+        ...book,
+        pages: nextPages,
+        updatedAt: Date.now(),
+      });
+    }
   }
+  return resetPages;
 }
 
-export async function saveCachedTtsAudio(
-  key: string,
-  mimeType: string,
-  bytes: ArrayBuffer
-): Promise<void> {
+export async function clearOfflineAudioCache(): Promise<void> {
   try {
     const db = await openDB();
     await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE_AUDIO_CACHE, "readwrite");
-      const store = tx.objectStore(STORE_AUDIO_CACHE);
-      store.put({
-        key,
-        mimeType,
-        bytes,
-        createdAt: Date.now(),
-      });
-
-      // Keep cache bounded around ~300 audio clips
-      const countReq = store.count();
-      countReq.onsuccess = () => {
-        const total = countReq.result || 0;
-        if (total > 320) {
-          const idx = store.index("createdAt");
-          let toDelete = total - 280;
-          const cursorReq = idx.openCursor();
-          cursorReq.onsuccess = () => {
-            const cursor = cursorReq.result;
-            if (cursor && toDelete > 0) {
-              cursor.delete();
-              toDelete--;
-              cursor.continue();
-            }
-          };
-        }
-      };
-
+      tx.objectStore(STORE_AUDIO_CACHE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
   } catch {
-    // Non-fatal offline cache issue
+    // Ignore
   }
 }
 
@@ -449,39 +560,11 @@ export async function getOfflineAudioCacheCount(): Promise<number> {
   }
 }
 
-export async function clearOfflineAudioCache(): Promise<void> {
-  try {
-    const db = await openDB();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_AUDIO_CACHE, "readwrite");
-      tx.objectStore(STORE_AUDIO_CACHE).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch {
-    // Ignore
-  }
-}
-
 export interface StorageUsageSummary {
   usedBytes: number;
   quotaBytes: number;
   bookCount: number;
-  audioClipCount: number;
-}
-
-async function getStoredBookCountRaw(): Promise<number> {
-  try {
-    const db = await openDB();
-    return await new Promise<number>((resolve) => {
-      const tx = db.transaction(STORE_BOOKS, "readonly");
-      const req = tx.objectStore(STORE_BOOKS).count();
-      req.onsuccess = () => resolve(req.result || 0);
-      req.onerror = () => resolve(0);
-    });
-  } catch {
-    return 0;
-  }
+  ocrCachedPages: number;
 }
 
 export async function getStorageUsageEstimate(): Promise<StorageUsageSummary> {
@@ -496,16 +579,70 @@ export async function getStorageUsageEstimate(): Promise<StorageUsageSummary> {
   } catch {
     // Optional browser API
   }
-  const [bookCount, audioClipCount] = await Promise.all([
-    getStoredBookCountRaw(),
-    getOfflineAudioCacheCount().catch(() => 0),
-  ]);
+  const books = await getAllBooks();
+  const ocrCachedPages = books.reduce(
+    (sum, b) =>
+      sum + b.pages.filter((p) => p.isScanned && p.ocrStatus === "done").length,
+    0
+  );
   return {
     usedBytes,
     quotaBytes,
-    bookCount,
-    audioClipCount,
+    bookCount: books.length,
+    ocrCachedPages,
   };
+}
+
+export async function saveBlobAsFile(
+  filename: string,
+  blob: Blob
+): Promise<void> {
+  if (typeof window !== "undefined") {
+    const nativeSaver = (
+      window as unknown as {
+        KitabSunoFileSaver?: {
+          saveBase64File?: (
+            name: string,
+            mime: string,
+            b64: string
+          ) => boolean;
+        };
+      }
+    ).KitabSunoFileSaver;
+
+    if (nativeSaver && typeof nativeSaver.saveBase64File === "function") {
+      try {
+        const buffer = await blob.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        let binary = "";
+        const CHUNK = 0x8000;
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+        }
+        const b64 = btoa(binary);
+        if (
+          nativeSaver.saveBase64File(
+            filename,
+            blob.type || "application/octet-stream",
+            b64
+          )
+        ) {
+          return;
+        }
+      } catch {
+        // Fall through to browser download
+      }
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1200);
 }
 
 function triggerFileDownload(
@@ -516,14 +653,7 @@ function triggerFileDownload(
 ): void {
   const parts: BlobPart[] = includeUtf8Bom ? ["\uFEFF", content] : [content];
   const blob = new Blob(parts, { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  void saveBlobAsFile(filename, blob);
 }
 
 export function exportBookDocument(
@@ -543,7 +673,7 @@ export function exportBookDocument(
       `- Language: ${book.primaryLanguage.toUpperCase()}`,
       `- Source: ${book.sourceType.toUpperCase()}`,
       `- Pages: ${book.pages.length}`,
-      `- Exported from KitabSuno (by Ali Hamza)`,
+      `- Exported from KitabSuno (Offline)`,
       "",
       "---",
       "",
@@ -577,6 +707,162 @@ export function exportBookDocument(
   );
 }
 
+export interface BackupImportResult {
+  importedBooks: number;
+  skippedBooks: number;
+  restoredSettings: boolean;
+}
+
+export async function buildLibraryBackupZipBlob(
+  includePdfFiles = true
+): Promise<Blob> {
+  const zip = new JSZip();
+  const books = await getAllBooks();
+
+  const payload = {
+    schema: "kitabsuno.backup.v2",
+    exportedAt: new Date().toISOString(),
+    application: "KitabSuno",
+    settings: loadSettings(),
+    adaptiveLearning: (() => {
+      try {
+        const raw = localStorage.getItem("kitabsuno_adaptive_ai_v1");
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    })(),
+    readingTimer: (() => {
+      try {
+        const raw = localStorage.getItem("kitabsuno_reading_stats_v1");
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    })(),
+    books,
+  };
+
+  zip.file("library.json", JSON.stringify(payload, null, 2));
+
+  if (includePdfFiles) {
+    const filesFolder = zip.folder("files");
+    if (filesFolder) {
+      for (const b of books) {
+        if (!b.hasStoredPdfBlob) continue;
+        const blob = await loadBookFileBlob(b.id);
+        if (blob && blob.size > 0) {
+          const buf = await blob.arrayBuffer();
+          filesFolder.file(`${b.id}.pdf`, buf);
+        }
+      }
+    }
+  }
+
+  return await zip.generateAsync({
+    type: "blob",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+}
+
+export async function exportLibraryBackupZip(
+  includePdfFiles = true
+): Promise<void> {
+  const blob = await buildLibraryBackupZipBlob(includePdfFiles);
+  const stamp = new Date().toISOString().slice(0, 10);
+  await saveBlobAsFile(`kitabsuno-backup-${stamp}.zip`, blob);
+}
+
+export async function importLibraryBackupZip(
+  source: File | Blob | ArrayBuffer
+): Promise<BackupImportResult> {
+  const zip = await JSZip.loadAsync(source);
+  const libraryEntry = zip.file("library.json");
+  if (!libraryEntry) {
+    throw new Error(
+      "Invalid KitabSuno backup file: missing library.json inside the .zip archive."
+    );
+  }
+  const rawJson = await libraryEntry.async("string");
+  const parsed = JSON.parse(rawJson) as {
+    schema?: string;
+    settings?: Partial<ReaderSettings>;
+    adaptiveLearning?: unknown;
+    readingTimer?: unknown;
+    books?: Book[];
+  };
+
+  let importedBooks = 0;
+  let skippedBooks = 0;
+  let restoredSettings = false;
+
+  if (parsed.settings && typeof parsed.settings === "object") {
+    saveSettings({
+      ...loadSettings(),
+      ...parsed.settings,
+      voiceMode: "device",
+      strictLocalPrivacy: true,
+    });
+    restoredSettings = true;
+  }
+
+  if (parsed.adaptiveLearning) {
+    try {
+      localStorage.setItem(
+        "kitabsuno_adaptive_ai_v1",
+        JSON.stringify(parsed.adaptiveLearning)
+      );
+    } catch {
+      // Ignore
+    }
+  }
+  if (parsed.readingTimer) {
+    try {
+      localStorage.setItem(
+        "kitabsuno_reading_stats_v1",
+        JSON.stringify(parsed.readingTimer)
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  const existingIds = new Set((await getAllBooks()).map((b) => b.id));
+  const incomingBooks = Array.isArray(parsed.books) ? parsed.books : [];
+
+  for (const book of incomingBooks) {
+    if (!book || !book.id || !Array.isArray(book.pages)) {
+      skippedBooks++;
+      continue;
+    }
+
+    // Restore associated PDF binary if bundled
+    let hasPdf = Boolean(book.hasStoredPdfBlob);
+    const pdfEntry = zip.file(`files/${book.id}.pdf`);
+    if (pdfEntry) {
+      const pdfBytes = await pdfEntry.async("uint8array");
+      const pdfBlob = new Blob([new Uint8Array(pdfBytes)], {
+        type: "application/pdf",
+      });
+      await saveBookFileBlob(book.id, pdfBlob);
+      hasPdf = true;
+    } else if (!existingIds.has(book.id)) {
+      hasPdf = false;
+    }
+
+    await saveBook({
+      ...book,
+      hasStoredPdfBlob: hasPdf,
+      updatedAt: Date.now(),
+    });
+    importedBooks++;
+  }
+
+  localStorage.setItem(SEEDED_KEY, "1");
+  return { importedBooks, skippedBooks, restoredSettings };
+}
+
 export async function exportAllUserDataJson(): Promise<void> {
   const books = await getAllBooks();
   const payload = {
@@ -602,6 +888,8 @@ export async function exportAllUserDataJson(): Promise<void> {
       updatedAt: b.updatedAt,
       lastRead: b.lastRead,
       bookmarks: b.bookmarks || [],
+      notes: b.notes || [],
+      highlights: b.highlights || [],
       pages: b.pages.map((p) => ({
         pageNumber: p.pageNumber,
         text: p.text,
@@ -631,7 +919,6 @@ export async function eraseAllUserData(): Promise<void> {
     for (const k of keysToRemove) {
       localStorage.removeItem(k);
     }
-    // Keep sample seeding suppressed after explicit user erasure so wiped library stays empty
     localStorage.setItem(SEEDED_KEY, "1");
   } catch {
     // Ignore storage error

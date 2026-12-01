@@ -1,16 +1,35 @@
-import { pdfjsLib, openPdfFromBlob } from "./pdfConfig";
+import JSZip from "jszip";
 import mammoth from "mammoth";
-import type { Book, BookPage, BookSourceType, LanguageCode } from "../types/book";
-import { detectLanguage } from "./textProcessor";
-import { isStrictLocalPrivacyEnabled, saveBookFileBlob } from "./storage";
-import { applyLearnedOcrCorrections } from "./adaptiveLearning";
+import { pdfjsLib, openPdfFromBlob } from "./pdfConfig";
+import type {
+  Book,
+  BookPage,
+  BookSourceType,
+  LanguageCode,
+  OcrLanguageOverride,
+} from "../types/book";
 import {
-  ApiHtmlFallbackError,
-  isNativeCapacitorApp,
-  parseJsonResponseSafely,
-  probeBuiltinCloudServer,
-  resolveApiUrl,
-} from "./apiClient";
+  cleanPdfExtractedText,
+  detectLanguage,
+  hasUrlOrDomain,
+  isLikelyOcrGibberish,
+  isSparseOrWatermarkText,
+  joinBrokenLines,
+  normalizeArabicPresentationForms,
+  normalizeArabicUrduVariants,
+  stripRepeatingHeadersFooters,
+  stripWatermarksAndUrls,
+} from "./textProcessor";
+import { saveBookFileBlob } from "./storage";
+import { applyLearnedOcrCorrections } from "./adaptiveLearning";
+
+export {
+  cleanPdfExtractedText,
+  hasUrlOrDomain,
+  isLikelyOcrGibberish,
+  isSparseOrWatermarkText,
+  stripWatermarksAndUrls,
+};
 
 export interface ExtractionProgress {
   stage: string;
@@ -25,174 +44,157 @@ export interface OcrApiResponse {
   notes?: string;
 }
 
-export interface BatchOcrApiResponse {
-  results: Array<{
-    pageNumber: number;
-    detectedPrimaryLanguage: LanguageCode;
-    paragraphs: Array<{ text: string; language: LanguageCode }>;
-  }>;
+type TesseractLangBundle = "urd+eng" | "ara+eng" | "eng+urd" | "eng";
+export type FontMetricProfile = "nastaliq" | "naskh";
+
+export interface OcrWordBox {
+  text: string;
+  confidence: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
 }
 
-async function fetchJsonWithTimeout(
-  url: string,
-  payload: unknown,
-  timeoutMs = 25000
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
-  const apiUrl = resolveApiUrl(url);
-  const isCrossOrigin = apiUrl.startsWith("http");
-  const controller = new AbortController();
-  const timerId = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(apiUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: isCrossOrigin ? "omit" : "same-origin",
-      signal: controller.signal,
-      body: JSON.stringify(payload),
-    });
-    const parsed = await parseJsonResponseSafely<Record<string, unknown>>(
-      response,
-      "OCR"
-    );
-    return { ok: response.ok, status: response.status, data: parsed };
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error(
-        "OCR timed out on this connection. Your document will still be saved."
-      );
+export interface OcrParagraphBlock {
+  text: string;
+  confidence: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+  words: OcrWordBox[];
+}
+
+export interface OcrPassMetrics {
+  avgRowHeight: number;
+  ascenderDescenderRatio: number;
+  baselineSlopeRatio: number;
+  verticalWordJitter: number;
+  lineCount: number;
+  wordCount: number;
+  meanWordConfidence: number;
+  lowConfWordRatio: number;
+  likelyFontStyle: FontMetricProfile;
+}
+
+const MAX_TESSERACT_WORKERS = 2;
+const tesseractWorkers = new Map<
+  TesseractLangBundle,
+  Promise<import("tesseract.js").Worker>
+>();
+
+export async function terminateOnDeviceOcrWorkers(): Promise<void> {
+  const entries = Array.from(tesseractWorkers.values());
+  tesseractWorkers.clear();
+  for (const workerPromise of entries) {
+    try {
+      const worker = await workerPromise;
+      await worker.terminate();
+    } catch {
+      // Ignore cleanup errors
     }
-    throw err;
-  } finally {
-    window.clearTimeout(timerId);
   }
 }
 
-type TesseractLangBundle = "urd+eng" | "ara+eng" | "eng+urd";
-
-let tesseractWorkerPromise: Promise<import("tesseract.js").Worker> | null =
-  null;
-let tesseractWorkerLang: TesseractLangBundle | null = null;
-
 function resolveTesseractLangBundle(
-  languageHint?: LanguageCode
+  languageHint?: LanguageCode | OcrLanguageOverride
 ): TesseractLangBundle {
   if (languageHint === "ar") return "ara+eng";
-  if (languageHint === "en") return "eng+urd";
+  if (languageHint === "en") return "eng";
   return "urd+eng";
 }
 
 const COMMON_ENGLISH_WORDS_RE =
-  /\b(?:the|and|for|that|this|with|from|are|was|were|have|has|not|but|you|your|can|will|all|one|two|book|page|chapter|author|islam|islamic|history|download|upload|urdu|arabic|english|reading|note|notes|part|volume|edition|published|copyright|gmail|library)\b/i;
+  /\b(?:the|and|for|that|this|with|from|are|was|were|have|has|not|but|you|your|can|will|all|one|two|book|page|chapter|author|islam|islamic|history|download|upload|urdu|arabic|english|reading|note|notes|part|volume|edition|published|copyright|gmail|library|contents|introduction|foundation|peace|city)\b/i;
 
 /**
- * Detects classic OCR gibberish generated when an English/wrong script engine
- * misreads Urdu Nastaliq or Arabic calligraphy into short Latin fragments
- * (e.g. "el Su JAB ASU LL eho SF").
+ * Resolves offline local Tesseract worker using bundled APK/PWA assets strictly.
+ * Zero remote CDN requests are ever made at runtime.
  */
-export function isLikelyOcrGibberish(text: string): boolean {
-  const trimmed = (text || "").trim();
-  if (!trimmed) return false;
-
-  const replacementCount = (trimmed.match(/[\uFFFD\uE000-\uF8FF]/g) || [])
-    .length;
-  if (replacementCount / trimmed.length > 0.08) return true;
-
-  const withoutUrls = trimmed
-    .replace(
-      /(?:https?:\/\/|www\.)\S+|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b[a-z0-9-]+\.(?:com|org|net|pk|in|edu|gov|info|io)\b/gi,
-      " "
-    )
-    .trim();
-
-  const arabicScriptCount = (
-    withoutUrls.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) ||
-    []
-  ).length;
-  if (arabicScriptCount >= 4) return false;
-
-  const latinWords = withoutUrls.match(/[A-Za-z]+/g) || [];
-  if (latinWords.length < 3) {
-    // Also catch long gibberish mixes like "l l / | _ i i y y"
-    const noiseTokens = trimmed.split(/\s+/).filter(Boolean);
-    const singleNoise = noiseTokens.filter(
-      (t) => t.length <= 2 && /^[^0-9\u0600-\u06FF]+$/.test(t)
-    ).length;
-    return noiseTokens.length >= 5 && singleNoise / noiseTokens.length >= 0.8;
+async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
+  const existing = tesseractWorkers.get(langBundle);
+  if (existing) {
+    tesseractWorkers.delete(langBundle);
+    tesseractWorkers.set(langBundle, existing);
+    return existing;
   }
 
-  const shortWords = latinWords.filter((w) => w.length <= 3).length;
-  const shortRatio = shortWords / latinWords.length;
-  const noVowelWords = latinWords.filter(
-    (w) => w.length >= 2 && !/[aeiouyAEIOUY]/.test(w)
-  ).length;
-  const noVowelRatio = noVowelWords / latinWords.length;
-  const avgLen =
-    latinWords.reduce((sum, w) => sum + w.length, 0) / latinWords.length;
-  const hasRealEnglishWord = COMMON_ENGLISH_WORDS_RE.test(withoutUrls);
-
-  if (!hasRealEnglishWord && avgLen <= 3.7 && (shortRatio >= 0.68 || noVowelRatio >= 0.34)) {
-    return true;
+  if (tesseractWorkers.size >= MAX_TESSERACT_WORKERS) {
+    const oldestKey = tesseractWorkers.keys().next().value;
+    if (oldestKey) {
+      const oldestPromise = tesseractWorkers.get(oldestKey);
+      tesseractWorkers.delete(oldestKey);
+      if (oldestPromise) {
+        try {
+          const prevWorker = await oldestPromise;
+          await prevWorker.terminate();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    }
   }
-  return false;
+
+  const workerPromise = (async () => {
+    const { createWorker, OEM } = await import("tesseract.js");
+    const baseUrl =
+      typeof window !== "undefined" && window.location?.origin
+        ? window.location.origin
+        : "";
+    return await createWorker(langBundle, OEM.LSTM_ONLY, {
+      workerPath: `${baseUrl}/tesseract/worker.min.js`,
+      corePath: `${baseUrl}/tesseract`,
+      langPath: `${baseUrl}/tessdata`,
+      workerBlobURL: false,
+      gzip: true,
+      cacheMethod: "write",
+    });
+  })().catch((err) => {
+    tesseractWorkers.delete(langBundle);
+    throw err;
+  });
+
+  tesseractWorkers.set(langBundle, workerPromise);
+  return workerPromise;
 }
 
-const TESSDATA_BEST_URL = "https://tessdata.projectnaptha.com/4.0.0_best";
+const STRICT_URDU_GLYPH_RE =
+  /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698\u06D3]/g;
+const PURE_ARABIC_GLYPH_RE =
+  /[\u0629\u0649\u0623\u0625\u0624\u064B\u064C\u064D\u0670]/g;
+const HARAKAT_GLYPH_RE = /[\u064B-\u0652\u0670]/g;
+const URDU_WORD_LEXICON_RE =
+  /(?:^|[\s،۔؟!()«»"':])(کے|کی|کا|کو|سے|میں|پر|نے|اور|یہ|وہ|ہے|ہیں|تھا|تھی|تھے|ہو|ہوا|ہوئی|ہوئے|کر|کرتا|کرتی|کرتے|کرنا|کرنے|کیا|کیے|کہ|نہیں|بھی|تک|جب|اب|جو|جس|جن|والا|والے|والی|لیے|لئے|دیا|دے|لیا|سکتے|چاہیے|لیکن|کیونکہ|اگر|مگر|اپنے|اپنی|ہمارے|ہماری|اس|ان|بہت|کچھ|کوئی|کسی|سب|پاس|ساتھ|دوران|مطابق|ذریعے|پھر)(?=$|[\s،۔؟!()«»"':])/g;
+const ARABIC_WORD_LEXICON_RE =
+  /(?:^|[\s،۔؟!()«»"':])(بسم|الله|الرحمن|الرحيم|الحمد|رب|الذي|التي|الذين|أشهد|محمدا|عبده|رسوله|رسول|نبي|النبي|عليه|عليهم|عليها|وسلم|صلى|تعالى|سبحانه|عز|وجل|اللهم|آمين|رضي|رحمه|العالمين|السلام|عليكم|وبركاته|أعوذ|بالله|الشيطان|الرجيم|صدق|العظيم|في|من|عن|إلى|على|أن|إن|هذا|هذه|ذلك|تلك|كان|كانت|قال|قالت|يقول|حدثنا|أخبرنا|يا|أيها|آمنوا|وهو|وهي|لهم|منهم|بين|عند|مع|بعد|قبل|إذ|إذا|ثم|أو|بل|لكن|حتى|ليس|ما|لا|لم|لن|قد)(?=$|[\s،۔؟!()«»"':])/g;
 
-async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
-  if (tesseractWorkerPromise && tesseractWorkerLang !== langBundle) {
-    try {
-      const prevWorker = await tesseractWorkerPromise;
-      await prevWorker.terminate();
-    } catch {
-      // Ignore cleanup errors
-    }
-    tesseractWorkerPromise = null;
-    tesseractWorkerLang = null;
+function normalizeWordForScript(
+  wordText: string,
+  targetScript: "ur" | "ar" | "en" | "mixed"
+): string {
+  const cleaned = normalizeArabicPresentationForms(wordText)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (targetScript === "ur") {
+    return normalizeArabicUrduVariants(cleaned, "ur");
   }
-
-  if (!tesseractWorkerPromise) {
-    tesseractWorkerLang = langBundle;
-    tesseractWorkerPromise = (async () => {
-      const { createWorker } = await import("tesseract.js");
-      try {
-        // Prefer full-precision tessdata_best LSTM models for crisp Urdu Nastaliq & Arabic
-        return await createWorker(langBundle, undefined, {
-          langPath: TESSDATA_BEST_URL,
-        });
-      } catch {
-        return await createWorker(langBundle);
-      }
-    })().catch((err) => {
-      tesseractWorkerPromise = null;
-      tesseractWorkerLang = null;
-      throw err;
-    });
+  if (targetScript === "ar") {
+    return normalizeArabicUrduVariants(cleaned, "ar");
   }
-  return tesseractWorkerPromise;
+  return cleaned;
 }
 
 function cleanTesseractOcrText(
   rawText: string,
   langBundle: TesseractLangBundle
 ): string[] {
-  const normalized = (rawText || "")
-    .normalize("NFKC")
-    .replace(/\u200C/g, " ")
-    .replace(/[\u200B\u200D\u200E\u200F\u202A-\u202E\uFEFF\u0640]/g, "");
+  const normalized = joinBrokenLines(normalizeArabicPresentationForms(rawText));
 
   return normalized
     .split(/\n{2,}/)
     .map((block) => {
-      let cleaned = block.replace(/\s+/g, " ").trim();
+      const cleaned = block.replace(/\s+/g, " ").trim();
       if (langBundle === "urd+eng") {
-        // Standardize stray Arabic-glyph forms on Urdu runs
-        cleaned = cleaned
-          .replace(/\u064A/g, "\u06CC")
-          .replace(/\u0643/g, "\u06A9");
-      } else if (langBundle === "ara+eng") {
-        cleaned = cleaned
-          .replace(/\u06CC/g, "\u064A")
-          .replace(/\u06A9/g, "\u0643");
+        return normalizeWordForScript(cleaned, "ur");
+      }
+      if (langBundle === "ara+eng") {
+        return normalizeWordForScript(cleaned, "ar");
       }
       return cleaned;
     })
@@ -202,6 +204,185 @@ function cleanTesseractOcrText(
       const letters = (p.match(/\p{L}/gu) || []).length;
       return letters >= 2 || /[\p{L}\p{N}]{2,}/u.test(p);
     });
+}
+
+export function scoreWordLanguageAlignment(
+  wordText: string,
+  bundle: TesseractLangBundle,
+  confidence: number
+): { script: "ur" | "ar" | "en" | "neutral"; score: number } {
+  const normalized = normalizeArabicPresentationForms(wordText).trim();
+  if (!normalized) return { script: "neutral", score: -50 };
+  if (isLikelyOcrGibberish(normalized)) {
+    return { script: "neutral", score: -60 };
+  }
+
+  const SHORT_ENGLISH_RE =
+    /^(?:a|i|an|am|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|ok|on|or|so|to|up|us|we|and|are|but|can|for|had|has|her|him|his|how|its|may|new|not|now|one|our|out|own|say|see|she|the|too|two|use|was|way|who|why|you)$/i;
+
+  const rtlChars = (normalized.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinChars = (normalized.match(/[A-Za-z]/g) || []).length;
+  if (latinChars > rtlChars && latinChars >= 2) {
+    const cleanAlpha = normalized.replace(/[^A-Za-z]/g, "");
+    const isRealCommonEnglish =
+      SHORT_ENGLISH_RE.test(cleanAlpha) ||
+      COMMON_ENGLISH_WORDS_RE.test(cleanAlpha);
+    const isShortNoVowelNoise =
+      cleanAlpha.length <= 3 && !/[aeiouyAEIOUY]/.test(cleanAlpha);
+    const isShortSuspiciousLatin =
+      cleanAlpha.length <= 3 && !isRealCommonEnglish;
+
+    let latinBonus = 4;
+    if (isRealCommonEnglish) latinBonus = 10;
+    else if (isShortNoVowelNoise) latinBonus = -24;
+    else if (isShortSuspiciousLatin)
+      latinBonus = bundle === "eng" || bundle === "eng+urd" ? -10 : -20;
+    else if (bundle !== "eng" && bundle !== "eng+urd" && confidence < 75)
+      latinBonus = -8;
+
+    return { script: "en", score: confidence + latinBonus };
+  }
+
+  const strictUrduHits = (normalized.match(STRICT_URDU_GLYPH_RE) || []).length;
+  const pureArabicHits = (normalized.match(PURE_ARABIC_GLYPH_RE) || []).length;
+  const harakatHits = (normalized.match(HARAKAT_GLYPH_RE) || []).length;
+
+  const urForm = normalizeWordForScript(normalized, "ur").replace(
+    /[\u064B-\u0652\u0670]/g,
+    ""
+  );
+  const arForm = normalizeWordForScript(normalized, "ar").replace(
+    /[\u064B-\u0652\u0670]/g,
+    ""
+  );
+  const isUrduLex = URDU_WORD_LEXICON_RE.test(` ${urForm} `);
+  URDU_WORD_LEXICON_RE.lastIndex = 0;
+  const isArabicLex = ARABIC_WORD_LEXICON_RE.test(` ${arForm} `);
+  ARABIC_WORD_LEXICON_RE.lastIndex = 0;
+
+  let script: "ur" | "ar" | "neutral" = "neutral";
+  let bonus = 0;
+
+  if (strictUrduHits > 0 || isUrduLex) {
+    script = "ur";
+    bonus += strictUrduHits * 7 + (isUrduLex ? 14 : 0);
+    if (bundle === "urd+eng") bonus += 8;
+    else if (bundle === "ara+eng") bonus -= 6;
+  } else if (pureArabicHits > 0 || isArabicLex || harakatHits >= 2) {
+    script = "ar";
+    bonus += pureArabicHits * 7 + harakatHits * 3 + (isArabicLex ? 14 : 0);
+    if (bundle === "ara+eng") bonus += 8;
+    else if (bundle === "urd+eng" && strictUrduHits === 0) bonus -= 4;
+  } else if (rtlChars >= 2) {
+    bonus += Math.min(8, rtlChars * 1.5);
+  } else if (normalized.length === 1 && !/[وIa0-9]/.test(normalized)) {
+    bonus -= 16;
+  }
+
+  return { script, score: Math.min(100, Math.max(0, confidence)) + bonus };
+}
+
+export function analyzeFontMetricsFromBlocks(
+  blocks: Array<{
+    paragraphs?: Array<{
+      lines?: Array<{
+        baseline?: { x0: number; y0: number; x1: number; y1: number };
+        rowAttributes?: {
+          ascenders?: number;
+          descenders?: number;
+          rowHeight?: number;
+        };
+        bbox?: { x0: number; y0: number; x1: number; y1: number };
+        words?: Array<{
+          text?: string;
+          confidence?: number;
+          bbox?: { x0: number; y0: number; x1: number; y1: number };
+        }>;
+      }>;
+    }>;
+  }> | null
+): OcrPassMetrics {
+  let rowHeightSum = 0;
+  let ascDescRatioSum = 0;
+  let baselineSlopeSum = 0;
+  let verticalJitterSum = 0;
+  let lineCount = 0;
+  let slopeSamples = 0;
+  let jitterSamples = 0;
+  let wordCount = 0;
+  let wordConfSum = 0;
+  let lowConfWords = 0;
+
+  for (const block of blocks || []) {
+    for (const para of block.paragraphs || []) {
+      for (const line of para.lines || []) {
+        lineCount++;
+        const lineBoxH = Math.max(
+          1,
+          (line.bbox?.y1 ?? 0) - (line.bbox?.y0 ?? 0)
+        );
+        const rowH = Math.max(1, line.rowAttributes?.rowHeight || lineBoxH);
+        const asc = Math.abs(line.rowAttributes?.ascenders ?? 0);
+        const desc = Math.abs(line.rowAttributes?.descenders ?? 0);
+        rowHeightSum += rowH;
+        ascDescRatioSum += Math.min(1.5, (asc + desc) / rowH);
+
+        if (line.baseline) {
+          const dx = Math.abs(line.baseline.x1 - line.baseline.x0);
+          const dy = Math.abs(line.baseline.y1 - line.baseline.y0);
+          if (dx > 8) {
+            baselineSlopeSum += dy / dx;
+            slopeSamples++;
+          }
+        }
+
+        const words = line.words || [];
+        let prevBottom: number | null = null;
+        for (const w of words) {
+          const conf = Number.isFinite(w.confidence) ? Number(w.confidence) : 0;
+          wordCount++;
+          wordConfSum += conf;
+          if (conf < 62) lowConfWords++;
+          if (w.bbox) {
+            if (prevBottom !== null) {
+              verticalJitterSum += Math.abs(w.bbox.y1 - prevBottom) / rowH;
+              jitterSamples++;
+            }
+            prevBottom = w.bbox.y1;
+          }
+        }
+      }
+    }
+  }
+
+  const avgRowHeight = lineCount > 0 ? rowHeightSum / lineCount : 0;
+  const ascenderDescenderRatio =
+    lineCount > 0 ? ascDescRatioSum / lineCount : 0;
+  const baselineSlopeRatio =
+    slopeSamples > 0 ? baselineSlopeSum / slopeSamples : 0;
+  const verticalWordJitter =
+    jitterSamples > 0 ? verticalJitterSum / jitterSamples : 0;
+  const meanWordConfidence = wordCount > 0 ? wordConfSum / wordCount : 0;
+  const lowConfWordRatio = wordCount > 0 ? lowConfWords / wordCount : 0;
+
+  const likelyFontStyle: FontMetricProfile =
+    (ascenderDescenderRatio >= 0.48 && verticalWordJitter >= 0.15) ||
+    verticalWordJitter >= 0.21 ||
+    baselineSlopeRatio >= 0.045
+      ? "nastaliq"
+      : "naskh";
+
+  return {
+    avgRowHeight,
+    ascenderDescenderRatio,
+    baselineSlopeRatio,
+    verticalWordJitter,
+    lineCount,
+    wordCount,
+    meanWordConfidence,
+    lowConfWordRatio,
+    likelyFontStyle,
+  };
 }
 
 function scoreTesseractCandidate(
@@ -216,9 +397,13 @@ function scoreTesseractCandidate(
     joined.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) ||
     []
   ).length;
-  const strictUrduChars = (
-    joined.match(/[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698]/g) ||
-    []
+  const strictUrduChars = (joined.match(STRICT_URDU_GLYPH_RE) || []).length;
+  const pureArabicChars = (joined.match(PURE_ARABIC_GLYPH_RE) || []).length;
+  const urduLexHits = (
+    normalizeWordForScript(joined, "ur").match(URDU_WORD_LEXICON_RE) || []
+  ).length;
+  const arabicLexHits = (
+    normalizeWordForScript(joined, "ar").match(ARABIC_WORD_LEXICON_RE) || []
   ).length;
   const tokens = joined.split(/\s+/).filter(Boolean);
   const meaningfulTokens = tokens.filter((t) => t.length >= 2).length;
@@ -229,134 +414,667 @@ function scoreTesseractCandidate(
   return (
     Math.min(100, Math.max(0, confidence)) +
     Math.min(60, rtlChars * 0.45) +
-    Math.min(30, strictUrduChars * 2) +
+    Math.min(30, strictUrduChars * 2 + pureArabicChars * 2) +
+    Math.min(36, (urduLexHits + arabicLexHits) * 3) +
     Math.min(40, meaningfulTokens * 1.2) -
     singleCharNoise * 4
   );
 }
 
-async function preprocessDataUrlForTesseract(
-  imageDataUrl: string
-): Promise<string> {
-  if (typeof document === "undefined") return imageDataUrl;
-  return await new Promise<string>((resolve) => {
-    const img = new Image();
-    img.onerror = () => resolve(imageDataUrl);
-    img.onload = () => {
-      const canvas = document.createElement("canvas");
-      try {
-        // Upscale narrower scans so Nastaliq curves and dots are well separated
-        const maxAxis = Math.max(img.width, img.height);
-        const scale = maxAxis < 1600 ? Math.min(2.0, 1800 / Math.max(1, maxAxis)) : 1;
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) {
-          resolve(imageDataUrl);
-          return;
-        }
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        enhanceCanvasForOcr(canvas, { suppressWatermarks: true });
-        resolve(canvas.toDataURL("image/png"));
-      } catch {
-        resolve(imageDataUrl);
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
+function bboxOverlapRatio(
+  a: { x0: number; y0: number; x1: number; y1: number },
+  b: { x0: number; y0: number; x1: number; y1: number }
+): number {
+  const xOverlap = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0));
+  const yOverlap = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+  const inter = xOverlap * yOverlap;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(1e-6, (a.x1 - a.x0) * (a.y1 - a.y0));
+  const areaB = Math.max(1e-6, (b.x1 - b.x0) * (b.y1 - b.y0));
+  return inter / Math.min(areaA, areaB);
+}
+
+function normalizeWordsWithBbox(
+  words: Array<{
+    text?: string;
+    confidence?: number;
+    bbox?: { x0: number; y0: number; x1: number; y1: number };
+  }>,
+  imgWidth: number,
+  imgHeight: number
+): OcrWordBox[] {
+  const safeW = Math.max(1, imgWidth);
+  const safeH = Math.max(1, imgHeight);
+  const out: OcrWordBox[] = [];
+  for (const w of words) {
+    const txt = normalizeArabicPresentationForms(w.text || "").trim();
+    if (!txt) continue;
+    const box = w.bbox || { x0: 0, y0: 0, x1: safeW, y1: safeH };
+    out.push({
+      text: txt,
+      confidence: Number.isFinite(w.confidence) ? Number(w.confidence) : 0,
+      bbox: {
+        x0: box.x0 / safeW,
+        y0: box.y0 / safeH,
+        x1: box.x1 / safeW,
+        y1: box.y1 / safeH,
+      },
+    });
+  }
+  return out;
+}
+
+function extractParagraphBlocksFromPage(
+  blocks: Array<{
+    paragraphs?: Array<{
+      text?: string;
+      confidence?: number;
+      bbox?: { x0: number; y0: number; x1: number; y1: number };
+      lines?: Array<{
+        words?: Array<{
+          text?: string;
+          confidence?: number;
+          bbox?: { x0: number; y0: number; x1: number; y1: number };
+        }>;
+      }>;
+    }>;
+  }> | null,
+  rawText: string,
+  bundle: TesseractLangBundle,
+  imgWidth: number,
+  imgHeight: number
+): OcrParagraphBlock[] {
+  const safeW = Math.max(1, imgWidth);
+  const safeH = Math.max(1, imgHeight);
+  const out: OcrParagraphBlock[] = [];
+
+  for (const block of blocks || []) {
+    for (const para of block.paragraphs || []) {
+      const rawParaWords = (para.lines || []).flatMap((l) => l.words || []);
+      const words = normalizeWordsWithBbox(rawParaWords, safeW, safeH);
+      const fallbackText =
+        words.map((w) => w.text).join(" ") || para.text || "";
+      const cleanedParts = cleanTesseractOcrText(fallbackText, bundle);
+      if (cleanedParts.length === 0) continue;
+      const box = para.bbox || { x0: 0, y0: 0, x1: safeW, y1: safeH };
+      const meanWordConf =
+        words.length > 0
+          ? words.reduce((s, w) => s + w.confidence, 0) / words.length
+          : Number(para.confidence || 0);
+      out.push({
+        text: cleanedParts.join(" "),
+        confidence: Number.isFinite(para.confidence)
+          ? Number(para.confidence)
+          : meanWordConf,
+        bbox: {
+          x0: box.x0 / safeW,
+          y0: box.y0 / safeH,
+          x1: box.x1 / safeW,
+          y1: box.y1 / safeH,
+        },
+        words,
+      });
+    }
+  }
+
+  if (out.length === 0) {
+    const cleaned = cleanTesseractOcrText(rawText, bundle);
+    cleaned.forEach((pText, idx) => {
+      const top = idx / Math.max(1, cleaned.length);
+      const bottom = (idx + 1) / Math.max(1, cleaned.length);
+      out.push({
+        text: pText,
+        confidence: 60,
+        bbox: { x0: 0, y0: top, x1: 1, y1: bottom },
+        words: pText
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((w, wIdx, arr) => ({
+            text: w,
+            confidence: 60,
+            bbox: {
+              x0: wIdx / Math.max(1, arr.length),
+              y0: top,
+              x1: (wIdx + 1) / Math.max(1, arr.length),
+              y1: bottom,
+            },
+          })),
+      });
+    });
+  }
+  return out;
+}
+
+export interface TwoPassCandidate {
+  bundle: TesseractLangBundle;
+  metricProfile: FontMetricProfile;
+  confidence: number;
+  rawText: string;
+  paragraphs: string[];
+  blocks: OcrParagraphBlock[];
+  metrics: OcrPassMetrics;
+}
+
+export function reconcileTwoPassParagraphs(
+  primary: TwoPassCandidate,
+  secondary: TwoPassCandidate | null
+): {
+  paragraphs: string[];
+  dominantBundle: TesseractLangBundle;
+} {
+  if (!secondary) {
+    return {
+      paragraphs: primary.paragraphs,
+      dominantBundle: primary.bundle,
     };
-    img.src = imageDataUrl;
-  });
+  }
+
+  const primaryScore = scoreTesseractCandidate(
+    primary.paragraphs,
+    primary.confidence
+  );
+  const secondaryScore = scoreTesseractCandidate(
+    secondary.paragraphs,
+    secondary.confidence
+  );
+
+  const base = secondaryScore > primaryScore ? secondary : primary;
+  const alt = base === primary ? secondary : primary;
+
+  const baseBlocks = base.blocks;
+  const altBlocks = alt.blocks;
+
+  if (baseBlocks.length === 0 || altBlocks.length === 0) {
+    return {
+      paragraphs: base.paragraphs.length > 0 ? base.paragraphs : alt.paragraphs,
+      dominantBundle: base.paragraphs.length > 0 ? base.bundle : alt.bundle,
+    };
+  }
+
+  const usedAltIndices = new Set<number>();
+  const fused: Array<{ y0: number; text: string; bundle: TesseractLangBundle }> =
+    [];
+
+  for (const bPara of baseBlocks) {
+    let bestAltIdx = -1;
+    let bestOverlap = 0;
+
+    for (let i = 0; i < altBlocks.length; i++) {
+      const aPara = altBlocks[i];
+      const ov = bboxOverlapRatio(bPara.bbox, aPara.bbox);
+      const yOverlap =
+        Math.max(
+          0,
+          Math.min(bPara.bbox.y1, aPara.bbox.y1) -
+            Math.max(bPara.bbox.y0, aPara.bbox.y0)
+        ) /
+        Math.max(
+          1e-6,
+          Math.min(
+            bPara.bbox.y1 - bPara.bbox.y0,
+            aPara.bbox.y1 - aPara.bbox.y0
+          )
+        );
+      const combinedOv = Math.max(ov, yOverlap * 0.85);
+      if (combinedOv >= 0.4 && combinedOv > bestOverlap) {
+        bestOverlap = combinedOv;
+        bestAltIdx = i;
+      }
+    }
+
+    if (bestAltIdx === -1) {
+      fused.push({ y0: bPara.bbox.y0, text: bPara.text, bundle: base.bundle });
+      continue;
+    }
+
+    usedAltIndices.add(bestAltIdx);
+    const aPara = altBlocks[bestAltIdx];
+
+    const bParaScore = scoreTesseractCandidate([bPara.text], bPara.confidence);
+    const aParaScore = scoreTesseractCandidate([aPara.text], aPara.confidence);
+
+    const detectedBaseLang = detectLanguage(bPara.text);
+    const detectedAltLang = detectLanguage(aPara.text);
+    const altScriptMatchesAltBundle =
+      (alt.bundle === "ara+eng" &&
+        detectedAltLang === "ar" &&
+        detectedBaseLang !== "ur") ||
+      (alt.bundle === "urd+eng" &&
+        detectedAltLang === "ur" &&
+        detectedBaseLang !== "ar");
+
+    if (
+      aParaScore > bParaScore + 10 ||
+      (altScriptMatchesAltBundle && aParaScore >= bParaScore - 2)
+    ) {
+      fused.push({ y0: aPara.bbox.y0, text: aPara.text, bundle: alt.bundle });
+      continue;
+    }
+
+    if (bPara.words.length > 0 && aPara.words.length > 0) {
+      const expectedBaseScript = base.bundle === "ara+eng" ? "ar" : "ur";
+      const paragraphFallbackScript: "ur" | "ar" | "mixed" =
+        detectedBaseLang === "ar"
+          ? "ar"
+          : detectedBaseLang === "ur"
+            ? "ur"
+            : "mixed";
+
+      const fusedWords = bPara.words.map((bw) => {
+        const bwEval = scoreWordLanguageAlignment(
+          bw.text,
+          base.bundle,
+          bw.confidence
+        );
+        if (
+          bw.confidence >= 80 &&
+          bwEval.script === expectedBaseScript &&
+          !isLikelyOcrGibberish(bw.text)
+        ) {
+          return normalizeWordForScript(bw.text, expectedBaseScript);
+        }
+
+        let bestAw: OcrWordBox | null = null;
+        let bestAwEval: {
+          script: "ur" | "ar" | "en" | "neutral";
+          score: number;
+        } | null = null;
+        for (const aw of aPara.words) {
+          if (bboxOverlapRatio(bw.bbox, aw.bbox) < 0.35) continue;
+          const awEval = scoreWordLanguageAlignment(
+            aw.text,
+            alt.bundle,
+            aw.confidence
+          );
+          if (!bestAwEval || awEval.score > bestAwEval.score) {
+            bestAwEval = awEval;
+            bestAw = aw;
+          }
+        }
+
+        const useAltWord = Boolean(
+          bestAw && bestAwEval && bestAwEval.score > bwEval.score + 8
+        );
+        const chosenWord = useAltWord && bestAw ? bestAw.text : bw.text;
+        const chosenScript =
+          useAltWord && bestAwEval ? bestAwEval.script : bwEval.script;
+        const targetNormScript: "ur" | "ar" | "en" | "mixed" =
+          chosenScript === "ar" || chosenScript === "ur" || chosenScript === "en"
+            ? chosenScript
+            : paragraphFallbackScript;
+
+        return normalizeWordForScript(chosenWord, targetNormScript);
+      });
+
+      const mergedLine = fusedWords.filter(Boolean).join(" ").trim();
+      fused.push({
+        y0: bPara.bbox.y0,
+        text: isLikelyOcrGibberish(mergedLine)
+          ? bPara.text
+          : mergedLine || bPara.text,
+        bundle: base.bundle,
+      });
+    } else {
+      fused.push({ y0: bPara.bbox.y0, text: bPara.text, bundle: base.bundle });
+    }
+  }
+
+  for (let i = 0; i < altBlocks.length; i++) {
+    if (usedAltIndices.has(i)) continue;
+    const aPara = altBlocks[i];
+    if (
+      aPara.text &&
+      !isLikelyOcrGibberish(aPara.text) &&
+      aPara.confidence >= 52 &&
+      (aPara.text.match(/\p{L}/gu) || []).length >= 3
+    ) {
+      fused.push({ y0: aPara.bbox.y0, text: aPara.text, bundle: alt.bundle });
+    }
+  }
+
+  fused.sort((a, b) => a.y0 - b.y0);
+  const paragraphs = fused
+    .map((f) => f.text.replace(/\s+/g, " ").trim())
+    .filter((p) => p.length > 0 && !isLikelyOcrGibberish(p));
+
+  return {
+    paragraphs,
+    dominantBundle: base.bundle,
+  };
+}
+
+/**
+ * Horizontal projection variance deskew: checks small angles (-5°..+5° in 0.5° steps)
+ * on downscaled luminance buffer and rotates the canvas if skew >= 0.8°.
+ */
+function deskewCanvasInPlace(canvas: HTMLCanvasElement): void {
+  const { width, height } = canvas;
+  if (width < 120 || height < 120) return;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return;
+
+  const sampleMax = 360;
+  const scale = Math.min(1, sampleMax / Math.max(width, height));
+  const sw = Math.max(40, Math.round(width * scale));
+  const sh = Math.max(40, Math.round(height * scale));
+
+  const sampleCanvas = document.createElement("canvas");
+  sampleCanvas.width = sw;
+  sampleCanvas.height = sh;
+  let bestAngleDeg = 0;
+
+  try {
+    const sCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (!sCtx) return;
+    sCtx.drawImage(canvas, 0, 0, sw, sh);
+    const data = sCtx.getImageData(0, 0, sw, sh).data;
+    const bin = new Uint8Array(sw * sh);
+    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      bin[p] = lum < 165 ? 1 : 0;
+    }
+
+    const cx = sw * 0.5;
+    const cy = sh * 0.5;
+    let bestScore = -1;
+
+    for (let deg = -5.0; deg <= 5.001; deg += 0.5) {
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const rowSums = new Uint32Array(sh);
+
+      for (let y = 0; y < sh; y += 2) {
+        const dy = y - cy;
+        const rowOff = y * sw;
+        for (let x = 0; x < sw; x += 2) {
+          if (bin[rowOff + x] === 0) continue;
+          const ry = Math.round(cy + -(x - cx) * sin + dy * cos);
+          if (ry >= 0 && ry < sh) {
+            rowSums[ry]++;
+          }
+        }
+      }
+
+      let score = 0;
+      for (let r = 0; r < sh; r++) {
+        const c = rowSums[r];
+        score += c * c;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestAngleDeg = deg;
+      }
+    }
+  } finally {
+    sampleCanvas.width = 0;
+    sampleCanvas.height = 0;
+  }
+
+  if (Math.abs(bestAngleDeg) < 0.8) return;
+
+  const rotatedCanvas = document.createElement("canvas");
+  rotatedCanvas.width = width;
+  rotatedCanvas.height = height;
+  try {
+    const rCtx = rotatedCanvas.getContext("2d", { willReadFrequently: true });
+    if (!rCtx) return;
+    rCtx.fillStyle = "#FFFFFF";
+    rCtx.fillRect(0, 0, width, height);
+    rCtx.translate(width / 2, height / 2);
+    rCtx.rotate((bestAngleDeg * Math.PI) / 180);
+    rCtx.drawImage(canvas, -width / 2, -height / 2);
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(rotatedCanvas, 0, 0);
+  } finally {
+    rotatedCanvas.width = 0;
+    rotatedCanvas.height = 0;
+  }
+}
+
+async function preprocessDataUrlForTesseract(
+  imageDataUrl: string,
+  metricProfile: FontMetricProfile = "nastaliq"
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  if (typeof document === "undefined") {
+    return { dataUrl: imageDataUrl, width: 1000, height: 1400 };
+  }
+  return await new Promise<{ dataUrl: string; width: number; height: number }>(
+    (resolve) => {
+      const img = new Image();
+      img.onerror = () =>
+        resolve({ dataUrl: imageDataUrl, width: 1000, height: 1400 });
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        try {
+          const maxAxis = Math.max(img.width, img.height);
+          const targetMinAxis = metricProfile === "nastaliq" ? 2100 : 1900;
+          const maxScale = metricProfile === "nastaliq" ? 2.5 : 2.3;
+          const scale =
+            maxAxis < targetMinAxis
+              ? Math.min(maxScale, targetMinAxis / Math.max(1, maxAxis))
+              : 1;
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          if (!ctx) {
+            resolve({
+              dataUrl: imageDataUrl,
+              width: img.width || 1000,
+              height: img.height || 1400,
+            });
+            return;
+          }
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          enhanceCanvasForOcr(canvas, {
+            suppressWatermarks: true,
+            metricProfile,
+          });
+          deskewCanvasInPlace(canvas);
+
+          resolve({
+            dataUrl: canvas.toDataURL("image/png"),
+            width: canvas.width,
+            height: canvas.height,
+          });
+        } catch {
+          resolve({
+            dataUrl: imageDataUrl,
+            width: img.width || 1000,
+            height: img.height || 1400,
+          });
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      };
+      img.src = imageDataUrl;
+    }
+  );
 }
 
 export async function runOnDeviceTesseractOcr(
   imageDataUrl: string,
-  languageHint?: LanguageCode
+  languageHint?: LanguageCode | OcrLanguageOverride
 ): Promise<OcrApiResponse> {
-  const preparedUrl = await preprocessDataUrlForTesseract(imageDataUrl);
-  const primaryBundle = resolveTesseractLangBundle(languageHint);
+  const { PSM } = await import("tesseract.js");
+  const normalizedHint: LanguageCode | undefined =
+    !languageHint || languageHint === "auto" ? undefined : languageHint;
+  const primaryBundle = resolveTesseractLangBundle(normalizedHint);
+  const primaryProfile: FontMetricProfile =
+    primaryBundle === "ara+eng" ? "naskh" : "nastaliq";
+  const manualOverride =
+    languageHint && languageHint !== "auto" && languageHint !== "mixed";
 
-  const runPass = async (bundle: TesseractLangBundle) => {
+  const preprocessedCache = new Map<
+    FontMetricProfile,
+    { dataUrl: string; width: number; height: number }
+  >();
+  const getPrepared = async (profile: FontMetricProfile) => {
+    const cached = preprocessedCache.get(profile);
+    if (cached) return cached;
+    const built = await preprocessDataUrlForTesseract(imageDataUrl, profile);
+    preprocessedCache.set(profile, built);
+    return built;
+  };
+
+  const runPass = async (
+    bundle: TesseractLangBundle,
+    metricProfile: FontMetricProfile,
+    psmMode = PSM.AUTO
+  ): Promise<TwoPassCandidate> => {
+    const prepared = await getPrepared(metricProfile);
     const worker = await getOnDeviceTesseractWorker(bundle);
-    const {
-      data: { text, confidence },
-    } = await worker.recognize(preparedUrl);
-    const rawText = text || "";
-    const rawParagraphs = cleanTesseractOcrText(rawText, bundle);
+    try {
+      await worker.setParameters({
+        preserve_interword_spaces: "1",
+        user_defined_dpi: metricProfile === "nastaliq" ? "300" : "320",
+        tessedit_pageseg_mode: psmMode,
+      });
+    } catch {
+      // Ignore optional parameter tuning error
+    }
+    const { data } = await worker.recognize(prepared.dataUrl, undefined, {
+      text: true,
+      blocks: true,
+    });
+    const rawText = data.text || "";
+    const confidence = Number.isFinite(data.confidence) ? data.confidence : 0;
+    const paragraphs = cleanTesseractOcrText(rawText, bundle);
+    const blocks = extractParagraphBlocksFromPage(
+      data.blocks,
+      rawText,
+      bundle,
+      prepared.width,
+      prepared.height
+    );
+    const metrics = analyzeFontMetricsFromBlocks(data.blocks);
     return {
       bundle,
+      metricProfile,
+      confidence,
       rawText,
-      confidence: Number.isFinite(confidence) ? confidence : 0,
-      rawParagraphs,
-      score: scoreTesseractCandidate(rawParagraphs, confidence || 0),
+      paragraphs,
+      blocks,
+      metrics,
     };
   };
 
-  let best = await runPass(primaryBundle);
-  const hasRtlChars = /[\u0600-\u06FF]/.test(best.rawText);
-  const hasStrictUrdu =
-    /[\u0679\u0688\u0691\u06BA\u06D2\u06BE\u06AF\u0686\u067E\u0698]/.test(
-      best.rawText
+  let pass1 = await runPass(primaryBundle, primaryProfile, PSM.AUTO);
+  let pass2: TwoPassCandidate | null = null;
+
+  if (!manualOverride) {
+    const hasRtlChars = /[\u0600-\u06FF]/.test(pass1.rawText);
+    const hasStrictUrdu = new RegExp(STRICT_URDU_GLYPH_RE.source).test(
+      pass1.rawText
     );
+    const hasPureArabic = new RegExp(PURE_ARABIC_GLYPH_RE.source).test(
+      pass1.rawText
+    );
+    const needsCrossVerification =
+      !normalizedHint ||
+      normalizedHint === "mixed" ||
+      isLikelyOcrGibberish(pass1.rawText) ||
+      pass1.confidence < 72 ||
+      pass1.metrics.lowConfWordRatio >= 0.18 ||
+      pass1.paragraphs.length === 0;
 
-  // Self-healing multi-script retry when the first model misreads Urdu/Arabic
-  const candidatesToTry: TesseractLangBundle[] = [];
-  if (
-    primaryBundle === "eng+urd" &&
-    (isLikelyOcrGibberish(best.rawText) || best.confidence < 62 || hasRtlChars)
-  ) {
-    candidatesToTry.push("urd+eng", "ara+eng");
-  } else if (
-    primaryBundle === "urd+eng" &&
-    (isLikelyOcrGibberish(best.rawText) ||
-      best.confidence < 60 ||
-      (hasRtlChars && !hasStrictUrdu) ||
-      best.rawParagraphs.length === 0)
-  ) {
-    candidatesToTry.push("ara+eng");
-  } else if (
-    primaryBundle === "ara+eng" &&
-    (isLikelyOcrGibberish(best.rawText) ||
-      best.confidence < 58 ||
-      hasStrictUrdu ||
-      best.rawParagraphs.length === 0)
-  ) {
-    candidatesToTry.push("urd+eng");
-  }
-
-  for (const altBundle of candidatesToTry) {
-    try {
-      const candidate = await runPass(altBundle);
-      if (candidate.score > best.score) {
-        best = candidate;
+    if (primaryBundle === "eng" || primaryBundle === "eng+urd") {
+      if (
+        isLikelyOcrGibberish(pass1.rawText) ||
+        pass1.confidence < 68 ||
+        hasRtlChars
+      ) {
+        const urduPass = await runPass("urd+eng", "nastaliq", PSM.AUTO);
+        pass1 = urduPass;
+        if (
+          urduPass.metrics.likelyFontStyle === "naskh" ||
+          urduPass.confidence < 72 ||
+          urduPass.metrics.lowConfWordRatio >= 0.18
+        ) {
+          pass2 = await runPass("ara+eng", "naskh", PSM.AUTO);
+        }
       }
+    } else if (primaryBundle === "urd+eng") {
+      const shouldCheckNaskhArabic =
+        needsCrossVerification ||
+        pass1.metrics.likelyFontStyle === "naskh" ||
+        hasPureArabic ||
+        (hasRtlChars && !hasStrictUrdu);
+
+      if (shouldCheckNaskhArabic) {
+        try {
+          pass2 = await runPass("ara+eng", "naskh", PSM.AUTO);
+        } catch {
+          pass2 = null;
+        }
+      } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
+        try {
+          pass2 = await runPass("urd+eng", "nastaliq", PSM.SINGLE_BLOCK);
+        } catch {
+          pass2 = null;
+        }
+      }
+    } else if (primaryBundle === "ara+eng") {
+      const shouldCheckNastaliqUrdu =
+        needsCrossVerification ||
+        pass1.metrics.likelyFontStyle === "nastaliq" ||
+        hasStrictUrdu;
+
+      if (shouldCheckNastaliqUrdu) {
+        try {
+          pass2 = await runPass("urd+eng", "nastaliq", PSM.AUTO);
+        } catch {
+          pass2 = null;
+        }
+      } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
+        try {
+          pass2 = await runPass("ara+eng", "naskh", PSM.SINGLE_BLOCK);
+        } catch {
+          pass2 = null;
+        }
+      }
+    }
+  } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
+    try {
+      pass2 = await runPass(primaryBundle, primaryProfile, PSM.SINGLE_BLOCK);
     } catch {
-      // Ignore fallback pass failure and keep best result so far
+      pass2 = null;
     }
   }
 
-  const finalJoinedRaw = best.rawParagraphs.join("\n\n");
+  const { paragraphs: reconciledParagraphs, dominantBundle } =
+    reconcileTwoPassParagraphs(pass1, pass2);
+
+  const finalJoinedRaw = reconciledParagraphs.join("\n\n");
   if (!finalJoinedRaw || isLikelyOcrGibberish(finalJoinedRaw)) {
     return {
       paragraphs: [],
-      detectedPrimaryLanguage: languageHint || "mixed",
+      detectedPrimaryLanguage: normalizedHint || "mixed",
       notes:
-        "This decorative or heavily watermarked page had no cleanly readable text offline.",
+        "No cleanly readable text detected on this page by on-device OCR.",
     };
   }
 
   const effectiveHint: LanguageCode =
-    best.bundle === "ara+eng"
-      ? "ar"
-      : best.bundle === "urd+eng"
-        ? languageHint === "mixed" || !languageHint
-          ? "mixed"
-          : "ur"
-        : languageHint || "mixed";
+    normalizedHint && normalizedHint !== "mixed"
+      ? normalizedHint
+      : dominantBundle === "ara+eng"
+        ? "ar"
+        : dominantBundle === "urd+eng"
+          ? normalizedHint === "mixed" || !normalizedHint
+            ? "mixed"
+            : "ur"
+          : "en";
 
-  const paragraphs = best.rawParagraphs.map((p) => ({
+  const paragraphs = reconciledParagraphs.map((p) => ({
     text: applyLearnedOcrCorrections(p).text,
     language: detectLanguage(p, effectiveHint),
   }));
@@ -366,152 +1084,17 @@ export async function runOnDeviceTesseractOcr(
     detectedPrimaryLanguage: joined
       ? detectLanguage(joined, effectiveHint)
       : effectiveHint,
-    notes: "Scanned cleanly with On-Device Urdu/Arabic/English OCR.",
+    notes: pass2
+      ? "Scanned offline with Two-Pass Nastaliq/Naskh OCR."
+      : "Scanned offline with On-Device Tesseract OCR.",
   };
 }
 
-export async function callGeminiOcr(
+export async function rescanPageOnDevice(
   imageDataUrl: string,
-  pageHint?: string,
-  speedMode: "fast" | "accurate" = "fast",
-  languageHint?: LanguageCode
-): Promise<OcrApiResponse> {
-  if (isStrictLocalPrivacyEnabled()) {
-    throw new Error(
-      "Local-Only Privacy Mode is enabled. Disable Strict Local Privacy in Compliance & Privacy settings to scan images with Cloud Vision OCR."
-    );
-  }
-
-  const mimeMatch = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
-  const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
-
-  let resp: { ok: boolean; status: number; data: Record<string, unknown> };
-  try {
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
-    }
-
-    if (isNativeCapacitorApp()) {
-      const serverProbe = await probeBuiltinCloudServer();
-      if (!serverProbe.connected) {
-        return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
-      }
-    }
-
-    resp = await fetchJsonWithTimeout(
-      "/api/ocr",
-      {
-        imageBase64: imageDataUrl,
-        mimeType,
-        pageHint,
-        speedMode,
-        focusMode: speedMode === "accurate" ? "nastaliq_strict" : "standard",
-      },
-      speedMode === "accurate" ? 55000 : 25000
-    );
-  } catch (err) {
-    if (err instanceof ApiHtmlFallbackError) {
-      return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
-    }
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      return await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
-    }
-    throw err;
-  }
-
-  const { ok, status, data } = resp;
-
-  if (!ok) {
-    const err = new Error(
-      (typeof data?.error === "string" && data.error) ||
-        `OCR failed with status ${status}`
-    ) as Error & { status?: number; code?: string };
-    err.status = status;
-    err.code = typeof data?.code === "string" ? data.code : undefined;
-    throw err;
-  }
-  const typed = data as unknown as OcrApiResponse;
-  typed.paragraphs = (typed.paragraphs || []).map((p) => ({
-    ...p,
-    text: applyLearnedOcrCorrections(p.text).text,
-  }));
-  return typed;
-}
-
-export async function callGeminiOcrBatch(
-  pages: Array<{ pageNumber: number; imageDataUrl: string }>,
-  speedMode: "fast" | "accurate" = "fast"
-): Promise<BatchOcrApiResponse> {
-  if (isStrictLocalPrivacyEnabled()) {
-    throw new Error(
-      "Local-Only Privacy Mode is enabled. Disable Strict Local Privacy in Compliance & Privacy settings to run Cloud Vision OCR."
-    );
-  }
-
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    throw new Error(
-      "You are offline. Scanned page OCR requires internet once; previously extracted pages and digital PDFs work offline."
-    );
-  }
-
-  if (isNativeCapacitorApp()) {
-    const serverProbe = await probeBuiltinCloudServer();
-    if (!serverProbe.connected) {
-      throw new ApiHtmlFallbackError("Standalone offline mode active.", 200);
-    }
-  }
-
-  const payloadPages = pages.map((p) => {
-    const mimeMatch = p.imageDataUrl.match(
-      /^data:(image\/[a-zA-Z0-9+.-]+);base64,/
-    );
-    return {
-      pageNumber: p.pageNumber,
-      imageBase64: p.imageDataUrl,
-      mimeType: mimeMatch ? mimeMatch[1] : "image/jpeg",
-    };
-  });
-
-  const { ok, status, data } = await fetchJsonWithTimeout(
-    "/api/ocr-batch",
-    {
-      pages: payloadPages,
-      speedMode,
-    },
-    speedMode === "accurate" ? 55000 : 28000
-  );
-
-  if (!ok) {
-    const err = new Error(
-      (typeof data?.error === "string" && data.error) ||
-        `Batch OCR failed with status ${status}`
-    ) as Error & { status?: number; code?: string };
-    err.status = status;
-    err.code = typeof data?.code === "string" ? data.code : undefined;
-    throw err;
-  }
-  const typed = data as unknown as BatchOcrApiResponse;
-  typed.results = (typed.results || []).map((r) => ({
-    ...r,
-    paragraphs: (r.paragraphs || []).map((p) => ({
-      ...p,
-      text: applyLearnedOcrCorrections(p.text).text,
-    })),
-  }));
-  return typed;
-}
-
-export async function rescanPageWithGemini(
-  imageDataUrl: string,
-  pageNumber: number,
-  languageHint?: LanguageCode
+  languageHint?: LanguageCode | OcrLanguageOverride
 ): Promise<{ text: string; notes?: string; language: LanguageCode }> {
-  const result = await callGeminiOcr(
-    imageDataUrl,
-    `Page ${pageNumber} strict re-scan`,
-    "accurate",
-    languageHint
-  );
+  const result = await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
   const text = result.paragraphs.map((p) => p.text).join("\n\n");
   return {
     text,
@@ -520,16 +1103,12 @@ export async function rescanPageWithGemini(
   };
 }
 
-/**
- * Normalizes page luminance for OCR:
- * - Automatically detects dark-background / light-ink pages (e.g. white Nastaliq
- *   on dark green covers) and inverts them so OCR always sees dark ink on white.
- * - When `suppressWatermarks` is enabled (for On-Device Tesseract), strips faint
- *   patterned wallpapers and watermarks to pure white while sharpening dark ink.
- */
 function enhanceCanvasForOcr(
   canvas: HTMLCanvasElement,
-  options: { suppressWatermarks?: boolean } = {}
+  options: {
+    suppressWatermarks?: boolean;
+    metricProfile?: FontMetricProfile;
+  } = {}
 ): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return;
@@ -540,15 +1119,16 @@ function enhanceCanvasForOcr(
   if (pixelCount === 0) return;
 
   const hist = new Uint32Array(256);
-  for (let i = 0; i < d.length; i += 4) {
+  const lums = new Uint8Array(pixelCount);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
     const lum = Math.min(
       255,
       Math.max(0, Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]))
     );
+    lums[p] = lum;
     hist[lum]++;
   }
 
-  // Find median luminance to detect dark-background pages (white text on green/black)
   let cumulative = 0;
   let medianLum = 128;
   const halfPixels = pixelCount >> 1;
@@ -561,7 +1141,6 @@ function enhanceCanvasForOcr(
   }
   const shouldInvert = medianLum < 120;
 
-  // Determine 2% (dark ink) and 90% (paper background) bounds after optional inversion
   const lowTarget = Math.max(1, Math.floor(pixelCount * 0.02));
   const highTarget = Math.max(lowTarget + 1, Math.floor(pixelCount * 0.9));
   let cumLow = 0;
@@ -589,44 +1168,99 @@ function enhanceCanvasForOcr(
     }
   }
 
-  const span = Math.max(24, highBound - lowBound);
   const suppressWatermarks = Boolean(options.suppressWatermarks);
-  const contrast = suppressWatermarks ? 1.65 : 1.38;
+  const metricProfile: FontMetricProfile = options.metricProfile || "nastaliq";
 
-  for (let i = 0; i < d.length; i += 4) {
-    let lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    if (shouldInvert) lum = 255 - lum;
-    const stretched = ((lum - lowBound) / span) * 255;
-    let adj = (stretched - 128) * contrast + 128;
-
-    // For Tesseract on light pages, softly drop faint background tiles/watermarks to pure white
-    if (suppressWatermarks && !shouldInvert && stretched >= 176) {
-      adj = 255;
-    } else if (suppressWatermarks && stretched <= 95) {
-      adj = Math.min(adj, stretched * 0.72);
+  const cols = 12;
+  const rows = 16;
+  const tileBg = new Float32Array(cols * rows);
+  if (suppressWatermarks && !shouldInvert && width >= 48 && height >= 48) {
+    const cellW = width / cols;
+    const cellH = height / rows;
+    for (let r = 0; r < rows; r++) {
+      const yStart = Math.floor(r * cellH);
+      const yEnd = Math.min(height, Math.floor((r + 1) * cellH));
+      for (let c = 0; c < cols; c++) {
+        const xStart = Math.floor(c * cellW);
+        const xEnd = Math.min(width, Math.floor((c + 1) * cellW));
+        let sumTop = 0;
+        let countTop = 0;
+        for (let y = yStart; y < yEnd; y += 2) {
+          const rowOff = y * width;
+          for (let x = xStart; x < xEnd; x += 2) {
+            const v = lums[rowOff + x];
+            if (v >= 145) {
+              sumTop += v;
+              countTop++;
+            }
+          }
+        }
+        tileBg[r * cols + c] =
+          countTop >= 8 ? sumTop / countTop : Math.max(200, highBound);
+      }
     }
+  }
 
-    if (adj < 0) adj = 0;
-    else if (adj > 255) adj = 255;
-    d[i] = adj;
-    d[i + 1] = adj;
-    d[i + 2] = adj;
+  const span = Math.max(24, highBound - lowBound);
+  const contrast = suppressWatermarks
+    ? metricProfile === "naskh"
+      ? 1.72
+      : 1.48
+    : 1.38;
+  const bgClamp = metricProfile === "naskh" ? 174 : 182;
+  const inkCurve = metricProfile === "naskh" ? 0.68 : 0.84;
+
+  for (let y = 0; y < height; y++) {
+    const rowGrid = Math.min(rows - 1, Math.floor((y * rows) / height));
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const p = rowOff + x;
+      const i = p * 4;
+      let lum = lums[p];
+      if (shouldInvert) lum = 255 - lum;
+
+      let effectiveHigh = highBound;
+      if (suppressWatermarks && !shouldInvert && tileBg[0] > 0) {
+        const colGrid = Math.min(cols - 1, Math.floor((x * cols) / width));
+        const localBg = tileBg[rowGrid * cols + colGrid];
+        if (localBg > lowBound + 32) {
+          effectiveHigh = localBg;
+        }
+      }
+
+      const localSpan = Math.max(24, effectiveHigh - lowBound);
+      const stretched =
+        ((lum - lowBound) / (suppressWatermarks ? localSpan : span)) * 255;
+      let adj = (stretched - 128) * contrast + 128;
+
+      if (suppressWatermarks && !shouldInvert && stretched >= bgClamp) {
+        adj = 255;
+      } else if (suppressWatermarks && stretched <= 96) {
+        adj = Math.min(adj, stretched * inkCurve);
+      }
+
+      if (adj < 0) adj = 0;
+      else if (adj > 255) adj = 255;
+      d[i] = adj;
+      d[i + 1] = adj;
+      d[i + 2] = adj;
+    }
   }
   ctx.putImageData(imgData, 0, 0);
 }
 
-function resizeImageDataUrl(
+export async function fileToPreviewDataUrl(
   file: File,
-  maxDim = 1500
-): Promise<{ originalDataUrl: string; ocrDataUrl: string }> {
-  return new Promise((resolve, reject) => {
+  maxDim = 1800
+): Promise<string> {
+  return await new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
       reject(
         new Error(
-          "Could not decode this image format. Please select a JPG, PNG, or WebP photo."
+          "Could not decode this image format. Please choose a JPG, PNG, or WebP photo."
         )
       );
     };
@@ -647,8 +1281,7 @@ function resizeImageDataUrl(
           ctx.fillStyle = "#FFFFFF";
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          const originalDataUrl = canvas.toDataURL("image/jpeg", 0.86);
-          resolve({ originalDataUrl, ocrDataUrl: originalDataUrl });
+          resolve(canvas.toDataURL("image/jpeg", 0.9));
         } finally {
           canvas.width = 0;
           canvas.height = 0;
@@ -659,43 +1292,6 @@ function resizeImageDataUrl(
     };
     img.src = objectUrl;
   });
-}
-
-const URL_OR_DOMAIN_RE =
-  /(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|pk|in|edu|gov|info|io|co\.uk|org\.pk|me)\b/gi;
-
-export function stripWatermarksAndUrls(text: string): string {
-  return text
-    .replace(URL_OR_DOMAIN_RE, " ")
-    .replace(/[\d\u0660-\u0669\u06F0-\u06F9]+/g, " ")
-    .replace(/[^\p{L}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-export function hasUrlOrDomain(text: string): boolean {
-  URL_OR_DOMAIN_RE.lastIndex = 0;
-  return URL_OR_DOMAIN_RE.test(text);
-}
-
-export function isSparseOrWatermarkText(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed.length < 30) return true;
-  const replacementCount = (trimmed.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
-  if (replacementCount / trimmed.length > 0.08) return true;
-  const readableLetters = (trimmed.match(/[\p{L}]/gu) || []).length;
-  if (readableLetters < 15) return true;
-
-  // Scanned Islamic/Urdu PDFs (e.g. KitaboSunnat.com) frequently embed only a
-  // website URL, page number, or short header stamp as a text layer over a scanned image.
-  const bodyOnly = stripWatermarksAndUrls(trimmed);
-  const bodyLetters = (bodyOnly.match(/[\p{L}]/gu) || []).length;
-  const bodyWords = bodyOnly
-    ? bodyOnly.split(/\s+/).filter((w) => w.length >= 2).length
-    : 0;
-  if (bodyLetters < 50 || bodyWords < 10) return true;
-
-  return false;
 }
 
 export async function pageHasEmbeddedImage(
@@ -722,6 +1318,13 @@ async function pageNeedsOcr(
   extractedText: string
 ): Promise<boolean> {
   if (isSparseOrWatermarkText(extractedText)) return true;
+  if (isLikelyOcrGibberish(extractedText)) return true;
+
+  const strangeSymbolRatio =
+    (
+      extractedText.match(/[^\p{L}\p{N}\s.,!?;:'"()،۔؟؛«»\-–—/]/gu) || []
+    ).length / Math.max(1, extractedText.length);
+  if (strangeSymbolRatio > 0.14) return true;
 
   const bodyOnly = stripWatermarksAndUrls(extractedText);
   const bodyLetters = (bodyOnly.match(/[\p{L}]/gu) || []).length;
@@ -729,8 +1332,6 @@ async function pageNeedsOcr(
     ? bodyOnly.split(/\s+/).filter((w) => w.length >= 2).length
     : 0;
 
-  // If the embedded text layer is still relatively short (e.g. website address + header/footer)
-  // and the page renders an embedded raster/form image, treat it as a scanned page for OCR.
   if (bodyLetters < 260 || bodyWords < 45) {
     if (await pageHasEmbeddedImage(page)) {
       return true;
@@ -771,33 +1372,59 @@ export function findRepeatingWatermarkPageNumbers(
 interface TextItemLike {
   str: string;
   transform: number[];
+  width?: number;
 }
 
 function reconstructPdfPageLines(items: TextItemLike[]): string {
   if (!items || items.length === 0) return "";
-  const lines: Array<{ y: number; items: Array<{ x: number; str: string }> }> = [];
+  const lines: Array<{
+    y: number;
+    items: Array<{ x: number; w: number; str: string }>;
+  }> = [];
 
   for (const item of items) {
     if (!item.str) continue;
     const x = item.transform?.[4] ?? 0;
     const y = item.transform?.[5] ?? 0;
+    const w = typeof item.width === "number" ? item.width : 0;
     let targetLine = lines.find((l) => Math.abs(l.y - y) < 4.5);
     if (!targetLine) {
       targetLine = { y, items: [] };
       lines.push(targetLine);
     }
-    targetLine.items.push({ x, str: item.str });
+    targetLine.items.push({ x, w, str: item.str });
   }
 
   lines.sort((a, b) => b.y - a.y);
 
-  const lineStrings = lines.map((line) =>
-    line.items
-      .map((i) => i.str)
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim()
-  );
+  const lineStrings = lines.map((line) => {
+    const joinedRaw = line.items.map((i) => i.str).join("");
+    const rtlCount = (joinedRaw.match(/[\u0600-\u06FF]/g) || []).length;
+    const latinCount = (joinedRaw.match(/[A-Za-z]/g) || []).length;
+
+    const ordered =
+      latinCount >= rtlCount
+        ? [...line.items].sort((a, b) => a.x - b.x)
+        : line.items;
+
+    let built = "";
+    for (let idx = 0; idx < ordered.length; idx++) {
+      const cur = ordered[idx];
+      if (!built) {
+        built = cur.str;
+        continue;
+      }
+      const prev = ordered[idx - 1];
+      const gap = cur.x - (prev.x + prev.w);
+      const needsSpace =
+        !/\s$/.test(built) &&
+        !/^\s/.test(cur.str) &&
+        (prev.w <= 0 || gap > 1.8 || /[\u0600-\u06FF]/.test(cur.str));
+      built += (needsSpace ? " " : "") + cur.str;
+    }
+
+    return cleanPdfExtractedText(built.replace(/\s+/g, " ").trim());
+  });
 
   const paragraphs: string[] = [];
   let currentPara: string[] = [];
@@ -818,15 +1445,15 @@ function reconstructPdfPageLines(items: TextItemLike[]): string {
     paragraphs.push(currentPara.join(" "));
   }
 
-  return paragraphs.join("\n\n");
+  return cleanPdfExtractedText(paragraphs.join("\n\n"));
 }
 
 export async function renderPdfPageToDataUrl(
   page: pdfjsLib.PDFPageProxy,
-  maxWidth = 1780
+  maxWidth = 2100
 ): Promise<string> {
   const baseViewport = page.getViewport({ scale: 1.0 });
-  const targetScale = Math.min(2.1, Math.max(1.25, maxWidth / baseViewport.width));
+  const targetScale = Math.min(2.6, Math.max(2.0, maxWidth / baseViewport.width));
   const viewport = page.getViewport({ scale: targetScale });
 
   const canvas = document.createElement("canvas");
@@ -849,27 +1476,222 @@ export async function renderPdfPageToDataUrl(
       background: "#FFFFFF",
     }).promise;
 
-    return canvas.toDataURL("image/jpeg", 0.82);
+    return canvas.toDataURL("image/jpeg", 0.88);
   } finally {
     canvas.width = 0;
     canvas.height = 0;
   }
 }
 
+function resolveZipRelativePath(baseFilePath: string, href: string): string {
+  const cleanHref = decodeURIComponent(href.split("#")[0].split("?")[0]);
+  if (!baseFilePath.includes("/")) return cleanHref.replace(/^\/+/, "");
+  const baseDir = baseFilePath.slice(0, baseFilePath.lastIndexOf("/") + 1);
+  const parts = (baseDir + cleanHref).split("/");
+  const resolved: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") resolved.pop();
+    else resolved.push(part);
+  }
+  return resolved.join("/");
+}
+
+function htmlToCleanParagraphText(html: string): {
+  title: string;
+  text: string;
+} {
+  // Works reliably both in Browser (DOMParser) and Node tests (regex fallback)
+  let title = "";
+  const titleMatch = html.match(/<(?:title|h1|h2)[^>]*>([\s\S]*?)<\/(?:title|h1|h2)>/i);
+  if (titleMatch) {
+    title = titleMatch[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  let bodyHtml = html;
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  if (bodyMatch) bodyHtml = bodyMatch[1];
+
+  const stripped = bodyHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<(?:br|hr)\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|h1|h2|h3|h4|h5|h6|li|blockquote|section|article|tr)>/gi, "\n\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) =>
+      String.fromCodePoint(parseInt(hex, 16))
+    );
+
+  const text = joinBrokenLines(normalizeArabicPresentationForms(stripped))
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { title, text };
+}
+
+export async function extractEpubArchive(
+  source: File | Blob | ArrayBuffer | Uint8Array,
+  fallbackTitle = "EPUB Book",
+  onProgress?: (progress: ExtractionProgress) => void
+): Promise<{
+  title: string;
+  pages: BookPage[];
+  chapters: Array<{ title: string; pageNumber: number }>;
+}> {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(source);
+  } catch {
+    throw new Error("Could not read this EPUB file. The archive may be corrupted.");
+  }
+
+  const containerEntry = zip.file("META-INF/container.xml");
+  let opfPath = "";
+  if (containerEntry) {
+    const containerXml = await containerEntry.async("string");
+    const rootMatch = containerXml.match(/full-path=["']([^"']+)["']/i);
+    if (rootMatch) opfPath = rootMatch[1];
+  }
+  if (!opfPath) {
+    opfPath =
+      Object.keys(zip.files).find((k) => k.toLowerCase().endsWith(".opf")) || "";
+  }
+
+  const manifest = new Map<string, { href: string; mediaType: string }>();
+  const spineIds: string[] = [];
+  let epubTitle = fallbackTitle;
+
+  if (opfPath && zip.file(opfPath)) {
+    const opfXml = await zip.file(opfPath)!.async("string");
+    const dcTitle = opfXml.match(/<dc:title[^>]*>([\s\S]*?)<\/dc:title>/i);
+    if (dcTitle) {
+      const candidate = dcTitle[1].replace(/<[^>]+>/g, "").trim();
+      if (candidate) epubTitle = candidate;
+    }
+
+    const itemRegex = /<item\b([^>]+)\/?>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = itemRegex.exec(opfXml)) !== null) {
+      const attrs = m[1];
+      const id = attrs.match(/\bid=["']([^"']+)["']/i)?.[1];
+      const href = attrs.match(/\bhref=["']([^"']+)["']/i)?.[1];
+      const mediaType =
+        attrs.match(/\bmedia-type=["']([^"']+)["']/i)?.[1] || "";
+      if (id && href) {
+        manifest.set(id, { href, mediaType });
+      }
+    }
+
+    const itemrefRegex = /<itemref\b([^>]+)\/?>/gi;
+    while ((m = itemrefRegex.exec(opfXml)) !== null) {
+      const idref = m[1].match(/\bidref=["']([^"']+)["']/i)?.[1];
+      if (idref) spineIds.push(idref);
+    }
+  }
+
+  let htmlPaths: string[] = [];
+  for (const id of spineIds) {
+    const item = manifest.get(id);
+    if (!item) continue;
+    const resolved = resolveZipRelativePath(opfPath, item.href);
+    if (zip.file(resolved)) htmlPaths.push(resolved);
+  }
+
+  if (htmlPaths.length === 0) {
+    htmlPaths = Object.keys(zip.files)
+      .filter((k) => /\.(xhtml|html|htm)$/i.test(k) && !zip.files[k].dir)
+      .sort();
+  }
+
+  if (htmlPaths.length === 0) {
+    throw new Error("No readable chapters were found inside this EPUB file.");
+  }
+
+  const pages: BookPage[] = [];
+  const chapters: Array<{ title: string; pageNumber: number }> = [];
+
+  for (let i = 0; i < htmlPaths.length; i++) {
+    const pPath = htmlPaths[i];
+    onProgress?.({
+      stage: "Extracting EPUB",
+      currentPage: i + 1,
+      totalPages: htmlPaths.length,
+      detail: `Reading chapter ${i + 1} of ${htmlPaths.length}...`,
+    });
+
+    const entry = zip.file(pPath);
+    if (!entry) continue;
+    const html = await entry.async("string");
+    const { title: chTitle, text } = htmlToCleanParagraphText(html);
+    if (!text) continue;
+
+    // Split very long EPUB chapters into readable ~2200-char pages for smooth TTS/navigation
+    const paragraphs = text.split(/\n{2,}/);
+    let buffer = "";
+    let chunkIdx = 0;
+    for (const para of paragraphs) {
+      if (buffer && buffer.length + para.length + 2 > 2400) {
+        const pageNumber = pages.length + 1;
+        const heading = chTitle || `Chapter ${chapters.length + 1}`;
+        if (chunkIdx === 0) {
+          chapters.push({ title: heading, pageNumber });
+        }
+        pages.push({
+          pageNumber,
+          chapterTitle: heading,
+          text: buffer.trim(),
+          isScanned: false,
+          ocrStatus: "done",
+        });
+        buffer = para;
+        chunkIdx++;
+      } else {
+        buffer = buffer ? `${buffer}\n\n${para}` : para;
+      }
+    }
+    if (buffer.trim()) {
+      const pageNumber = pages.length + 1;
+      const heading = chTitle || `Chapter ${chapters.length + 1}`;
+      if (chunkIdx === 0) {
+        chapters.push({ title: heading, pageNumber });
+      }
+      pages.push({
+        pageNumber,
+        chapterTitle: heading,
+        text: buffer.trim(),
+        isScanned: false,
+        ocrStatus: "done",
+      });
+    }
+  }
+
+  if (pages.length === 0) {
+    throw new Error("This EPUB appears empty or contains image-only pages.");
+  }
+
+  return { title: epubTitle, pages, chapters };
+}
+
 async function sniffFileHeader(file: File): Promise<{
   isPdf: boolean;
-  isZipDocx: boolean;
+  isZip: boolean;
   isImage: boolean;
 }> {
   try {
     const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
     const isPdf =
       header.length >= 4 &&
-      header[0] === 0x25 && // %
-      header[1] === 0x50 && // P
-      header[2] === 0x44 && // D
-      header[3] === 0x46; // F
-    const isZipDocx =
+      header[0] === 0x25 &&
+      header[1] === 0x50 &&
+      header[2] === 0x44 &&
+      header[3] === 0x46;
+    const isZip =
       header.length >= 4 &&
       header[0] === 0x50 &&
       header[1] === 0x4b &&
@@ -896,16 +1718,83 @@ async function sniffFileHeader(file: File): Promise<{
       header[9] === 0x45 &&
       header[10] === 0x42 &&
       header[11] === 0x50;
-    return { isPdf, isZipDocx, isImage: isPng || isJpeg || isWebp };
+    return { isPdf, isZip, isImage: isPng || isJpeg || isWebp };
   } catch {
-    return { isPdf: false, isZipDocx: false, isImage: false };
+    return { isPdf: false, isZip: false, isImage: false };
   }
+}
+
+export async function extractImageBookFromDataUrl(
+  title: string,
+  croppedDataUrl: string,
+  ocrLanguageOverride: OcrLanguageOverride = "auto",
+  onProgress?: (progress: ExtractionProgress) => void
+): Promise<Book> {
+  const now = Date.now();
+  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+
+  onProgress?.({
+    stage: "Scanning Page Offline",
+    currentPage: 1,
+    totalPages: 1,
+    detail: "Running on-device OCR (Urdu, Arabic, English)...",
+  });
+
+  let page: BookPage;
+  let detectedLang: LanguageCode = "mixed";
+
+  try {
+    const ocr = await runOnDeviceTesseractOcr(croppedDataUrl, ocrLanguageOverride);
+    const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n");
+    detectedLang = ocr.detectedPrimaryLanguage || "mixed";
+    page = {
+      pageNumber: 1,
+      text: ocrText || "[No readable text detected in this photo]",
+      isScanned: true,
+      ocrStatus: "done",
+      imageDataUrl: croppedDataUrl,
+      ocrNotes: ocr.notes,
+    };
+  } catch (err) {
+    page = {
+      pageNumber: 1,
+      text: "",
+      isScanned: true,
+      ocrStatus: "error",
+      imageDataUrl: croppedDataUrl,
+      ocrNotes:
+        err instanceof Error ? err.message : "On-device OCR could not finish.",
+    };
+  }
+
+  return {
+    id: bookId,
+    title: title.trim() || "Scanned Page",
+    sourceType: "image",
+    primaryLanguage: page.text.trim() ? detectLanguage(page.text, detectedLang) : detectedLang,
+    createdAt: now,
+    updatedAt: now,
+    pages: [page],
+    rawText: (page.text || "").slice(0, 1200),
+    coverDataUrl: croppedDataUrl,
+    lastRead: {
+      pageIndex: 0,
+      sentenceIndex: 0,
+      wordIndexInSentence: 0,
+      progressPct: 0,
+      updatedAt: now,
+    },
+  };
 }
 
 export async function extractBookFromFile(
   file: File,
   onProgress?: (progress: ExtractionProgress) => void,
-  speedMode: "fast" | "accurate" = "fast"
+  _speedMode: "fast" | "accurate" = "fast",
+  options?: {
+    password?: string;
+    ocrLanguageOverride?: OcrLanguageOverride;
+  }
 ): Promise<Book> {
   if (!file || file.size === 0) {
     throw new Error("The selected file is empty or unreadable on this device.");
@@ -919,18 +1808,23 @@ export async function extractBookFromFile(
       .trim() || "Untitled Document";
   const now = Date.now();
   const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
-  const pages: BookPage[] = [];
+  let pages: BookPage[] = [];
+  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
   let sourceType: BookSourceType = "text";
   let hasStoredPdfBlob = false;
+  let resolvedTitle = baseTitle;
 
   const sniff = await sniffFileHeader(file);
   const isPdfFile =
     sniff.isPdf || ext === "pdf" || file.type === "application/pdf";
+  const isEpubFile =
+    ext === "epub" || file.type === "application/epub+zip";
   const isDocxFile =
-    ext === "docx" ||
-    file.type ===
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-    (sniff.isZipDocx && !file.type.startsWith("image/"));
+    !isEpubFile &&
+    (ext === "docx" ||
+      file.type ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      (sniff.isZip && !file.type.startsWith("image/")));
   const isImageFile =
     file.type.startsWith("image/") ||
     ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext) ||
@@ -945,7 +1839,7 @@ export async function extractBookFromFile(
       detail: "Loading PDF structure...",
     });
 
-    const managedPdf = await openPdfFromBlob(file);
+    const managedPdf = await openPdfFromBlob(file, options?.password);
     let totalPages = 0;
     let coverDataUrl: string | undefined;
 
@@ -953,8 +1847,6 @@ export async function extractBookFromFile(
       const { pdf } = managedPdf;
       totalPages = pdf.numPages;
 
-      // Scan sequentially in small mobile-safe batches and immediately call page.cleanup()
-      // so decoded streams, operator lists, and fonts never pile up in RAM on 400+ page PDFs.
       const SCAN_BATCH = 4;
       for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
         const end = Math.min(totalPages, start + SCAN_BATCH - 1);
@@ -984,11 +1876,9 @@ export async function extractBookFromFile(
           }
         }
 
-        // Yield between batches so GC can reclaim page buffers and Android UI stays responsive
         await new Promise((r) => setTimeout(r, 0));
       }
 
-      // Catch any repeating watermark/header text stamped identically across 3+ scanned pages
       const watermarkPages = findRepeatingWatermarkPageNumbers(pages);
       if (watermarkPages.size > 0) {
         for (let i = 0; i < pages.length; i++) {
@@ -1003,7 +1893,8 @@ export async function extractBookFromFile(
         }
       }
 
-      // Generate lightweight cover thumbnail from Page 1 for Library cards
+      pages = stripRepeatingHeadersFooters(pages);
+
       try {
         const firstPage = await pdf.getPage(1);
         const thumbCanvas = document.createElement("canvas");
@@ -1032,7 +1923,6 @@ export async function extractBookFromFile(
         // Optional thumbnail
       }
     } finally {
-      // Terminate PDF.js worker and release Blob URL BEFORE persisting to IndexedDB
       await managedPdf.destroy();
     }
 
@@ -1040,10 +1930,9 @@ export async function extractBookFromFile(
       stage: "Saving Book",
       currentPage: totalPages,
       totalPages: Math.max(1, totalPages),
-      detail: "Saving book to your library...",
+      detail: "Saving book offline to library...",
     });
 
-    // Store the original File directly (zero extra Blob/Uint8Array copies)
     try {
       await saveBookFileBlob(bookId, file);
       hasStoredPdfBlob = true;
@@ -1065,7 +1954,7 @@ export async function extractBookFromFile(
 
     return {
       id: bookId,
-      title: baseTitle,
+      title: resolvedTitle,
       sourceType,
       primaryLanguage,
       createdAt: now,
@@ -1082,6 +1971,12 @@ export async function extractBookFromFile(
         updatedAt: now,
       },
     };
+  } else if (isEpubFile) {
+    sourceType = "epub";
+    const epub = await extractEpubArchive(file, baseTitle, onProgress);
+    resolvedTitle = epub.title || baseTitle;
+    pages = stripRepeatingHeadersFooters(epub.pages);
+    chapters = epub.chapters;
   } else if (isDocxFile) {
     sourceType = "docx";
     onProgress?.({
@@ -1092,8 +1987,9 @@ export async function extractBookFromFile(
     });
     const buffer = await file.arrayBuffer();
     const result = await mammoth.extractRawText({ arrayBuffer: buffer });
-    const text = result.value
-      .replace(/\r\n/g, "\n")
+    const text = joinBrokenLines(
+      normalizeArabicPresentationForms(result.value || "")
+    )
       .replace(/\n{3,}/g, "\n\n")
       .trim();
     pages.push({
@@ -1103,52 +1999,26 @@ export async function extractBookFromFile(
       ocrStatus: "done",
     });
   } else if (isImageFile) {
-    sourceType = "image";
-    onProgress?.({
-      stage: "Scanning Book Page",
-      currentPage: 1,
-      totalPages: 1,
-      detail: "Reading photo text (Urdu Nastaliq, Arabic & English)...",
-    });
-
-    const { originalDataUrl, ocrDataUrl } = await resizeImageDataUrl(file, 1500);
-    try {
-      const ocr = await callGeminiOcr(ocrDataUrl, file.name, speedMode);
-      const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n");
-      pages.push({
-        pageNumber: 1,
-        text: ocrText || "[No readable text detected in this photo]",
-        isScanned: true,
-        ocrStatus: "done",
-        imageDataUrl: originalDataUrl,
-        ocrNotes: ocr.notes,
-      });
-    } catch (err) {
-      const note =
-        err instanceof Error
-          ? err.message
-          : "Photo OCR could not complete right now. Tap Edit / OCR -> Strict Re-scan to retry.";
-      pages.push({
-        pageNumber: 1,
-        text: "",
-        isScanned: true,
-        ocrStatus: "error",
-        imageDataUrl: originalDataUrl,
-        ocrNotes: note,
-      });
-    }
+    const previewUrl = await fileToPreviewDataUrl(file, 1800);
+    return await extractImageBookFromDataUrl(
+      baseTitle,
+      previewUrl,
+      options?.ocrLanguageOverride || "auto",
+      onProgress
+    );
   } else {
     sourceType = "text";
     onProgress?.({
       stage: "Reading Text File",
       currentPage: 1,
       totalPages: 1,
-      detail: "Loading text...",
+      detail: "Cleaning Unicode & preparing text...",
     });
     const raw = await file.text();
+    const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
     pages.push({
       pageNumber: 1,
-      text: raw.trim(),
+      text: cleaned || raw.trim(),
       isScanned: false,
       ocrStatus: "done",
     });
@@ -1161,18 +2031,17 @@ export async function extractBookFromFile(
     .join("\n\n");
   const primaryLanguage: LanguageCode = previewText.trim()
     ? detectLanguage(previewText)
-    : sourceType === "image"
-      ? "mixed"
-      : "en";
+    : "en";
 
   return {
     id: bookId,
-    title: baseTitle,
+    title: resolvedTitle,
     sourceType,
     primaryLanguage,
     createdAt: now,
     updatedAt: now,
     pages,
+    chapters,
     rawText: previewText.slice(0, 1200),
     hasStoredPdfBlob,
     coverDataUrl: pages[0]?.imageDataUrl,
@@ -1188,7 +2057,9 @@ export async function extractBookFromFile(
 
 export function createBookFromText(title: string, text: string): Book {
   const now = Date.now();
-  const cleanText = text.trim();
+  const cleanText = joinBrokenLines(
+    normalizeArabicPresentationForms(text || "")
+  ).trim();
   const primaryLanguage = detectLanguage(cleanText);
   return {
     id: `book-${now}-${Math.random().toString(36).slice(2, 7)}`,

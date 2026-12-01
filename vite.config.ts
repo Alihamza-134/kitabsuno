@@ -84,51 +84,19 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           globPatterns: [
-            '**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}',
+            '**/*.{js,css,html,ico,png,svg,ttf,woff,woff2,mjs,wasm,gz}',
           ],
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/\.well-known\//],
           runtimeCaching: [
             {
-              urlPattern: ({url}) => url.pathname.startsWith('/api/'),
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /^\/pdfjs\/.*/i,
+              urlPattern: /^\/(pdfjs|tesseract|tessdata|fonts)\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'kitabsuno-pdfjs-assets',
+                cacheName: 'kitabsuno-offline-assets',
                 expiration: {
-                  maxEntries: 250,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 12,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 30,
+                  maxEntries: 320,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {

@@ -1,6 +1,8 @@
 export type LanguageCode = "ur" | "ar" | "en" | "mixed";
 export type MonolingualCode = "ur" | "ar" | "en";
-export type BookSourceType = "pdf" | "docx" | "image" | "text";
+export type BookSourceType = "pdf" | "docx" | "epub" | "image" | "text";
+export type OcrLanguageOverride = "auto" | "ur" | "ar" | "en" | "mixed";
+export type UiLanguage = "en" | "ur";
 
 export interface WordToken {
   id: string;
@@ -59,6 +61,7 @@ export interface ParsedDocument {
 export interface BookPage {
   pageNumber: number;
   text: string;
+  chapterTitle?: string;
   isScanned?: boolean;
   ocrStatus?: "done" | "pending" | "processing" | "error";
   imageDataUrl?: string;
@@ -80,6 +83,26 @@ export interface PageBookmark {
   createdAt: number;
 }
 
+export interface BookNote {
+  id: string;
+  pageNumber: number;
+  text: string;
+  excerpt?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BookHighlight {
+  id: string;
+  pageNumber: number;
+  sentenceIndex: number;
+  wordIndex?: number;
+  text: string;
+  color: "yellow" | "green" | "blue";
+  note?: string;
+  createdAt: number;
+}
+
 export interface Book {
   id: string;
   title: string;
@@ -92,18 +115,21 @@ export interface Book {
   lastRead: ReadingProgress;
   bookmarks?: number[];
   bookmarkItems?: PageBookmark[];
+  notes?: BookNote[];
+  highlights?: BookHighlight[];
+  chapters?: Array<{ title: string; pageNumber: number }>;
   isSample?: boolean;
   hasStoredPdfBlob?: boolean;
   coverDataUrl?: string;
 }
 
-export type CloudTtsProvider = "auto" | "google_cloud" | "gemini" | "neural";
+export type ThemeMode = "light" | "dark" | "sepia";
 export type ReadingSurfaceMode = "standard" | "sepia" | "high-contrast";
 export type LineSpacingMode = "compact" | "comfortable" | "relaxed";
 export type PageWidthMode = "narrow" | "standard" | "wide";
 
 export interface ReaderSettings {
-  theme: "light" | "dark";
+  theme: ThemeMode;
   readingSurface?: ReadingSurfaceMode;
   fontSize: number;
   lineSpacing?: LineSpacingMode;
@@ -112,16 +138,15 @@ export interface ReaderSettings {
   focusRuler?: boolean;
   reduceMotion?: boolean;
   strictLocalPrivacy?: boolean;
+  uiLanguage: UiLanguage;
   urduFont: "nastaliq" | "naskh";
   playbackRate: number;
-  voiceMode: "device" | "studio";
-  cloudTtsProvider?: CloudTtsProvider;
-  studioVoice: string;
-  preferredAiVoices?: {
-    ur?: string;
-    ar?: string;
-    en?: string;
-  };
+  pitch: number;
+  volume: number;
+  voiceMode: "device";
+  ocrLanguageOverride: OcrLanguageOverride;
+  stripDiacriticsForSpeech: boolean;
+  autoOcr: boolean;
   ocrSpeedMode: "fast" | "accurate";
   preferredViewMode: "original" | "text" | "split";
   autoScroll: boolean;
@@ -134,14 +159,26 @@ export interface ReaderSettings {
   };
 }
 
+export interface UnifiedVoiceOption {
+  name: string;
+  lang: string;
+  languageCode: MonolingualCode | "other";
+  isLocal: boolean;
+  isNativeAndroid: boolean;
+  label?: string;
+}
+
 export interface DeviceVoiceStatus {
-  urVoices: SpeechSynthesisVoice[];
-  arVoices: SpeechSynthesisVoice[];
-  enVoices: SpeechSynthesisVoice[];
-  allVoices: SpeechSynthesisVoice[];
+  voices: UnifiedVoiceOption[];
+  urVoices: UnifiedVoiceOption[];
+  arVoices: UnifiedVoiceOption[];
+  enVoices: UnifiedVoiceOption[];
+  otherVoices: UnifiedVoiceOption[];
+  browserVoices: SpeechSynthesisVoice[];
   hasUrduVoice: boolean;
   hasArabicVoice: boolean;
   hasEnglishVoice: boolean;
   isAndroid: boolean;
   isIOS: boolean;
+  nativeEngineName: string;
 }

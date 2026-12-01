@@ -1,203 +1,208 @@
+import type {
+  Book,
+  BookPage,
+  LanguageCode,
+  OcrLanguageOverride,
+} from "../types/book";
+import { openPdfFromBlob, type ManagedPdfDocument } from "./pdfConfig";
 import {
-  pdfjsLib,
-  openPdfFromBlob,
-  type ManagedPdfDocument,
-} from "./pdfConfig";
-import type { Book, BookPage, LanguageCode } from "../types/book";
-import {
-  callGeminiOcr,
-  callGeminiOcrBatch,
-  findRepeatingWatermarkPageNumbers,
-  hasUrlOrDomain,
-  isLikelyOcrGibberish,
-  isSparseOrWatermarkText,
-  pageHasEmbeddedImage,
   renderPdfPageToDataUrl,
   runOnDeviceTesseractOcr,
-  stripWatermarksAndUrls,
 } from "./documentExtractor";
 import {
-  isStrictLocalPrivacyEnabled,
   loadBookFileBlob,
   updateBookPagesPatch,
 } from "./storage";
-import { detectLanguage } from "./textProcessor";
 import {
-  ApiHtmlFallbackError,
-  isNativeCapacitorApp,
-  probeBuiltinCloudServer,
-} from "./apiClient";
+  detectLanguage,
+  isLikelyOcrGibberish,
+  isSparseOrWatermarkText,
+  joinBrokenLines,
+} from "./textProcessor";
+
+export interface OcrSchedulerStatus {
+  totalPages: number;
+  donePages: number;
+  pendingPages: number;
+  processingPage: number | null;
+  isPaused: boolean;
+  isRunning: boolean;
+  cancelled: boolean;
+  mode: "local-ocr";
+  errorMessage?: string;
+}
 
 export interface OcrSchedulerCallbacks {
-  onPagesUpdated: (updatedMap: Map<number, BookPage>) => void;
-  onStatusChange: (status: {
-    isRunning: boolean;
-    isPaused: boolean;
-    completedCount: number;
-    totalCount: number;
-    errorMessage: string | null;
-  }) => void;
+  onPagesUpdated: (pages: BookPage[], primaryLanguage: LanguageCode) => void;
+  onStatusChange: (status: OcrSchedulerStatus) => void;
 }
 
 /**
- * Priority + Parallel Batched Background OCR Scheduler.
- * - Immediately prioritizes whatever page the user jumps to / reads next.
- * - Processes remaining pending pages in parallel batches (3 concurrent requests x 4 pages = 12 pages in flight).
- * - Automatically throttles down if API rate limits (429) occur.
+ * 100% On-Device Sequential PDF OCR Scheduler.
+ * - Uses bundled local Tesseract WASM & fast traineddata (urd, ara, eng) via Web Worker
+ * - Never calls remote/cloud APIs and never requires internet connectivity
+ * - Prefetches the next 2–3 pages ahead of the reader cursor
+ * - Caches completed pages permanently in IndexedDB so no page is OCR'd twice
+ * - Releases PDF pages and image strings immediately to handle 500+ page PDFs smoothly
  */
 export class PdfOcrScheduler {
   private bookId: string;
   private pages: BookPage[];
+  private currentPrimaryLang: LanguageCode;
   private speedMode: "fast" | "accurate";
+  private ocrLanguageOverride: OcrLanguageOverride;
+  private autoOcr: boolean;
   private callbacks: OcrSchedulerCallbacks;
-
-  private managedPdf: ManagedPdfDocument | null = null;
-  private pdfLoadPromise: Promise<pdfjsLib.PDFDocumentProxy | null> | null = null;
-  private destroyed = false;
   private paused = false;
+  private cancelled = false;
+  private disposed = false;
   private running = false;
+  private currentProcessingPage: number | null = null;
   private currentAnchorPage = 1;
-  private concurrency = 3;
-  private onDeviceBackgroundOnly = false;
-  private inFlightPages = new Set<number>();
-  private errorMessage: string | null = null;
-  private handleOnlineBound = () => {
-    if (this.destroyed) return;
-    if (this.paused || this.errorMessage) {
-      this.paused = false;
-      this.errorMessage = null;
-      this.emitStatus();
-      void this.prioritizePage(this.currentAnchorPage).then(() => {
-        if (!this.paused && !this.destroyed) {
-          void this.runBackgroundLoop();
-        }
-      });
-    }
-  };
-
-  private bookLanguageHint: LanguageCode;
+  private errorMessage: string | undefined;
+  private priorityQueue: number[] = [];
+  private activePromise: Promise<void> | null = null;
+  private managedPdf: ManagedPdfDocument | null = null;
 
   constructor(
     book: Book,
     speedMode: "fast" | "accurate",
-    callbacks: OcrSchedulerCallbacks
+    callbacks: OcrSchedulerCallbacks,
+    ocrLanguageOverride: OcrLanguageOverride = "auto",
+    autoOcr = true
   ) {
     this.bookId = book.id;
-    // Never infer "en" from a Romanized/English PDF filename on a scanned Urdu/Arabic book
-    const titleHasRtl = /[\u0600-\u06FF]/.test(book.title || "");
-    const hasCleanDigitalPages = book.pages.some(
-      (p) =>
-        !p.isScanned &&
-        p.ocrStatus === "done" &&
-        (p.text || "").trim().length > 80 &&
-        !isLikelyOcrGibberish(p.text || "")
-    );
-    this.bookLanguageHint = titleHasRtl
-      ? detectLanguage(book.title, book.primaryLanguage)
-      : hasCleanDigitalPages
-        ? book.primaryLanguage
-        : book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
-          ? book.primaryLanguage
-          : "mixed";
-    this.pages = [...book.pages];
     this.speedMode = speedMode;
+    this.ocrLanguageOverride = ocrLanguageOverride;
+    this.autoOcr = autoOcr;
     this.callbacks = callbacks;
-    if (typeof window !== "undefined") {
-      window.addEventListener("online", this.handleOnlineBound);
-    }
-  }
+    this.currentPrimaryLang = book.primaryLanguage;
 
-  private getPreferredOcrLanguage(): LanguageCode {
-    const sample = this.pages
-      .filter(
-        (p) =>
-          p.ocrStatus === "done" &&
-          p.text &&
-          !p.text.startsWith("[") &&
-          !isLikelyOcrGibberish(p.text)
-      )
-      .slice(0, 4)
-      .map((p) => p.text)
-      .join("\n");
-    if (sample.trim().length >= 40) {
-      return detectLanguage(sample, this.bookLanguageHint);
+    // Normalize stale "processing" statuses from interrupted sessions
+    this.pages = book.pages.map((p) =>
+      p.isScanned && p.ocrStatus === "processing"
+        ? { ...p, ocrStatus: "pending" as const }
+        : p
+    );
+
+    const anchor = Math.max(1, (book.lastRead?.pageIndex ?? 0) + 1);
+    this.currentAnchorPage = anchor;
+    this.emitStatus();
+    if (this.autoOcr && this.getPendingPageNumbers().length > 0) {
+      this.ensureRunning();
     }
-    return this.bookLanguageHint;
   }
 
   public setSpeedMode(mode: "fast" | "accurate"): void {
     this.speedMode = mode;
   }
 
-  public syncPages(pages: BookPage[]): void {
-    this.pages = [...pages];
-    this.emitStatus();
+  public setOcrLanguageOverride(override: OcrLanguageOverride): void {
+    this.ocrLanguageOverride = override;
   }
 
-  public async initAndStart(anchorPageNumber: number): Promise<void> {
-    this.currentAnchorPage = anchorPageNumber;
-    await this.repairMisclassifiedWatermarkPages();
-
-    const pendingCount = this.pages.filter(
-      (p) => p.ocrStatus === "pending" || p.ocrStatus === "error"
-    ).length;
-
-    if (pendingCount === 0) {
-      this.emitStatus();
-      return;
+  public setAutoOcr(enabled: boolean): void {
+    this.autoOcr = enabled;
+    if (enabled && !this.paused && !this.cancelled && !this.disposed) {
+      this.ensureRunning();
     }
+  }
 
-    if (isStrictLocalPrivacyEnabled()) {
-      this.paused = true;
-      this.errorMessage =
-        "Local-Only Privacy Mode active — Cloud OCR paused.";
-      this.emitStatus();
-      return;
-    }
-
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      this.paused = true;
-      this.errorMessage =
-        "Offline — background OCR paused and will auto-resume when online.";
-      this.emitStatus();
-      return;
-    }
-
-    try {
-      await this.ensurePdfLoaded();
-      if (this.destroyed) return;
-      await this.prioritizePage(anchorPageNumber);
-      if (!this.paused && !this.destroyed) {
-        void this.runBackgroundLoop();
+  public syncBookPages(pages: BookPage[]): void {
+    const incomingByNum = new Map(pages.map((p) => [p.pageNumber, p]));
+    this.pages = this.pages.map((existing) => {
+      const inc = incomingByNum.get(existing.pageNumber);
+      if (!inc) return existing;
+      if (inc.ocrStatus === "done" && existing.ocrStatus !== "done") {
+        return inc;
       }
-    } catch (err) {
-      this.errorMessage =
-        err instanceof Error ? err.message : "Could not load PDF for OCR.";
-      this.emitStatus();
-    }
+      return existing;
+    });
+    this.emitStatus();
   }
 
   public pause(): void {
     this.paused = true;
-    this.running = false;
     this.emitStatus();
   }
 
   public resume(): void {
-    if (this.destroyed) return;
+    if (this.disposed) return;
     this.paused = false;
-    this.errorMessage = null;
+    this.cancelled = false;
+    this.errorMessage = undefined;
     this.emitStatus();
-    void this.runBackgroundLoop();
+    this.ensureRunning();
+  }
+
+  public cancel(): void {
+    this.cancelled = true;
+    this.paused = true;
+    this.priorityQueue = [];
+    this.errorMessage = undefined;
+    this.pages = this.pages.map((p) =>
+      p.isScanned && p.ocrStatus === "processing"
+        ? { ...p, ocrStatus: "pending" as const }
+        : p
+    );
+    this.currentProcessingPage = null;
+    this.emitStatus();
+    this.callbacks.onPagesUpdated(this.pages, this.currentPrimaryLang);
+  }
+
+  public prioritizePage(pageNumber: number): void {
+    if (this.disposed) return;
+    this.currentAnchorPage = pageNumber;
+    this.cancelled = false;
+    this.paused = false;
+    this.errorMessage = undefined;
+
+    const target = this.pages.find((p) => p.pageNumber === pageNumber);
+    if (
+      target &&
+      target.isScanned &&
+      target.ocrStatus !== "done" &&
+      !this.priorityQueue.includes(pageNumber)
+    ) {
+      this.priorityQueue.unshift(pageNumber);
+    }
+
+    // Also pre-queue next 2–3 pages ahead of the current reading page
+    for (let offset = 1; offset <= 3; offset++) {
+      const ahead = this.pages.find((p) => p.pageNumber === pageNumber + offset);
+      if (
+        ahead &&
+        ahead.isScanned &&
+        ahead.ocrStatus !== "done" &&
+        !this.priorityQueue.includes(ahead.pageNumber)
+      ) {
+        this.priorityQueue.push(ahead.pageNumber);
+      }
+    }
+
+    this.ensureRunning();
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.paused = true;
+    this.cancelled = true;
+    if (this.managedPdf) {
+      void this.managedPdf.destroy().catch(() => {});
+      this.managedPdf = null;
+    }
   }
 
   public async renderPagePreview(pageNumber: number): Promise<string | null> {
+    const existing = this.pages.find((p) => p.pageNumber === pageNumber);
+    if (existing?.imageDataUrl) return existing.imageDataUrl;
     try {
-      const pdf = await this.ensurePdfLoaded();
-      if (!pdf || this.destroyed) return null;
+      const pdf = await this.getPdfDocument();
+      if (!pdf) return null;
       const pdfPage = await pdf.getPage(pageNumber);
       try {
-        return await renderPdfPageToDataUrl(pdfPage);
+        const maxWidth = this.speedMode === "accurate" ? 2350 : 2000;
+        return await renderPdfPageToDataUrl(pdfPage, maxWidth);
       } finally {
         pdfPage.cleanup();
       }
@@ -206,430 +211,248 @@ export class PdfOcrScheduler {
     }
   }
 
-  public async prioritizePage(pageNumber: number): Promise<void> {
-    this.currentAnchorPage = pageNumber;
-    const target = this.pages.find((p) => p.pageNumber === pageNumber);
-    if (!target || target.ocrStatus === "done") return;
-    if (this.inFlightPages.has(pageNumber)) return;
-    if (isStrictLocalPrivacyEnabled()) {
-      this.paused = true;
-      this.errorMessage =
-        "Local-Only Privacy Mode active — Cloud OCR paused.";
-      this.emitStatus();
-      return;
-    }
-
-    const pdf = await this.ensurePdfLoaded();
-    if (!pdf || this.destroyed) return;
-
-    this.inFlightPages.add(pageNumber);
-    const processingPatch = new Map<number, BookPage>([
-      [pageNumber, { ...target, ocrStatus: "processing" }],
-    ]);
-    this.applyLocalPatch(processingPatch);
-
-    try {
-      const pdfPage = await pdf.getPage(pageNumber);
-      let imageDataUrl: string;
-      try {
-        imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
-      } finally {
-        pdfPage.cleanup();
-      }
-      if (this.destroyed) return;
-
-      const ocr = await callGeminiOcr(
-        imageDataUrl,
-        `Priority page ${pageNumber}`,
-        this.speedMode,
-        this.getPreferredOcrLanguage()
-      );
-      if (this.destroyed) return;
-
-      const text =
-        ocr.paragraphs.map((p) => p.text).join("\n\n") ||
-        "[No readable text detected on this page]";
-      const isReadable =
-        !text.startsWith("[") && !isLikelyOcrGibberish(text) && text.trim().length > 0;
-      const detectedLang = isReadable ? detectLanguage(text) : undefined;
-      if (detectedLang === "ur" || detectedLang === "ar") {
-        this.bookLanguageHint = detectedLang;
-      }
-      const donePage: BookPage = {
-        ...target,
-        text,
-        ocrStatus: "done",
-        ocrNotes: ocr.notes,
-      };
-      const donePatch = new Map<number, BookPage>([[pageNumber, donePage]]);
-      this.applyLocalPatch(donePatch);
-      await updateBookPagesPatch(this.bookId, donePatch, detectedLang);
-      this.errorMessage = ocr.notes ? ocr.notes : null;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "OCR error";
-      this.errorMessage = msg;
-      const errPatch = new Map<number, BookPage>([
-        [pageNumber, { ...target, ocrStatus: "error" }],
-      ]);
-      this.applyLocalPatch(errPatch);
-    } finally {
-      this.inFlightPages.delete(pageNumber);
-      this.emitStatus();
-    }
-  }
-
-  public dispose(): void {
-    this.destroyed = true;
-    this.paused = true;
-    this.running = false;
-    if (typeof window !== "undefined") {
-      window.removeEventListener("online", this.handleOnlineBound);
-    }
-    if (this.managedPdf) {
-      this.managedPdf.destroy().catch(() => {});
-      this.managedPdf = null;
-    }
-    this.pdfLoadPromise = null;
-  }
-
-  private async repairMisclassifiedWatermarkPages(): Promise<void> {
-    const digitalCandidates = this.pages.filter(
-      (p) => !p.isScanned && p.ocrStatus === "done"
-    );
-    const poisonedScannedCandidates = this.pages.filter(
-      (p) =>
-        p.isScanned &&
-        p.ocrStatus === "done" &&
-        Boolean(p.text) &&
-        isLikelyOcrGibberish(p.text)
-    );
-    if (digitalCandidates.length === 0 && poisonedScannedCandidates.length === 0) {
-      return;
-    }
-
-    const repeatingPages = findRepeatingWatermarkPageNumbers(this.pages);
-    const toRepair = new Set<number>();
-    const urlCheckCandidates: BookPage[] = [];
-
-    for (const p of poisonedScannedCandidates) {
-      toRepair.add(p.pageNumber);
-    }
-
-    for (const p of digitalCandidates) {
-      if (isSparseOrWatermarkText(p.text) || repeatingPages.has(p.pageNumber)) {
-        toRepair.add(p.pageNumber);
-      } else if (hasUrlOrDomain(p.text)) {
-        const bodyLetters = (
-          stripWatermarksAndUrls(p.text).match(/[\p{L}]/gu) || []
-        ).length;
-        if (bodyLetters < 260) {
-          urlCheckCandidates.push(p);
-        }
-      }
-    }
-
-    if (urlCheckCandidates.length > 0) {
-      try {
-        const pdf = await this.ensurePdfLoaded();
-        if (pdf && !this.destroyed) {
-          for (const p of urlCheckCandidates) {
-            if (this.destroyed) break;
-            const pdfPage = await pdf.getPage(p.pageNumber);
-            try {
-              if (await pageHasEmbeddedImage(pdfPage)) {
-                toRepair.add(p.pageNumber);
-              }
-            } finally {
-              pdfPage.cleanup();
-            }
-          }
-        }
-      } catch {
-        // Ignore PDF inspection failure
-      }
-    }
-
-    if (toRepair.size === 0 || this.destroyed) return;
-
-    const repairPatch = new Map<number, BookPage>();
-    for (const p of this.pages) {
-      if (toRepair.has(p.pageNumber)) {
-        repairPatch.set(p.pageNumber, {
-          ...p,
-          text: "",
-          isScanned: true,
-          ocrStatus: "pending",
-        });
-      }
-    }
-
-    if (poisonedScannedCandidates.length > 0 && this.bookLanguageHint === "en") {
-      this.bookLanguageHint = "mixed";
-    }
-
-    this.applyLocalPatch(repairPatch);
-    try {
-      await updateBookPagesPatch(
-        this.bookId,
-        repairPatch,
-        poisonedScannedCandidates.length > 0 ? "mixed" : undefined
-      );
-    } catch {
-      // Non-fatal persistence error
-    }
-  }
-
-  private async ensurePdfLoaded(): Promise<pdfjsLib.PDFDocumentProxy | null> {
+  private async getPdfDocument() {
     if (this.managedPdf) return this.managedPdf.pdf;
-    if (this.pdfLoadPromise) return this.pdfLoadPromise;
-
-    this.pdfLoadPromise = (async () => {
-      const blob = await loadBookFileBlob(this.bookId);
-      if (!blob || this.destroyed) return null;
-      const managed = await openPdfFromBlob(blob);
-      if (this.destroyed) {
-        await managed.destroy();
-        return null;
-      }
-      this.managedPdf = managed;
-      return managed.pdf;
-    })();
-
-    try {
-      return await this.pdfLoadPromise;
-    } finally {
-      this.pdfLoadPromise = null;
-    }
+    const blob = await loadBookFileBlob(this.bookId);
+    if (!blob || blob.size === 0) return null;
+    const loaded = await openPdfFromBlob(blob);
+    this.managedPdf = loaded;
+    return loaded.pdf;
   }
 
-  private pickNextBatch(batchSize = 4): BookPage[] {
-    // Sort pending pages by distance forward from currentAnchorPage first, then earlier pages
-    const candidates = this.pages.filter(
-      (p) =>
-        (p.ocrStatus === "pending" || p.ocrStatus === "error") &&
-        !this.inFlightPages.has(p.pageNumber)
+  private getPendingPageNumbers(): number[] {
+    return this.pages
+      .filter(
+        (p) =>
+          p.isScanned &&
+          (p.ocrStatus === "pending" ||
+            p.ocrStatus === "error" ||
+            p.ocrStatus === "processing")
+      )
+      .map((p) => p.pageNumber);
+  }
+
+  private pickNextPage(): BookPage | null {
+    while (this.priorityQueue.length > 0) {
+      const num = this.priorityQueue.shift()!;
+      const p = this.pages.find((pg) => pg.pageNumber === num);
+      if (p && p.isScanned && p.ocrStatus !== "done") {
+        return p;
+      }
+    }
+
+    if (!this.autoOcr) return null;
+
+    // 1. Prefetch window: anchor .. anchor + 3
+    for (
+      let n = this.currentAnchorPage;
+      n <= this.currentAnchorPage + 3;
+      n++
+    ) {
+      const pg = this.pages.find((p) => p.pageNumber === n);
+      if (
+        pg &&
+        pg.isScanned &&
+        (pg.ocrStatus === "pending" || pg.ocrStatus === "processing")
+      ) {
+        return pg;
+      }
+    }
+
+    // 2. Remaining pending pages sorted forward from anchor
+    const pending = this.pages
+      .filter(
+        (p) =>
+          p.isScanned &&
+          (p.ocrStatus === "pending" || p.ocrStatus === "processing")
+      )
+      .sort((a, b) => {
+        const aAfter = a.pageNumber >= this.currentAnchorPage ? 0 : 1;
+        const bAfter = b.pageNumber >= this.currentAnchorPage ? 0 : 1;
+        if (aAfter !== bAfter) return aAfter - bAfter;
+        return a.pageNumber - b.pageNumber;
+      });
+    if (pending.length > 0) return pending[0];
+
+    // 3. Previously errored pages as a last pass
+    const errored = this.pages
+      .filter((p) => p.isScanned && p.ocrStatus === "error")
+      .sort((a, b) => a.pageNumber - b.pageNumber);
+    return errored[0] || null;
+  }
+
+  private getLanguageHintForPage(page: BookPage): LanguageCode | OcrLanguageOverride {
+    if (this.ocrLanguageOverride && this.ocrLanguageOverride !== "auto") {
+      return this.ocrLanguageOverride;
+    }
+    const prevReady = this.pages.find(
+      (p) => p.pageNumber === page.pageNumber - 1 && p.text.trim().length > 40
     );
-    if (candidates.length === 0) return [];
-
-    candidates.sort((a, b) => {
-      const aAhead = a.pageNumber >= this.currentAnchorPage;
-      const bAhead = b.pageNumber >= this.currentAnchorPage;
-      if (aAhead && !bAhead) return -1;
-      if (!aAhead && bAhead) return 1;
-      if (aAhead && bAhead) return a.pageNumber - b.pageNumber;
-      return b.pageNumber - a.pageNumber;
-    });
-
-    return candidates.slice(0, batchSize);
-  }
-
-  private async runBackgroundLoop(): Promise<void> {
-    if (this.running || this.paused || this.destroyed) return;
-    this.running = true;
-    this.emitStatus();
-
-    const pdf = await this.ensurePdfLoaded();
-    if (!pdf || this.destroyed) {
-      this.running = false;
-      this.emitStatus();
-      return;
+    if (prevReady) {
+      return detectLanguage(prevReady.text, this.currentPrimaryLang);
     }
-
-    if (isNativeCapacitorApp()) {
-      const serverProbe = await probeBuiltinCloudServer();
-      if (!serverProbe.connected) {
-        this.onDeviceBackgroundOnly = true;
-        this.concurrency = 1;
-      }
-    }
-
-    const processBatchOnDevice = async (
-      batch: BookPage[],
-      rendered: Array<{ pageNumber: number; imageDataUrl: string }>
-    ) => {
-      const donePatch = new Map<number, BookPage>();
-      let detectedBookLang: LanguageCode | undefined;
-      for (const p of batch) {
-        if (this.destroyed || this.paused) break;
-        const foundImg = rendered.find((r) => r.pageNumber === p.pageNumber);
-        if (!foundImg) continue;
-        const ocr = await runOnDeviceTesseractOcr(
-          foundImg.imageDataUrl,
-          this.getPreferredOcrLanguage()
-        );
-        const text =
-          ocr.paragraphs.map((para) => para.text).join("\n\n") ||
-          "[No readable text detected on this page]";
-        const isReadable =
-          !text.startsWith("[") &&
-          !isLikelyOcrGibberish(text) &&
-          text.trim().length > 0;
-        if (isReadable && !detectedBookLang) {
-          const lang = detectLanguage(text);
-          if (lang === "ur" || lang === "ar") {
-            this.bookLanguageHint = lang;
-            detectedBookLang = lang;
-          }
-        }
-        donePatch.set(p.pageNumber, {
-          ...p,
-          text,
-          ocrStatus: "done",
-          ocrNotes: ocr.notes,
-        });
-      }
-      if (donePatch.size > 0 && !this.destroyed) {
-        this.applyLocalPatch(donePatch);
-        await updateBookPagesPatch(this.bookId, donePatch, detectedBookLang);
-      }
-      this.errorMessage = null;
-    };
-
-    const worker = async () => {
-      while (!this.paused && !this.destroyed) {
-        if (isStrictLocalPrivacyEnabled()) {
-          this.paused = true;
-          this.errorMessage =
-            "Local-Only Privacy Mode active — Cloud OCR paused.";
-          break;
-        }
-        if (typeof navigator !== "undefined" && !navigator.onLine) {
-          this.onDeviceBackgroundOnly = true;
-          this.concurrency = 1;
-        }
-        const batchSize = this.onDeviceBackgroundOnly ? 1 : 4;
-        const batch = this.pickNextBatch(batchSize);
-        if (batch.length === 0) break;
-
-        for (const p of batch) {
-          this.inFlightPages.add(p.pageNumber);
-        }
-
-        const processingPatch = new Map<number, BookPage>();
-        for (const p of batch) {
-          processingPatch.set(p.pageNumber, { ...p, ocrStatus: "processing" });
-        }
-        this.applyLocalPatch(processingPatch);
-
-        let rendered: Array<{ pageNumber: number; imageDataUrl: string }> = [];
-        try {
-          for (const p of batch) {
-            if (this.destroyed || this.paused) break;
-            const pdfPage = await pdf.getPage(p.pageNumber);
-            try {
-              const imageDataUrl = await renderPdfPageToDataUrl(pdfPage);
-              rendered.push({ pageNumber: p.pageNumber, imageDataUrl });
-            } finally {
-              pdfPage.cleanup();
-            }
-          }
-
-          if (this.destroyed || this.paused) {
-            const revertPatch = new Map<number, BookPage>();
-            for (const p of batch) {
-              revertPatch.set(p.pageNumber, { ...p, ocrStatus: "pending" });
-            }
-            this.applyLocalPatch(revertPatch);
-            break;
-          }
-
-          if (this.onDeviceBackgroundOnly) {
-            await processBatchOnDevice(batch, rendered);
-            await new Promise((r) => setTimeout(r, 120));
-          } else {
-            const resp = await callGeminiOcrBatch(rendered, this.speedMode);
-            if (this.destroyed) break;
-
-            const donePatch = new Map<number, BookPage>();
-            for (const p of batch) {
-              const found = resp.results.find(
-                (r) => r.pageNumber === p.pageNumber
-              );
-              const text =
-                found?.paragraphs.map((para) => para.text).join("\n\n") ||
-                "[No readable text detected on this page]";
-              donePatch.set(p.pageNumber, {
-                ...p,
-                text,
-                ocrStatus: "done",
-              });
-            }
-
-            this.applyLocalPatch(donePatch);
-            await updateBookPagesPatch(this.bookId, donePatch);
-            this.errorMessage = null;
-          }
-        } catch (err) {
-          if (err instanceof ApiHtmlFallbackError) {
-            this.onDeviceBackgroundOnly = true;
-            this.concurrency = 1;
-            try {
-              await processBatchOnDevice(batch, rendered);
-              await new Promise((r) => setTimeout(r, 120));
-              continue;
-            } catch {
-              const revertPatch = new Map<number, BookPage>();
-              for (const p of batch) {
-                revertPatch.set(p.pageNumber, { ...p, ocrStatus: "pending" });
-              }
-              this.applyLocalPatch(revertPatch);
-              break;
-            }
-          }
-
-          const rawErr = err as Error & { status?: number; code?: string };
-          this.errorMessage = rawErr.message || "Background OCR error";
-
-          const revertPatch = new Map<number, BookPage>();
-          for (const p of batch) {
-            revertPatch.set(p.pageNumber, {
-              ...p,
-              ocrStatus: rawErr.status === 429 ? "pending" : "error",
-            });
-          }
-          this.applyLocalPatch(revertPatch);
-
-          // Adaptive rate-limit backoff
-          if (rawErr.status === 429) {
-            this.concurrency = 1;
-            await new Promise((r) => setTimeout(r, 3500));
-          } else {
-            await new Promise((r) => setTimeout(r, 1200));
-          }
-        } finally {
-          for (const p of batch) {
-            this.inFlightPages.delete(p.pageNumber);
-          }
-          this.emitStatus();
-        }
-      }
-    };
-
-    const workers = Array.from({ length: this.concurrency }, () => worker());
-    await Promise.all(workers);
-
-    this.running = false;
-    this.emitStatus();
-  }
-
-  private applyLocalPatch(patch: Map<number, BookPage>): void {
-    this.pages = this.pages.map((p) =>
-      patch.has(p.pageNumber) ? { ...p, ...patch.get(p.pageNumber)! } : p
-    );
-    this.callbacks.onPagesUpdated(patch);
+    return this.currentPrimaryLang;
   }
 
   private emitStatus(): void {
-    const totalCount = this.pages.length;
-    const completedCount = this.pages.filter(
-      (p) => p.ocrStatus === "done"
+    const totalPages = this.pages.length;
+    const donePages = this.pages.filter(
+      (p) => !p.isScanned || p.ocrStatus === "done"
     ).length;
+    const pendingPages = Math.max(0, totalPages - donePages);
+
     this.callbacks.onStatusChange({
-      isRunning: this.running,
+      totalPages,
+      donePages,
+      pendingPages,
+      processingPage: this.currentProcessingPage,
       isPaused: this.paused,
-      completedCount,
-      totalCount,
+      isRunning: this.running,
+      cancelled: this.cancelled,
+      mode: "local-ocr",
       errorMessage: this.errorMessage,
     });
+  }
+
+  private ensureRunning(): void {
+    if (this.running || this.paused || this.cancelled || this.disposed) return;
+    this.activePromise = this.runLoop();
+  }
+
+  private async runLoop(): Promise<void> {
+    this.running = true;
+    this.emitStatus();
+
+    try {
+      while (!this.paused && !this.cancelled && !this.disposed) {
+        const targetPage = this.pickNextPage();
+        if (!targetPage) break;
+
+        this.currentProcessingPage = targetPage.pageNumber;
+        this.updatePageInMemory(targetPage.pageNumber, {
+          ocrStatus: "processing",
+        });
+        this.emitStatus();
+
+        let renderedUrl: string | undefined = targetPage.imageDataUrl;
+        try {
+          if (!renderedUrl) {
+            const pdf = await this.getPdfDocument();
+            if (!pdf) {
+              this.errorMessage =
+                "Original PDF binary unavailable in local storage.";
+              this.updatePageInMemory(targetPage.pageNumber, {
+                ocrStatus: "error",
+              });
+              break;
+            }
+            const pdfPage = await pdf.getPage(targetPage.pageNumber);
+            try {
+              const maxWidth = this.speedMode === "accurate" ? 2350 : 2000;
+              renderedUrl = await renderPdfPageToDataUrl(pdfPage, maxWidth);
+            } finally {
+              pdfPage.cleanup();
+            }
+          }
+
+          if (this.paused || this.cancelled || this.disposed) {
+            this.updatePageInMemory(targetPage.pageNumber, {
+              ocrStatus: "pending",
+            });
+            break;
+          }
+
+          const hint = this.getLanguageHintForPage(targetPage);
+          const result = await runOnDeviceTesseractOcr(renderedUrl, hint);
+          const cleanedText = joinBrokenLines(
+            result.paragraphs
+              .map((p) => p.text.trim())
+              .filter(Boolean)
+              .join("\n\n")
+          );
+
+          const isUnreadable =
+            !cleanedText ||
+            isLikelyOcrGibberish(cleanedText) ||
+            isSparseOrWatermarkText(cleanedText);
+
+          const finalText = cleanedText
+            ? cleanedText
+            : `[Page ${targetPage.pageNumber}: Scanned visual or blank page — no readable text detected.]`;
+
+          const ocrNotes = result.notes
+            ? result.notes
+            : isUnreadable && cleanedText
+              ? "Low-clarity scan — review text or try higher contrast photo."
+              : undefined;
+
+          const patch: Partial<BookPage> = {
+            text: finalText,
+            ocrStatus: "done",
+            ocrNotes,
+            // Drop per-page dataURL on PDFs once OCR completes to keep memory minimal on 500+ page books
+            imageDataUrl: undefined,
+          };
+
+          const savedPage: BookPage = {
+            ...targetPage,
+            ...patch,
+          };
+
+          this.updatePageInMemory(targetPage.pageNumber, patch);
+          this.recomputePrimaryLanguage();
+
+          await updateBookPagesPatch(
+            this.bookId,
+            new Map([[targetPage.pageNumber, savedPage]]),
+            this.currentPrimaryLang
+          );
+
+          this.errorMessage = undefined;
+          this.callbacks.onPagesUpdated(this.pages, this.currentPrimaryLang);
+        } catch (err) {
+          this.updatePageInMemory(targetPage.pageNumber, {
+            ocrStatus: "error",
+          });
+          this.errorMessage =
+            err instanceof Error
+              ? err.message
+              : "On-device OCR could not read this page.";
+        } finally {
+          // Allow GC of temporary base64 page render immediately
+          renderedUrl = undefined;
+          this.currentProcessingPage = null;
+          this.emitStatus();
+        }
+
+        // Yield between pages so UI scrolling & TTS playback stay 60fps
+        await new Promise((r) => window.setTimeout(r, 90));
+      }
+    } finally {
+      this.running = false;
+      this.currentProcessingPage = null;
+      this.emitStatus();
+      void this.activePromise;
+    }
+  }
+
+  private updatePageInMemory(
+    pageNumber: number,
+    patch: Partial<BookPage>
+  ): void {
+    this.pages = this.pages.map((p) =>
+      p.pageNumber === pageNumber ? { ...p, ...patch } : p
+    );
+  }
+
+  private recomputePrimaryLanguage(): void {
+    const sample = this.pages
+      .filter((p) => !p.isScanned || p.ocrStatus === "done")
+      .slice(0, 6)
+      .map((p) => p.text)
+      .join("\n\n");
+    if (sample.trim().length > 20) {
+      this.currentPrimaryLang = detectLanguage(sample, this.currentPrimaryLang);
+    }
   }
 }

@@ -11,8 +11,10 @@ import {
   Columns2,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   FileText,
+  Highlighter,
   Languages,
   Loader2,
   Moon,
@@ -20,15 +22,17 @@ import {
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
-  RotateCw,
   Search,
   ShieldCheck,
+  SkipBack,
+  SkipForward,
   SlidersHorizontal,
   Smartphone,
   Stethoscope,
+  StickyNote,
   Sun,
   Timer,
+  Trash2,
   Volume2,
   WifiOff,
   X,
@@ -37,25 +41,28 @@ import { OriginalPageViewer } from "./OriginalPageViewer";
 import { BackgroundPageCanvas } from "./BackgroundPageCanvas";
 import { VoiceDiagnosticView } from "./VoiceDiagnosticView";
 import { SelfLearningPanel } from "./SelfLearningPanel";
-import {
-  ComplianceCenterModal,
-  type ComplianceTab,
-} from "./ComplianceCenterModal";
-import { parseJsonResponseSafely, resolveApiUrl } from "../lib/apiClient";
+import { ComplianceCenterModal } from "./ComplianceCenterModal";
+import { UrduVoiceGuideModal } from "./UrduVoiceGuideModal";
 import type {
   Book,
+  BookHighlight,
+  BookNote,
   BookPage,
-  CloudTtsProvider,
   DeviceVoiceStatus,
   LineSpacingMode,
   MonolingualCode,
+  OcrLanguageOverride,
   PageBookmark,
   PageWidthMode,
   ReaderSettings,
   ReadingProgress,
   ReadingSurfaceMode,
+  SentenceChunk,
+  ThemeMode,
+  UiLanguage,
 } from "../types/book";
 import {
+  cleanPdfExtractedText,
   detectBookScriptSummary,
   detectLanguage,
   parseDocumentText,
@@ -65,18 +72,23 @@ import {
   HybridTtsController,
   inspectDeviceVoices,
   inspectDeviceVoicesAsync,
-  previewAiVoice,
+  openDeviceTtsSettings,
+  registerMediaActionHandler,
 } from "../lib/ttsEngine";
-import { ALL_AI_VOICES, type AiVoiceOption } from "../lib/aiVoices";
 import {
   isLikelyOcrGibberish,
-  rescanPageWithGemini,
+  rescanPageOnDevice,
 } from "../lib/documentExtractor";
-import { PdfOcrScheduler } from "../lib/ocrScheduler";
+import { PdfOcrScheduler, type OcrSchedulerStatus } from "../lib/ocrScheduler";
 import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
 import { useOnlineStatus } from "../lib/usePwa";
-import { exportBookDocument } from "../lib/storage";
-import { dismissVoiceHint, isVoiceHintDismissed } from "../lib/deviceReadiness";
+import {
+  clearOcrCacheForAllBooks,
+  exportBookDocument,
+  getStorageUsageEstimate,
+  type StorageUsageSummary,
+} from "../lib/storage";
+import { t } from "../lib/i18n";
 import {
   formatDurationClock,
   formatMinutesLabel,
@@ -87,6 +99,9 @@ import {
   type ReadingTimerStats,
 } from "../lib/readingTimer";
 import { BrandMark } from "./BrandMark";
+
+type ComplianceTab = "privacy" | "accessibility" | "licenses";
+type SleepStopMode = "off" | "countdown" | "page" | "chapter";
 
 interface ReaderViewProps {
   book: Book;
@@ -99,7 +114,7 @@ interface ReaderViewProps {
   onOpenDeviceSetup?: (focus?: "permissions" | "voices") => void;
 }
 
-const SPEED_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+const SPEED_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 
 function resolveInitialPageIndex(book: Book, initialPageNumber?: number): number {
   if (typeof initialPageNumber === "number" && Number.isFinite(initialPageNumber)) {
@@ -138,13 +153,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [currentPage?.text, book.primaryLanguage]);
 
   const [learningVersion, setLearningVersion] = useState(0);
-  const [teachWordTarget, setTeachWordTarget] = useState("");
   const isOnline = useOnlineStatus();
 
   const ttsPreparedSentences = useMemo(
-    () => preprocessSentencesForTts(parsed.sentences),
+    () =>
+      preprocessSentencesForTts(
+        parsed.sentences,
+        Boolean(settings.stripDiacriticsForSpeech)
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [parsed.sentences, learningVersion]
+    [parsed.sentences, learningVersion, settings.stripDiacriticsForSpeech]
   );
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -152,20 +170,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [activeSentenceIdx, setActiveSentenceIdx] = useState(
     initialPageNumber !== undefined ? 0 : book.lastRead?.sentenceIndex || 0
   );
-  const [activeWordIdx, setActiveWordIdx] = useState(
-    initialPageNumber !== undefined ? 0 : book.lastRead?.wordIndexInSentence || 0
-  );
+  // -1 means no specific word highlighted yet until genuine OS boundary fires
+  const [activeWordIdx, setActiveWordIdx] = useState(-1);
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<DeviceVoiceStatus>(() =>
     inspectDeviceVoices()
   );
 
-  const [ocrStatus, setOcrStatus] = useState({
-    isRunning: false,
+  const [ocrStatus, setOcrStatus] = useState<OcrSchedulerStatus>({
+    totalPages: book.pages.length,
+    donePages: book.pages.filter((p) => !p.isScanned || p.ocrStatus === "done")
+      .length,
+    pendingPages: book.pages.filter(
+      (p) => p.isScanned && p.ocrStatus !== "done"
+    ).length,
+    processingPage: null,
     isPaused: false,
-    completedCount: book.pages.filter((p) => p.ocrStatus === "done").length,
-    totalCount: book.pages.length,
-    errorMessage: null as string | null,
+    isRunning: false,
+    cancelled: false,
+    mode: "local-ocr",
   });
 
   // WPS / Adobe workspace panes
@@ -174,18 +197,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       ? window.innerWidth >= 1024 && book.pages.length > 1
       : false
   );
-  const [leftPaneTab, setLeftPaneTab] = useState<"pages" | "find">("pages");
+  const [leftPaneTab, setLeftPaneTab] = useState<"pages" | "notes" | "find">(
+    "pages"
+  );
   const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [showInspector, setShowInspector] = useState(false);
-  const [inspectorSubPage, setInspectorSubPage] = useState<
-    "main" | "diagnostic" | "learning"
-  >("main");
+  const [showDiagnosticOverlay, setShowDiagnosticOverlay] = useState(false);
+  const [showLearningModal, setShowLearningModal] = useState(false);
+  const [showUrduGuide, setShowUrduGuide] = useState(false);
   const [complianceTab, setComplianceTab] = useState<ComplianceTab | null>(
     null
   );
+  const [storageSummary, setStorageSummary] =
+    useState<StorageUsageSummary | null>(null);
+  const [clearingOcrCache, setClearingOcrCache] = useState(false);
   const [srAnnouncement, setSrAnnouncement] = useState("");
-  const [voiceHintDismissedTick, setVoiceHintDismissedTick] = useState(0);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showBookmarkModal, setShowBookmarkModal] = useState(false);
   const [bookmarkLabelInput, setBookmarkLabelInput] = useState("");
@@ -194,6 +221,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     loadReadingTimerStats()
   );
   const [sessionSeconds, setSessionSeconds] = useState(0);
+  const [sleepStopMode, setSleepStopMode] = useState<SleepStopMode>("off");
   const [countdownRemainingSec, setCountdownRemainingSec] = useState<
     number | null
   >(null);
@@ -202,6 +230,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
   const [pauseAudioOnTimerEnd, setPauseAudioOnTimerEnd] = useState(true);
   const [jumpInput, setJumpInput] = useState(String(currentPageIndex + 1));
+  const [noteInput, setNoteInput] = useState("");
 
   const [editedPages, setEditedPages] = useState<BookPage[]>(book.pages);
   const [editingPageIdx, setEditingPageIdx] = useState(currentPageIndex);
@@ -212,25 +241,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     null
   );
   const [editError, setEditError] = useState<string | null>(null);
-  const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [activeVoiceCategory, setActiveVoiceCategory] = useState<
-    AiVoiceOption["category"]
-  >(() => {
-    const found = ALL_AI_VOICES.find((v) => v.id === settings.studioVoice);
-    return found ? found.category : "Warm & Clear";
-  });
-  const [cloudTtsStatus, setCloudTtsStatus] = useState<{
-    hasGeminiStudio: boolean;
-    hasGoogleCloudTts: boolean;
-  } | null>(null);
-  const [pageAudioSaveState, setPageAudioSaveState] = useState<{
-    saving: boolean;
-    done: number;
-    total: number;
-    finishedMsg: string | null;
-  }>({ saving: false, done: 0, total: 0, finishedMsg: null });
-  const previewAudioRef = useRef<{ stop: () => void } | null>(null);
+  const [dismissedOfflineBanner, setDismissedOfflineBanner] = useState(false);
+  const [dismissedOcrErrorMsg, setDismissedOcrErrorMsg] = useState<
+    string | null
+  >(null);
 
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
   const manualScrollTimerRef = useRef<number | null>(null);
@@ -259,6 +273,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   isPlayingRef.current = isPlaying;
   const pauseOnTimerEndRef = useRef(pauseAudioOnTimerEnd);
   pauseOnTimerEndRef.current = pauseAudioOnTimerEnd;
+  const sleepStopModeRef = useRef<SleepStopMode>(sleepStopMode);
+  sleepStopModeRef.current = sleepStopMode;
   const pendingTimerSecRef = useRef(0);
   const countdownRemainingRef = useRef<number | null>(null);
   const lastActivityRef = useRef(Date.now());
@@ -323,34 +339,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, []);
 
-  // Refresh device voices (async polling helps Android Chrome / PWAs)
+  // Refresh device voices + listen for resume from Android TTS Settings
   useEffect(() => {
     const refreshVoices = () => {
       setVoiceStatus(inspectDeviceVoices());
-      void inspectDeviceVoicesAsync(1100).then((v) => setVoiceStatus(v));
+      void inspectDeviceVoicesAsync(1200).then((v) => setVoiceStatus(v));
     };
     refreshVoices();
+    window.addEventListener("kitabsunoResume", refreshVoices);
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.addEventListener("voiceschanged", refreshVoices);
-      return () => {
+    }
+    return () => {
+      window.removeEventListener("kitabsunoResume", refreshVoices);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.removeEventListener(
           "voiceschanged",
           refreshVoices
         );
-      };
-    }
+      }
+    };
   }, []);
 
-  // Check available server-side cloud TTS providers once
+  // Refresh storage stats when Inspector opens
   useEffect(() => {
-    const statusUrl = resolveApiUrl("/api/tts/status");
-    fetch(statusUrl)
-      .then((r) => (r.ok ? parseJsonResponseSafely(r, "Voice status") : null))
-      .then((data) => {
-        if (data) setCloudTtsStatus(data as { hasGeminiStudio: boolean; hasGoogleCloudTts: boolean; hasBuiltinNeural: boolean });
-      })
-      .catch(() => {});
-  }, []);
+    if (showInspector) {
+      void getStorageUsageEstimate().then(setStorageSummary);
+    }
+  }, [showInspector]);
 
   // Sync pages when opening a different book or jumping to a bookmarked page
   useEffect(() => {
@@ -359,41 +375,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const startPage = resolveInitialPageIndex(book, initialPageNumber);
     setCurrentPageIndex(startPage);
     setEditingPageIdx(startPage);
+    setActiveWordIdx(-1);
     if (initialPageNumber !== undefined) {
       setActiveSentenceIdx(0);
-      setActiveWordIdx(0);
     }
   }, [book.id, initialPageNumber]);
 
-  // Background Priority + Batched OCR Scheduler for scanned PDFs
+  // Background Priority + Queued On-Device OCR Scheduler for scanned PDFs
   useEffect(() => {
     const hasPending = book.pages.some(
-      (p) => p.ocrStatus === "pending" || p.ocrStatus === "processing" || p.ocrStatus === "error"
+      (p) =>
+        p.isScanned &&
+        (p.ocrStatus === "pending" ||
+          p.ocrStatus === "processing" ||
+          p.ocrStatus === "error")
     );
     if (!hasPending && !book.hasStoredPdfBlob) return;
 
-    const scheduler = new PdfOcrScheduler(book, settings.ocrSpeedMode, {
-      onPagesUpdated: (patchMap) => {
-        setLocalPages((prev) =>
-          prev.map((p) =>
-            patchMap.has(p.pageNumber)
-              ? { ...p, ...patchMap.get(p.pageNumber)! }
-              : p
-          )
-        );
-        setEditedPages((prev) =>
-          prev.map((p) =>
-            patchMap.has(p.pageNumber)
-              ? { ...p, ...patchMap.get(p.pageNumber)! }
-              : p
-          )
-        );
+    const scheduler = new PdfOcrScheduler(
+      book,
+      settings.ocrSpeedMode,
+      {
+        onPagesUpdated: (updatedPages) => {
+          setLocalPages(updatedPages);
+          setEditedPages(updatedPages);
+        },
+        onStatusChange: (status) => setOcrStatus(status),
       },
-      onStatusChange: (status) => setOcrStatus(status),
-    });
+      settings.ocrLanguageOverride,
+      settings.autoOcr
+    );
 
     schedulerRef.current = scheduler;
-    void scheduler.initAndStart((book.lastRead?.pageIndex || 0) + 1);
 
     return () => {
       scheduler.dispose();
@@ -405,6 +418,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     schedulerRef.current?.setSpeedMode(settings.ocrSpeedMode);
   }, [settings.ocrSpeedMode]);
+
+  useEffect(() => {
+    schedulerRef.current?.setOcrLanguageOverride(settings.ocrLanguageOverride);
+  }, [settings.ocrLanguageOverride]);
+
+  useEffect(() => {
+    schedulerRef.current?.setAutoOcr(settings.autoOcr);
+  }, [settings.autoOcr]);
 
   // Screen Wake Lock during active playback (mobile-friendly reading)
   useEffect(() => {
@@ -452,14 +473,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [isPlaying, settings.keepScreenAwake]);
 
   // Optional native notification when multi-page OCR completes
-  const prevOcrCompletedRef = useRef<number>(ocrStatus.completedCount);
+  const prevOcrDoneRef = useRef<number>(ocrStatus.donePages);
   useEffect(() => {
-    const prev = prevOcrCompletedRef.current;
-    prevOcrCompletedRef.current = ocrStatus.completedCount;
+    const prev = prevOcrDoneRef.current;
+    prevOcrDoneRef.current = ocrStatus.donePages;
     if (
-      ocrStatus.totalCount > 1 &&
-      prev < ocrStatus.totalCount &&
-      ocrStatus.completedCount === ocrStatus.totalCount &&
+      ocrStatus.totalPages > 1 &&
+      prev < ocrStatus.totalPages &&
+      ocrStatus.donePages === ocrStatus.totalPages &&
       settings.notifyOcrComplete &&
       typeof window !== "undefined" &&
       "Notification" in window &&
@@ -467,7 +488,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     ) {
       try {
         new Notification("KitabSuno OCR Complete", {
-          body: `${book.title} — all ${ocrStatus.totalCount} pages are ready to read offline.`,
+          body: `${book.title} — all ${ocrStatus.totalPages} pages are ready offline.`,
           icon: "/pwa-192x192.png",
         });
       } catch {
@@ -475,67 +496,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
     }
   }, [
-    ocrStatus.completedCount,
-    ocrStatus.totalCount,
+    ocrStatus.donePages,
+    ocrStatus.totalPages,
     settings.notifyOcrComplete,
     book.title,
   ]);
 
-  const missingBookVoiceLang = useMemo<MonolingualCode | null>(() => {
-    void voiceHintDismissedTick;
-    // Built-in App Voice handles Urdu, Arabic, and English automatically — never nag about OS voice packs
-    if (settings.voiceMode !== "device") return null;
-    // Mobile WebViews/browsers often hide the OS voice list even when enabled
-    if (
-      voiceStatus.allVoices.length === 0 &&
-      (voiceStatus.isAndroid || voiceStatus.isIOS)
-    ) {
-      return null;
-    }
-
-    const candidates: MonolingualCode[] = [];
-    const seenLangs = new Set<MonolingualCode>();
-    for (const s of parsed.sentences) {
-      seenLangs.add(s.language);
-    }
-    if (
+  const missingUrduVoice = useMemo(() => {
+    if (voiceStatus.hasUrduVoice) return false;
+    return (
       book.primaryLanguage === "ur" ||
-      seenLangs.has("ur")
-    ) {
-      candidates.push("ur");
-    }
-    if (
-      book.primaryLanguage === "ar" ||
-      seenLangs.has("ar")
-    ) {
-      candidates.push("ar");
-    }
-    if (
-      book.primaryLanguage === "en" ||
-      seenLangs.has("en")
-    ) {
-      candidates.push("en");
-    }
-
-    for (const code of candidates) {
-      const hasVoice =
-        code === "ur"
-          ? voiceStatus.hasUrduVoice
-          : code === "ar"
-            ? voiceStatus.hasArabicVoice
-            : voiceStatus.hasEnglishVoice;
-      if (!hasVoice && !isVoiceHintDismissed(code)) {
-        return code;
-      }
-    }
-    return null;
-  }, [
-    parsed.sentences,
-    book.primaryLanguage,
-    settings.voiceMode,
-    voiceStatus,
-    voiceHintDismissedTick,
-  ]);
+      book.primaryLanguage === "mixed" ||
+      parsed.primaryLanguage === "ur"
+    );
+  }, [voiceStatus.hasUrduVoice, book.primaryLanguage, parsed.primaryLanguage]);
 
   const computeBookProgressPct = (
     pIdx: number,
@@ -546,7 +520,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     let withinPageRatio = 0;
     if (parsed.totalWords > 0 && parsed.sentences.length > 0) {
       const sentence = parsed.sentences[sIdx];
-      const token = sentence?.words[wIdx] || sentence?.words[0];
+      const safeWordIdx = Math.max(0, wIdx);
+      const token = sentence?.words[safeWordIdx] || sentence?.words[0];
       if (token) {
         withinPageRatio = (token.globalWordIndex + 1) / parsed.totalWords;
       }
@@ -558,57 +533,98 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return Math.min(100, rawPct);
   };
 
-  // Initialize HybridTtsController
+  // Initialize HybridTtsController + Media Controls + Background Cursor Persistence
   useEffect(() => {
-    const controller = new HybridTtsController(settings, {
-      onPositionChange: (sIdx, wIdx) => {
-        setActiveSentenceIdx(sIdx);
-        setActiveWordIdx(wIdx);
+    const controller = new HybridTtsController(
+      ttsPreparedSentences,
+      {
+        playbackRate: settings.playbackRate,
+        pitch: settings.pitch,
+        volume: settings.volume,
+        stripDiacriticsForSpeech: Boolean(settings.stripDiacriticsForSpeech),
+        preferredVoices: settings.preferredVoices,
+      },
+      (snapshot) => {
+        setIsPlaying(snapshot.isPlaying);
+        setIsLoadingAudio(snapshot.isBuffering);
+        setActiveSentenceIdx(snapshot.activeSentenceIdx);
+        setActiveWordIdx(snapshot.activeWordIdx);
+        if (snapshot.fallbackNotice) {
+          setNotice(snapshot.fallbackNotice);
+        }
         latestPosRef.current = {
           pageIndex: currentPageIndexRef.current,
-          sentenceIndex: sIdx,
-          wordIndexInSentence: wIdx,
+          sentenceIndex: snapshot.activeSentenceIdx,
+          wordIndexInSentence: snapshot.activeWordIdx,
         };
       },
-      onPlayStateChange: (playing) => setIsPlaying(playing),
-      onLoadingAudioChange: (loading) => setIsLoadingAudio(loading),
-      onNotice: (msg) => setNotice(msg),
-      onFinishedBook: () => {
+      () => {
         const curIdx = currentPageIndexRef.current;
+        const curPageNum = localPagesRef.current[curIdx]?.pageNumber || curIdx + 1;
+
+        if (sleepStopModeRef.current === "page") {
+          setSleepStopMode("off");
+          sleepStopModeRef.current = "off";
+          setNotice(`Sleep timer: stopped at end of Page ${curPageNum}.`);
+          setSrAnnouncement("Playback stopped at end of page.");
+          return;
+        }
+
         const total = localPagesRef.current.length;
         if (curIdx + 1 < total) {
           const nextIdx = curIdx + 1;
+          const nextPageNum = localPagesRef.current[nextIdx]?.pageNumber || nextIdx + 1;
+
+          if (
+            sleepStopModeRef.current === "chapter" &&
+            (book.chapters || []).some((ch) => ch.pageNumber === nextPageNum)
+          ) {
+            setSleepStopMode("off");
+            sleepStopModeRef.current = "off";
+            setNotice(`Sleep timer: stopped at end of chapter (Page ${curPageNum}).`);
+            setSrAnnouncement("Playback stopped at end of chapter.");
+            return;
+          }
+
           pendingAutoPlayPageRef.current = nextIdx;
           setCurrentPageIndex(nextIdx);
           setActiveSentenceIdx(0);
-          setActiveWordIdx(0);
+          setActiveWordIdx(-1);
           deskScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         } else {
           onSaveProgress(book.id, {
             pageIndex: curIdx,
             sentenceIndex: Math.max(0, parsed.sentences.length - 1),
-            wordIndexInSentence: 0,
+            wordIndexInSentence: -1,
             progressPct: 100,
             updatedAt: Date.now(),
           });
         }
-      },
-    });
+      }
+    );
 
-    controller.setSentences(ttsPreparedSentences);
     const safeS = Math.min(
       book.lastRead?.sentenceIndex || 0,
       Math.max(0, ttsPreparedSentences.length - 1)
     );
-    const safeW = book.lastRead?.wordIndexInSentence || 0;
-    controller.setCursorSilently(safeS, safeW);
-
+    controller.setCursorSilently(safeS, -1);
     ttsRef.current = controller;
 
-    return () => {
-      if (progressTimerRef.current !== null) {
-        window.clearTimeout(progressTimerRef.current);
+    const unregisterMedia = registerMediaActionHandler((action) => {
+      if (action === "play") {
+        controller.togglePlayPause();
+      } else if (action === "pause") {
+        controller.pause();
+      } else if (action === "next") {
+        controller.nextSentence();
+      } else if (action === "prev") {
+        controller.prevSentence();
+      } else if (action === "stop") {
+        controller.stop();
       }
+    });
+
+    const flushCursorNow = () => {
       const pos = latestPosRef.current;
       const pct = computeBookProgressPct(
         pos.pageIndex,
@@ -618,19 +634,61 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       onSaveProgress(book.id, {
         pageIndex: pos.pageIndex,
         sentenceIndex: pos.sentenceIndex,
-        wordIndexInSentence: pos.wordIndexInSentence,
+        wordIndexInSentence: Math.max(0, pos.wordIndexInSentence),
         progressPct: pct,
         updatedAt: Date.now(),
       });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushCursorNow();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", flushCursorNow);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", flushCursorNow);
+      unregisterMedia();
+      if (progressTimerRef.current !== null) {
+        window.clearTimeout(progressTimerRef.current);
+      }
+      flushCursorNow();
       controller.dispose();
       ttsRef.current = null;
-      previewAudioRef.current?.stop();
-      previewAudioRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book.id]);
 
-  // Update TTS sentences when page changes or background OCR populates current page
+  // Keep Android foreground media notification synced with play state & page
+  useEffect(() => {
+    const mediaBridge = (
+      window as unknown as {
+        KitabSunoMedia?: {
+          updateState?: (
+            title: string,
+            subtitle: string,
+            isPlaying: boolean
+          ) => void;
+        };
+      }
+    ).KitabSunoMedia;
+    if (mediaBridge && typeof mediaBridge.updateState === "function") {
+      try {
+        mediaBridge.updateState(
+          book.title,
+          `Page ${currentPage?.pageNumber || currentPageIndex + 1} of ${localPages.length}`,
+          isPlaying
+        );
+      } catch {
+        // Ignore bridge call if outside Android
+      }
+    }
+  }, [book.title, currentPage?.pageNumber, currentPageIndex, localPages.length, isPlaying]);
+
+  // Update TTS sentences when page changes or OCR finishes
   useEffect(() => {
     if (!ttsRef.current) return;
     ttsRef.current.setSentences(ttsPreparedSentences);
@@ -653,16 +711,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       currentPage.ocrStatus === "pending" ||
       currentPage.ocrStatus === "error"
     ) {
-      void schedulerRef.current?.prioritizePage(currentPage.pageNumber);
+      schedulerRef.current?.prioritizePage(currentPage.pageNumber);
     }
     setJumpInput(String(currentPageIndex + 1));
-    setPageAudioSaveState({ saving: false, done: 0, total: 0, finishedMsg: null });
-  }, [currentPageIndex, currentPage?.pageNumber, currentPage?.ocrStatus]);
+  }, [book.id, currentPageIndex, currentPage?.pageNumber, currentPage?.ocrStatus]);
 
-  // Update settings live on TTS controller
+  // Update playback rate / pitch / volume / preferred voices live
   useEffect(() => {
-    ttsRef.current?.updateSettings(settings);
-  }, [settings]);
+    ttsRef.current?.updateConfig({
+      playbackRate: settings.playbackRate,
+      pitch: settings.pitch,
+      volume: settings.volume,
+      stripDiacriticsForSpeech: Boolean(settings.stripDiacriticsForSpeech),
+      preferredVoices: settings.preferredVoices,
+    });
+  }, [
+    settings.playbackRate,
+    settings.pitch,
+    settings.volume,
+    settings.stripDiacriticsForSpeech,
+    settings.preferredVoices,
+  ]);
 
   // Debounced progress saving
   useEffect(() => {
@@ -680,7 +749,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       onSaveProgress(targetBookId, {
         pageIndex: currentPageIndex,
         sentenceIndex: activeSentenceIdx,
-        wordIndexInSentence: activeWordIdx,
+        wordIndexInSentence: Math.max(0, activeWordIdx),
         progressPct: pct,
         updatedAt: Date.now(),
       });
@@ -719,23 +788,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [showEditModal, editingPageIdx, editedPages, book.hasStoredPdfBlob]);
 
-  // Smart Auto-Scroll inside Reading Desk
+  // Smart Auto-Scroll inside Reading Desk (falls back cleanly to active sentence when word boundaries aren't emitted)
   const activeWordToken =
-    parsed.sentences[activeSentenceIdx]?.words[activeWordIdx];
+    activeWordIdx >= 0
+      ? parsed.sentences[activeSentenceIdx]?.words[activeWordIdx]
+      : undefined;
   const activeWordId = activeWordToken?.id;
+  const activeSentenceDomId = parsed.sentences[activeSentenceIdx]?.id;
 
   useEffect(() => {
     if (
       !isPlaying ||
       !settings.autoScroll ||
       manualScrollPaused ||
-      !activeWordId
+      (!activeWordId && !activeSentenceDomId)
     ) {
       return;
     }
-    const el = document.querySelector<HTMLElement>(
-      `[data-word-id="${activeWordId}"]`
-    );
+    const el = activeWordId
+      ? document.querySelector<HTMLElement>(`[data-word-id="${activeWordId}"]`)
+      : document.querySelector<HTMLElement>(
+          `[data-sentence-id="${activeSentenceDomId}"]`
+        );
     if (!el) return;
     const desk = deskScrollRef.current;
     if (desk) {
@@ -750,7 +824,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     } else {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-  }, [activeWordId, isPlaying, settings.autoScroll, manualScrollPaused]);
+  }, [
+    activeWordId,
+    activeSentenceDomId,
+    isPlaying,
+    settings.autoScroll,
+    manualScrollPaused,
+  ]);
 
   const handleUserScrollIntent = () => {
     if (!isPlaying || !settings.autoScroll) return;
@@ -765,10 +845,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const handleJumpToCenter = () => {
     setManualScrollPaused(false);
-    if (!activeWordId) return;
-    const el = document.querySelector<HTMLElement>(
-      `[data-word-id="${activeWordId}"]`
-    );
+    const el = activeWordId
+      ? document.querySelector<HTMLElement>(`[data-word-id="${activeWordId}"]`)
+      : activeSentenceDomId
+        ? document.querySelector<HTMLElement>(
+            `[data-sentence-id="${activeSentenceDomId}"]`
+          )
+        : null;
     el?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
@@ -779,8 +862,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     pendingAutoPlayPageRef.current = null;
     setCurrentPageIndex(clamped);
     setActiveSentenceIdx(0);
-    setActiveWordIdx(0);
-    ttsRef.current?.setCursorSilently(0, 0);
+    setActiveWordIdx(-1);
+    ttsRef.current?.setCursorSilently(0, -1);
     deskScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -976,16 +1059,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         .map((p) => p.text)
         .join("\n");
       const rescanHint =
-        cleanSample.trim().length >= 40
-          ? detectLanguage(cleanSample, book.primaryLanguage)
-          : book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
-            ? book.primaryLanguage
-            : "mixed";
-      const res = await rescanPageWithGemini(
-        previewUrl,
-        page.pageNumber,
-        rescanHint
-      );
+        settings.ocrLanguageOverride && settings.ocrLanguageOverride !== "auto"
+          ? settings.ocrLanguageOverride
+          : cleanSample.trim().length >= 40
+            ? detectLanguage(cleanSample, book.primaryLanguage)
+            : book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
+              ? book.primaryLanguage
+              : "mixed";
+      const res = await rescanPageOnDevice(previewUrl, rescanHint);
       setEditedPages((prev) =>
         prev.map((p, idx) =>
           idx === pageIdx
@@ -1000,7 +1081,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       );
     } catch (err) {
       setEditError(
-        err instanceof Error ? err.message : "Could not re-scan page."
+        err instanceof Error ? err.message : "Could not re-scan page locally."
       );
     } finally {
       setRescanningPageIdx(null);
@@ -1021,14 +1102,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (totalLearned > 0) {
       setLearningVersion((v) => v + 1);
       setNotice(
-        `Self-Learning AI learned ${totalLearned} word fix${
-          totalLearned === 1 ? "" : "es"
-        } from your edits and will apply them on future pages.`
+        `Saved ${totalLearned} OCR word correction${
+          totalLearned === 1 ? "" : "s"
+        } locally.`
       );
     }
 
     setLocalPages(editedPages);
-    schedulerRef.current?.syncPages(editedPages);
+    schedulerRef.current?.syncBookPages(editedPages);
     const previewText = editedPages
       .filter((p) => p.text)
       .slice(0, 5)
@@ -1045,6 +1126,84 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
     await onUpdateBook(updatedBook);
     setShowEditModal(false);
+  };
+
+  const handleToggleSentenceHighlight = async (
+    sentence: SentenceChunk,
+    color: "yellow" | "green" | "blue"
+  ) => {
+    const existing = book.highlights || [];
+    const match = existing.find(
+      (h) =>
+        h.pageNumber === currentPageNum &&
+        h.sentenceIndex === sentence.sentenceIndex
+    );
+    let nextHighlights: BookHighlight[];
+    if (match && match.color === color) {
+      nextHighlights = existing.filter((h) => h.id !== match.id);
+    } else if (match) {
+      nextHighlights = existing.map((h) =>
+        h.id === match.id ? { ...h, color } : h
+      );
+    } else {
+      nextHighlights = [
+        ...existing,
+        {
+          id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          pageNumber: currentPageNum,
+          sentenceIndex: sentence.sentenceIndex,
+          text: sentence.text.slice(0, 180),
+          color,
+          createdAt: Date.now(),
+        },
+      ];
+    }
+    await onUpdateBook({
+      ...book,
+      pages: localPagesRef.current,
+      highlights: nextHighlights,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleSavePageNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = noteInput.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    const newNote: BookNote = {
+      id: `note-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      pageNumber: currentPageNum,
+      text: trimmed,
+      excerpt: activeSentence?.text.slice(0, 120),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await onUpdateBook({
+      ...book,
+      pages: localPagesRef.current,
+      notes: [newNote, ...(book.notes || [])],
+      updatedAt: now,
+    });
+    setNoteInput("");
+  };
+
+  const handleDeletePageNote = async (noteId: string) => {
+    await onUpdateBook({
+      ...book,
+      pages: localPagesRef.current,
+      notes: (book.notes || []).filter((n) => n.id !== noteId),
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleDeleteHighlight = async (hlId: string) => {
+    await onUpdateBook({
+      ...book,
+      pages: localPagesRef.current,
+      highlights: (book.highlights || []).filter((h) => h.id !== hlId),
+      updatedAt: Date.now(),
+    });
   };
 
   const findResults = useMemo(() => {
@@ -1087,18 +1246,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
 
   const getParagraphFontClass = (lang: string, dir: "rtl" | "ltr") => {
-    if (
-      lang === "ur" ||
-      (lang === "mixed" && dir === "rtl" && book.primaryLanguage === "ur")
-    ) {
+    if (lang === "ur") {
       return settings.urduFont === "nastaliq"
         ? "font-urdu-nastaliq"
         : "font-arabic-naskh";
     }
-    if (lang === "ar" || (lang === "mixed" && dir === "rtl")) {
+    if (lang === "ar") {
       return "font-arabic-naskh";
     }
+    if (lang === "mixed") {
+      return dir === "rtl" ? "font-arabic-naskh" : "font-prose-en";
+    }
     return "font-prose-en";
+  };
+
+  const getWordFontClass = (scriptTag?: MonolingualCode) => {
+    if (scriptTag === "ur") {
+      return settings.urduFont === "nastaliq"
+        ? "font-urdu-nastaliq"
+        : "font-arabic-naskh";
+    }
+    if (scriptTag === "ar") {
+      return "font-arabic-naskh";
+    }
+    if (scriptTag === "en") {
+      return "font-prose-en";
+    }
+    return "";
   };
 
   const isCurrentPageLoadingOcr =
@@ -1106,7 +1280,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     currentPage?.ocrStatus === "processing";
 
   const hasPendingBackgroundOcr =
-    ocrStatus.totalCount > 1 && ocrStatus.completedCount < ocrStatus.totalCount;
+    ocrStatus.totalPages > 1 && ocrStatus.donePages < ocrStatus.totalPages;
 
   const hasOriginalVisual = Boolean(
     book.hasStoredPdfBlob || currentPage?.imageDataUrl
@@ -1141,838 +1315,639 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const inspectorBody = (
     <div className="space-y-5">
-      {inspectorSubPage === "diagnostic" ? (
-        <VoiceDiagnosticView
-          settings={settings}
-          onUpdateSettings={onUpdateSettings}
-          onBack={() => setInspectorSubPage("main")}
-        />
-      ) : inspectorSubPage === "learning" ? (
-        <SelfLearningPanel
-          prefilledWord={teachWordTarget}
-          onBack={() => setInspectorSubPage("main")}
-          onRulesChanged={() => setLearningVersion((v) => v + 1)}
-        />
-      ) : (
-        <>
-          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-            <h2 className="text-base font-semibold">Reader & Voice Inspector</h2>
-            <button
-              type="button"
-              onClick={() => {
-                setShowInspector(false);
-                setInspectorSubPage("main");
-              }}
-              aria-label="Close inspector"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+        <h2 className="text-base font-semibold">Reader &amp; Voice Inspector</h2>
+        <button
+          type="button"
+          onClick={() => setShowInspector(false)}
+          aria-label="Close inspector"
+          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+      {/* Theme & App UI Language */}
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+          {(["light", "dark", "sepia"] as ThemeMode[]).map((mode) => (
             <button
+              key={mode}
               type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  ...settings,
-                  theme: settings.theme === "dark" ? "light" : "dark",
-                })
-              }
-              className="min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-medium"
-            >
-              <span>{settings.theme === "dark" ? "Dark Mode" : "Light Mode"}</span>
-              {settings.theme === "dark" ? (
-                <Moon className="w-4 h-4 text-teal-400" />
-              ) : (
-                <Sun className="w-4 h-4 text-amber-600" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  ...settings,
-                  autoScroll: !settings.autoScroll,
-                })
-              }
-              className={`min-h-[44px] px-3 rounded-lg border flex items-center justify-between text-xs font-medium ${
-                settings.autoScroll
-                  ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
-                  : "border-slate-200 dark:border-slate-700"
+              onClick={() => onUpdateSettings({ ...settings, theme: mode })}
+              className={`min-h-[36px] rounded-md text-xs font-medium capitalize transition-colors flex items-center justify-center gap-1 ${
+                settings.theme === mode
+                  ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white font-semibold"
+                  : "text-slate-600 dark:text-slate-400"
               }`}
             >
-              <span>Auto-Scroll</span>
-              {settings.autoScroll && <Check className="w-4 h-4" />}
+              {mode === "dark" ? (
+                <Moon className="w-3.5 h-3.5" />
+              ) : mode === "light" ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : (
+                <BookOpen className="w-3.5 h-3.5" />
+              )}
+              <span>{mode}</span>
             </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+            {(["en", "ur"] as UiLanguage[]).map((langOpt) => (
+              <button
+                key={langOpt}
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, uiLanguage: langOpt })
+                }
+                className={`min-h-[34px] rounded-md text-xs font-semibold ${
+                  settings.uiLanguage === langOpt
+                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}
+              >
+                {langOpt === "ur" ? "اردو UI" : "English"}
+              </button>
+            ))}
           </div>
 
-          {/* Font Size */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-700 dark:text-slate-300">
-                Reader Text Size
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                autoScroll: !settings.autoScroll,
+              })
+            }
+            className={`min-h-[42px] px-3 rounded-lg border flex items-center justify-between text-xs font-medium ${
+              settings.autoScroll
+                ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
+                : "border-slate-200 dark:border-slate-700"
+            }`}
+          >
+            <span>Auto-Scroll</span>
+            {settings.autoScroll && <Check className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Font Size */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold text-slate-700 dark:text-slate-300">
+            {t(settings.uiLanguage, "fontSize")}
+          </span>
+          <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+            {settings.fontSize}px
+          </span>
+        </div>
+        <input
+          type="range"
+          min={16}
+          max={30}
+          step={1}
+          value={settings.fontSize}
+          onChange={(e) =>
+            onUpdateSettings({
+              ...settings,
+              fontSize: Number(e.target.value),
+            })
+          }
+          className="w-full accent-teal-700 dark:accent-teal-400"
+        />
+      </div>
+
+      {/* Urdu Font Selection */}
+      <div className="space-y-1.5">
+        <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          Urdu Script Face
+        </span>
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({ ...settings, urduFont: "nastaliq" })
+            }
+            className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+              settings.urduFont === "nastaliq"
+                ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                : "text-slate-600 dark:text-slate-400"
+            }`}
+          >
+            نستعلیق · Nastaliq
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({ ...settings, urduFont: "naskh" })
+            }
+            className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
+              settings.urduFont === "naskh"
+                ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                : "text-slate-600 dark:text-slate-400"
+            }`}
+          >
+            نسخ · Naskh
+          </button>
+        </div>
+      </div>
+
+      {/* Accessibility Surface, Line Spacing & Page Width */}
+      <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+        <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          Accessibility &amp; Reading Surface
+        </span>
+
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+          {(
+            [
+              { id: "standard", label: "Paper" },
+              { id: "sepia", label: "Sepia" },
+              { id: "high-contrast", label: "AAA" },
+            ] as Array<{ id: ReadingSurfaceMode; label: string }>
+          ).map((surf) => (
+            <button
+              key={surf.id}
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ ...settings, readingSurface: surf.id })
+              }
+              className={`min-h-[34px] rounded-md text-xs font-medium transition-colors ${
+                (settings.readingSurface || "standard") === surf.id
+                  ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
+                  : "text-slate-600 dark:text-slate-400"
+              }`}
+            >
+              {surf.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              {t(settings.uiLanguage, "lineSpacing")}
+            </label>
+            <select
+              value={settings.lineSpacing || "comfortable"}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  lineSpacing: e.target.value as LineSpacingMode,
+                })
+              }
+              className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+            >
+              <option value="compact">Compact</option>
+              <option value="comfortable">Comfortable</option>
+              <option value="relaxed">Relaxed (WCAG)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              Page Width
+            </label>
+            <select
+              value={settings.pageWidth || "standard"}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  pageWidth: e.target.value as PageWidthMode,
+                })
+              }
+              className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+            >
+              <option value="narrow">Narrow (60ch)</option>
+              <option value="standard">Standard</option>
+              <option value="wide">Wide</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(settings.dyslexiaFriendly)}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                dyslexiaFriendly: !settings.dyslexiaFriendly,
+              })
+            }
+            className={`min-h-[38px] px-2.5 rounded-lg border flex items-center justify-between text-xs font-medium ${
+              settings.dyslexiaFriendly
+                ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
+                : "border-slate-200 dark:border-slate-700"
+            }`}
+          >
+            <span>Dyslexia Space</span>
+            {settings.dyslexiaFriendly && <Check className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(settings.focusRuler)}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                focusRuler: !settings.focusRuler,
+              })
+            }
+            className={`min-h-[38px] px-2.5 rounded-lg border flex items-center justify-between text-xs font-medium ${
+              settings.focusRuler
+                ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
+                : "border-slate-200 dark:border-slate-700"
+            }`}
+          >
+            <span>Focus Guide</span>
+            {settings.focusRuler && <Check className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* On-Device OCR Options */}
+      <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+        <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          On-Device Offline OCR
+        </span>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              {t(settings.uiLanguage, "ocrLanguage")}
+            </label>
+            <select
+              value={settings.ocrLanguageOverride || "auto"}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  ocrLanguageOverride: e.target.value as OcrLanguageOverride,
+                })
+              }
+              className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+            >
+              <option value="auto">Auto-Detect</option>
+              <option value="ur">Urdu (اردو)</option>
+              <option value="ar">Arabic (العربية)</option>
+              <option value="en">English</option>
+              <option value="mixed">Mixed (UR+AR+EN)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              OCR Accuracy
+            </label>
+            <select
+              value={settings.ocrSpeedMode}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  ocrSpeedMode: e.target.value as "fast" | "accurate",
+                })
+              }
+              className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+            >
+              <option value="fast">Fast Scan</option>
+              <option value="accurate">High Detail (2.6x)</option>
+            </select>
+          </div>
+        </div>
+
+        <label className="flex items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+          <span>{t(settings.uiLanguage, "autoOcr")}</span>
+          <input
+            type="checkbox"
+            checked={settings.autoOcr}
+            onChange={(e) =>
+              onUpdateSettings({ ...settings, autoOcr: e.target.checked })
+            }
+            className="w-4 h-4 accent-teal-700"
+          />
+        </label>
+      </div>
+
+      {/* Native On-Device TTS Voice Picker, Pitch, Speed & Volume */}
+      <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            {t(settings.uiLanguage, "voicePicker")} (Offline)
+          </span>
+          <button
+            type="button"
+            onClick={() => openDeviceTtsSettings()}
+            className="text-[11px] font-semibold text-teal-700 dark:text-[#E5F463] flex items-center gap-1 hover:underline"
+          >
+            <ExternalLink className="w-3 h-3" />
+            <span>Android TTS Settings</span>
+          </button>
+        </div>
+
+        {missingUrduVoice && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 space-y-2 text-xs">
+            <p className="font-semibold text-amber-900 dark:text-amber-200">
+              {t(settings.uiLanguage, "urduVoiceMissingTitle")}
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowUrduGuide(true)}
+              className="min-h-[34px] px-3 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold"
+            >
+              Install Free Urdu Voice Guide
+            </button>
+          </div>
+        )}
+
+        {/* Speed, Pitch & Volume Sliders */}
+        <div className="space-y-2.5">
+          <div>
+            <div className="flex items-center justify-between text-xs mb-1">
+              <span className="text-slate-600 dark:text-slate-400">
+                {t(settings.uiLanguage, "speed")}
               </span>
-              <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                {settings.fontSize}px
+              <span className="font-mono-tabular font-semibold">
+                {settings.playbackRate.toFixed(2)}x
               </span>
             </div>
             <input
               type="range"
-              min={16}
-              max={30}
-              step={1}
-              value={settings.fontSize}
+              min={0.5}
+              max={3.0}
+              step={0.05}
+              value={settings.playbackRate}
               onChange={(e) =>
                 onUpdateSettings({
                   ...settings,
-                  fontSize: Number(e.target.value),
+                  playbackRate: Number(e.target.value),
                 })
               }
               className="w-full accent-teal-700 dark:accent-teal-400"
             />
           </div>
 
-          {/* Urdu Font Selection */}
-          <div className="space-y-1.5">
-            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Urdu Script Face
-            </span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, urduFont: "nastaliq" })
-                }
-                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
-                  settings.urduFont === "nastaliq"
-                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                    : "text-slate-600 dark:text-slate-400"
-                }`}
-              >
-                نستعلیق · Nastaliq
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, urduFont: "naskh" })
-                }
-                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
-                  settings.urduFont === "naskh"
-                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                    : "text-slate-600 dark:text-slate-400"
-                }`}
-              >
-                نسخ · Naskh
-              </button>
-            </div>
-          </div>
-
-          {/* Accessibility Surface, Line Spacing & Page Width */}
-          <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Accessibility &amp; Reading Surface
-            </span>
-
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-              {(
-                [
-                  { id: "standard", label: "Paper" },
-                  { id: "sepia", label: "Sepia" },
-                  { id: "high-contrast", label: "AAA" },
-                ] as Array<{ id: ReadingSurfaceMode; label: string }>
-              ).map((surf) => (
-                <button
-                  key={surf.id}
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, readingSurface: surf.id })
-                  }
-                  className={`min-h-[34px] rounded-md text-xs font-medium transition-colors ${
-                    (settings.readingSurface || "standard") === surf.id
-                      ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  {surf.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Line Spacing
-                </label>
-                <select
-                  value={settings.lineSpacing || "comfortable"}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      lineSpacing: e.target.value as LineSpacingMode,
-                    })
-                  }
-                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
-                >
-                  <option value="compact">Compact</option>
-                  <option value="comfortable">Comfortable</option>
-                  <option value="relaxed">Relaxed (WCAG)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Page Width
-                </label>
-                <select
-                  value={settings.pageWidth || "standard"}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      pageWidth: e.target.value as PageWidthMode,
-                    })
-                  }
-                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
-                >
-                  <option value="narrow">Narrow (60ch)</option>
-                  <option value="standard">Standard</option>
-                  <option value="wide">Wide</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={Boolean(settings.dyslexiaFriendly)}
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    dyslexiaFriendly: !settings.dyslexiaFriendly,
-                  })
-                }
-                className={`min-h-[38px] px-2.5 rounded-lg border flex items-center justify-between text-xs font-medium ${
-                  settings.dyslexiaFriendly
-                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
-                    : "border-slate-200 dark:border-slate-700"
-                }`}
-              >
-                <span>Dyslexia Space</span>
-                {settings.dyslexiaFriendly && <Check className="w-3.5 h-3.5" />}
-              </button>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={Boolean(settings.focusRuler)}
-                onClick={() =>
-                  onUpdateSettings({
-                    ...settings,
-                    focusRuler: !settings.focusRuler,
-                  })
-                }
-                className={`min-h-[38px] px-2.5 rounded-lg border flex items-center justify-between text-xs font-medium ${
-                  settings.focusRuler
-                    ? "border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300"
-                    : "border-slate-200 dark:border-slate-700"
-                }`}
-              >
-                <span>Focus Guide</span>
-                {settings.focusRuler && <Check className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          {/* OCR Speed vs Accuracy */}
-          <div className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Scanned PDF OCR Engine
-            </span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, ocrSpeedMode: "fast" })
-                }
-                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
-                  settings.ocrSpeedMode === "fast"
-                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                    : "text-slate-600 dark:text-slate-400"
-                }`}
-              >
-                Fast Batch
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, ocrSpeedMode: "accurate" })
-                }
-                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
-                  settings.ocrSpeedMode === "accurate"
-                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                    : "text-slate-600 dark:text-slate-400"
-                }`}
-              >
-                Strict Nastaliq
-              </button>
-            </div>
-          </div>
-
-          {/* Voice Engine Switch */}
-          <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Read-Aloud Voice Engine
-            </span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, voiceMode: "studio" })
-                }
-                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
-                  settings.voiceMode === "studio"
-                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                    : "text-slate-600 dark:text-slate-400"
-                }`}
-              >
-                App Voice (Built-in)
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, voiceMode: "device" })
-                }
-                className={`min-h-[38px] rounded-md text-xs font-medium transition-colors ${
-                  settings.voiceMode === "device"
-                    ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                    : "text-slate-600 dark:text-slate-400"
-                }`}
-              >
-                Device OS Voice
-              </button>
-            </div>
-
-            {settings.voiceMode === "studio" ? (
-              <div className="space-y-3">
-                {/* 1-Tap Save Current Page Audio for Offline Listening */}
-                <div className="rounded-xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/25 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-teal-950 dark:text-teal-200">
-                      Built-in App Voice Offline Cache
-                    </div>
-                    <button
-                      type="button"
-                      disabled={
-                        pageAudioSaveState.saving ||
-                        !isOnline ||
-                        settings.strictLocalPrivacy ||
-                        ttsPreparedSentences.length === 0
-                      }
-                      onClick={async () => {
-                        if (!ttsRef.current) return;
-                        setPageAudioSaveState({
-                          saving: true,
-                          done: 0,
-                          total: ttsPreparedSentences.length,
-                          finishedMsg: null,
-                        });
-                        const res = await ttsRef.current.prefetchSentences(
-                          ttsPreparedSentences,
-                          (done, total) => {
-                            setPageAudioSaveState({
-                              saving: true,
-                              done,
-                              total,
-                              finishedMsg: null,
-                            });
-                          }
-                        );
-                        setPageAudioSaveState({
-                          saving: false,
-                          done: res.cached,
-                          total: res.total,
-                          finishedMsg:
-                            res.cached === res.total
-                              ? `Saved all ${res.cached} lines of this page for offline listening.`
-                              : `Saved ${res.cached}/${res.total} lines offline.`,
-                        });
-                      }}
-                      className="min-h-[32px] px-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>
-                        {pageAudioSaveState.saving
-                          ? `Saving ${pageAudioSaveState.done}/${pageAudioSaveState.total}...`
-                          : "Save Page Offline"}
-                      </span>
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-teal-900/80 dark:text-teal-300/90 leading-relaxed">
-                    {pageAudioSaveState.finishedMsg ||
-                      "Saves this page's built-in Urdu/Arabic/English voice on your phone so it plays even without internet or Android TTS packs."}
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <span className="block text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Voice Engine
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(
-                      [
-                        { id: "auto", label: "Auto Best", sub: "Fast Built-in" },
-                        {
-                          id: "neural",
-                          label: "Built-in Neural",
-                          sub: "ur-PK / ar-SA",
-                        },
-                        {
-                          id: "gemini",
-                          label: "Gemini AI",
-                          sub: "30 voices",
-                        },
-                        {
-                          id: "google_cloud",
-                          label: "Google Cloud",
-                          sub: "WaveNet/Neural2",
-                        },
-                      ] as Array<{
-                        id: CloudTtsProvider;
-                        label: string;
-                        sub: string;
-                      }>
-                    ).map((opt) => {
-                      const active =
-                        (settings.cloudTtsProvider || "auto") === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() =>
-                            onUpdateSettings({
-                              ...settings,
-                              cloudTtsProvider: opt.id,
-                            })
-                          }
-                          className={`min-h-[42px] px-2.5 py-1.5 rounded-lg border text-left transition-colors ${
-                            active
-                              ? "border-teal-600 bg-teal-50/80 dark:bg-teal-950/35 text-slate-900 dark:text-white"
-                              : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1117] text-slate-700 dark:text-slate-300"
-                          }`}
-                        >
-                          <div className="text-xs font-semibold">{opt.label}</div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {opt.sub}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {settings.cloudTtsProvider === "google_cloud" &&
-                    cloudTtsStatus &&
-                    !cloudTtsStatus.hasGoogleCloudTts && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Built-in Neural handles playback automatically when Google Cloud key is not configured.
-                      </p>
-                    )}
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                      AI Narrator Voice
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isPreviewingVoice}
-                      onClick={async () => {
-                        setPreviewError(null);
-                        setIsPreviewingVoice(true);
-                        try {
-                          previewAudioRef.current?.stop();
-                          const handle = await previewAiVoice(
-                            settings.studioVoice,
-                            settings.cloudTtsProvider || "auto"
-                          );
-                          previewAudioRef.current = handle;
-                        } catch (err) {
-                          setPreviewError(
-                            err instanceof Error
-                              ? err.message
-                              : "Voice preview failed."
-                          );
-                        } finally {
-                          setIsPreviewingVoice(false);
-                        }
-                      }}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                    >
-                      {isPreviewingVoice ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Volume2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Test {settings.studioVoice}</span>
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-                    {(
-                      [
-                        "Warm & Clear",
-                        "Deep & Calm",
-                        "Bright & Lively",
-                        "Soft & Gentle",
-                      ] as const
-                    ).map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setActiveVoiceCategory(cat)}
-                        className={`min-h-[32px] px-2 rounded-md text-[11px] font-medium transition-colors ${
-                          activeVoiceCategory === cat
-                            ? "bg-white dark:bg-slate-900 shadow-xs text-slate-900 dark:text-white"
-                            : "text-slate-600 dark:text-slate-400"
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto desk-scroll pr-0.5">
-                    {ALL_AI_VOICES.filter(
-                      (v) => v.category === activeVoiceCategory
-                    ).map((v) => {
-                      const selected = settings.studioVoice === v.id;
-                      return (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() =>
-                            onUpdateSettings({
-                              ...settings,
-                              studioVoice: v.id,
-                            })
-                          }
-                          className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-colors flex items-center justify-between gap-1.5 ${
-                            selected
-                              ? "border-teal-600 bg-teal-50/80 dark:bg-teal-950/35 text-slate-900 dark:text-white"
-                              : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1117] text-slate-800 dark:text-slate-200"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold truncate">
-                              {v.name}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {v.tone}
-                            </div>
-                          </div>
-                          {selected && (
-                            <Check className="w-3.5 h-3.5 shrink-0 text-teal-700 dark:text-teal-400" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {previewError && (
-                    <p className="text-xs text-red-600 dark:text-red-400">
-                      {previewError}
-                    </p>
-                  )}
-                </div>
-
-                {/* Per-Language AI Overrides */}
-                <div className="space-y-2 pt-1">
-                  {(
-                    [
-                      { code: "ur", label: "Urdu AI Voice" },
-                      { code: "ar", label: "Arabic AI Voice" },
-                      { code: "en", label: "English AI Voice" },
-                    ] as const
-                  ).map((langItem) => (
-                    <div key={langItem.code}>
-                      <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                        {langItem.label}
-                      </label>
-                      <select
-                        value={
-                          settings.preferredAiVoices?.[langItem.code] || ""
-                        }
-                        onChange={(e) =>
-                          onUpdateSettings({
-                            ...settings,
-                            preferredAiVoices: {
-                              ...(settings.preferredAiVoices || {}),
-                              [langItem.code]: e.target.value || undefined,
-                            },
-                          })
-                        }
-                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
-                      >
-                        <option value="">Default ({settings.studioVoice})</option>
-                        {ALL_AI_VOICES.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name} ({v.tone})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      Device OS Voice Status
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({ ...settings, voiceMode: "studio" })
-                      }
-                      className="text-[11px] font-semibold text-teal-700 dark:text-[#E5F463] hover:underline"
-                    >
-                      Use App Voice Instead
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <div className="text-slate-500 dark:text-slate-400">
-                        Urdu
-                      </div>
-                      <div
-                        className={`font-medium font-mono-tabular ${
-                          voiceStatus.hasUrduVoice ||
-                          (voiceStatus.allVoices.length === 0 &&
-                            (voiceStatus.isAndroid || voiceStatus.isIOS))
-                            ? "text-teal-700 dark:text-teal-400"
-                            : "text-amber-700 dark:text-amber-400"
-                        }`}
-                      >
-                        {voiceStatus.hasUrduVoice
-                          ? `${voiceStatus.urVoices.length} ready`
-                          : voiceStatus.allVoices.length === 0 &&
-                              (voiceStatus.isAndroid || voiceStatus.isIOS)
-                            ? "Auto (OS)"
-                            : "Not listed"}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-500 dark:text-slate-400">
-                        Arabic
-                      </div>
-                      <div
-                        className={`font-medium font-mono-tabular ${
-                          voiceStatus.hasArabicVoice ||
-                          (voiceStatus.allVoices.length === 0 &&
-                            (voiceStatus.isAndroid || voiceStatus.isIOS))
-                            ? "text-teal-700 dark:text-teal-400"
-                            : "text-amber-700 dark:text-amber-400"
-                        }`}
-                      >
-                        {voiceStatus.hasArabicVoice
-                          ? `${voiceStatus.arVoices.length} ready`
-                          : voiceStatus.allVoices.length === 0 &&
-                              (voiceStatus.isAndroid || voiceStatus.isIOS)
-                            ? "Auto (OS)"
-                            : "Not listed"}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-500 dark:text-slate-400">
-                        English
-                      </div>
-                      <div
-                        className={`font-medium font-mono-tabular ${
-                          voiceStatus.hasEnglishVoice ||
-                          (voiceStatus.allVoices.length === 0 &&
-                            (voiceStatus.isAndroid || voiceStatus.isIOS))
-                            ? "text-teal-700 dark:text-teal-400"
-                            : "text-amber-700 dark:text-amber-400"
-                        }`}
-                      >
-                        {voiceStatus.hasEnglishVoice
-                          ? `${voiceStatus.enVoices.length} ready`
-                          : voiceStatus.allVoices.length === 0 &&
-                              (voiceStatus.isAndroid || voiceStatus.isIOS)
-                            ? "Auto (OS)"
-                            : "Not listed"}
-                      </div>
-                    </div>
-                  </div>
-                  {voiceStatus.allVoices.length === 0 &&
-                    (voiceStatus.isAndroid || voiceStatus.isIOS) && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
-                        Mobile browsers often hide installed OS voices from apps. Switch to{" "}
-                        <strong>App Voice (Built-in)</strong> above for instant Urdu, Arabic &amp; English without phone settings.
-                      </p>
-                    )}
-                </div>
-
-                {(
-                  [
-                    { code: "ur", label: "Urdu OS Voice", list: voiceStatus.urVoices },
-                    { code: "ar", label: "Arabic OS Voice", list: voiceStatus.arVoices },
-                    { code: "en", label: "English OS Voice", list: voiceStatus.enVoices },
-                  ] as const
-                ).map(
-                  (group) =>
-                    group.list.length > 0 && (
-                      <div key={group.code}>
-                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                          {group.label}
-                        </label>
-                        <select
-                          value={settings.preferredVoices[group.code] || ""}
-                          onChange={(e) =>
-                            onUpdateSettings({
-                              ...settings,
-                              preferredVoices: {
-                                ...settings.preferredVoices,
-                                [group.code]: e.target.value || undefined,
-                              },
-                            })
-                          }
-                          className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
-                        >
-                          <option value="">Automatic Best Match</option>
-                          {group.list.map((v) => (
-                            <option key={v.name} value={v.name}>
-                              {v.name} ({v.lang})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )
-                )}
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowInspector(false);
-                  setEditingPageIdx(currentPageIndex);
-                  setShowEditModal(true);
-                }}
-                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Edit3 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                  <span>Edit Text &amp; Re-scan OCR</span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeWordToken?.text) {
-                    setTeachWordTarget(activeWordToken.text);
-                  }
-                  setInspectorSubPage("learning");
-                }}
-                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Brain className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                  <span>Self-Learning &amp; Pronunciation</span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setInspectorSubPage("diagnostic")}
-                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Stethoscope className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                  <span>Voice Diagnostic & Check</span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setComplianceTab("privacy")}
-                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                  <span>Compliance, Privacy &amp; Shortcuts</span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              </button>
-
-              {onOpenDeviceSetup && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowInspector(false);
-                    onOpenDeviceSetup("permissions");
-                  }}
-                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
-                >
-                  <span className="flex items-center gap-2">
-                    <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                    <span>Device Setup &amp; Voice Packs</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-slate-400" />
-                </button>
-              )}
-            </div>
-
-            {/* Export Clean UTF-8 Book Text */}
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Export Extracted Text (UTF-8)
+          <div>
+            <div className="flex items-center justify-between text-xs mb-1">
+              <span className="text-slate-600 dark:text-slate-400">
+                {t(settings.uiLanguage, "pitch")}
               </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportBookDocument({ ...book, pages: localPages }, "txt")
-                  }
-                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export .TXT</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportBookDocument({ ...book, pages: localPages }, "md")
-                  }
-                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export .MD</span>
-                </button>
-              </div>
+              <span className="font-mono-tabular font-semibold">
+                {settings.pitch.toFixed(2)}
+              </span>
             </div>
+            <input
+              type="range"
+              min={0.5}
+              max={2.0}
+              step={0.05}
+              value={settings.pitch}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  pitch: Number(e.target.value),
+                })
+              }
+              className="w-full accent-teal-700 dark:accent-teal-400"
+            />
           </div>
-        </>
-      )}
+
+          <div>
+            <div className="flex items-center justify-between text-xs mb-1">
+              <span className="text-slate-600 dark:text-slate-400">
+                {t(settings.uiLanguage, "volume")}
+              </span>
+              <span className="font-mono-tabular font-semibold">
+                {Math.round(settings.volume * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.volume}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  volume: Number(e.target.value),
+                })
+              }
+              className="w-full accent-teal-700 dark:accent-teal-400"
+            />
+          </div>
+        </div>
+
+        <label className="flex items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+          <span>{t(settings.uiLanguage, "stripDiacritics")}</span>
+          <input
+            type="checkbox"
+            checked={Boolean(settings.stripDiacriticsForSpeech)}
+            onChange={(e) =>
+              onUpdateSettings({
+                ...settings,
+                stripDiacriticsForSpeech: e.target.checked,
+              })
+            }
+            className="w-4 h-4 accent-teal-700"
+          />
+        </label>
+
+        {/* Grouped Voice Dropdowns (Urdu First) */}
+        {(
+          [
+            {
+              code: "ur" as const,
+              label: "Urdu Voice (ur-PK first)",
+              list: voiceStatus.urVoices,
+            },
+            {
+              code: "ar" as const,
+              label: "Arabic Voice",
+              list: voiceStatus.arVoices,
+            },
+            {
+              code: "en" as const,
+              label: "English Voice",
+              list: voiceStatus.enVoices,
+            },
+          ] as const
+        ).map(
+          (group) =>
+            group.list.length > 0 && (
+              <div key={group.code}>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                  {group.label}
+                </label>
+                <select
+                  value={settings.preferredVoices[group.code] || ""}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      preferredVoices: {
+                        ...settings.preferredVoices,
+                        [group.code]: e.target.value || undefined,
+                      },
+                    })
+                  }
+                  className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-xs"
+                >
+                  <option value="">Automatic Best Match</option>
+                  {group.list.map((v) => (
+                    <option key={v.name} value={v.name}>
+                      {v.name} ({v.lang}){v.isLocal ? " · Offline" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )
+        )}
+      </div>
+
+      {/* Tool Buttons */}
+      <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => {
+            setShowInspector(false);
+            setEditingPageIdx(currentPageIndex);
+            setShowEditModal(true);
+          }}
+          className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Edit3 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>Edit Text &amp; Re-scan OCR</span>
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowLearningModal(true)}
+          className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Brain className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>{t(settings.uiLanguage, "pronunciationDict")}</span>
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowDiagnosticOverlay(true)}
+          className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Stethoscope className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>Voice Diagnostic &amp; Check</span>
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setComplianceTab("privacy")}
+          className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>Privacy, Storage &amp; Licenses</span>
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        {onOpenDeviceSetup && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowInspector(false);
+              onOpenDeviceSetup("permissions");
+            }}
+            className="w-full min-h-[42px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+              <span>Device Setup &amp; Permissions</span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </button>
+        )}
+      </div>
+
+      {/* Storage Used & Clear OCR Cache */}
+      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold text-slate-700 dark:text-slate-300">
+            {t(settings.uiLanguage, "storageUsed")}
+          </span>
+          <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+            {storageSummary
+              ? `${(storageSummary.usedBytes / (1024 * 1024)).toFixed(1)} MB · ${storageSummary.ocrCachedPages} OCR`
+              : "..."}
+          </span>
+        </div>
+        <button
+          type="button"
+          disabled={clearingOcrCache}
+          onClick={async () => {
+            setClearingOcrCache(true);
+            try {
+              const count = await clearOcrCacheForAllBooks();
+              setStorageSummary(await getStorageUsageEstimate());
+              setNotice(`Cleared cached OCR text for ${count} page(s).`);
+            } finally {
+              setClearingOcrCache(false);
+            }
+          }}
+          className="w-full min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
+        >
+          {clearingOcrCache
+            ? "Clearing..."
+            : t(settings.uiLanguage, "clearOcrCache")}
+        </button>
+      </div>
+
+      {/* Export Clean UTF-8 Book Text */}
+      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          Export Extracted Text (UTF-8)
+        </span>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              exportBookDocument({ ...book, pages: localPages }, "txt")
+            }
+            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export .TXT</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              exportBookDocument({ ...book, pages: localPages }, "md")
+            }
+            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export .MD</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 
   const leftSidebarContent = (
     <div className="flex flex-col h-full min-h-0">
       <div className="p-2.5 border-b border-[#E5E0D5] dark:border-slate-800 flex items-center justify-between gap-2">
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-[#EFEBE0] dark:bg-slate-800 flex-1">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[#EFEBE0] dark:bg-slate-800 flex-1">
           <button
             type="button"
             onClick={() => setLeftPaneTab("pages")}
-            className={`min-h-[32px] px-2.5 rounded-full text-xs font-medium transition-colors ${
+            className={`min-h-[32px] px-2 rounded-full text-xs font-medium transition-colors ${
               leftPaneTab === "pages"
                 ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
                 : "text-slate-600 dark:text-slate-400"
@@ -1982,8 +1957,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setLeftPaneTab("notes")}
+            className={`min-h-[32px] px-2 rounded-full text-xs font-medium transition-colors ${
+              leftPaneTab === "notes"
+                ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
+                : "text-slate-600 dark:text-slate-400"
+            }`}
+          >
+            Notes ({(book.notes?.length || 0) + (book.highlights?.length || 0)})
+          </button>
+          <button
+            type="button"
             onClick={() => setLeftPaneTab("find")}
-            className={`min-h-[32px] px-2.5 rounded-full text-xs font-medium transition-colors ${
+            className={`min-h-[32px] px-2 rounded-full text-xs font-medium transition-colors ${
               leftPaneTab === "find"
                 ? "bg-[#FCFBF7] dark:bg-slate-900 text-[#14171A] dark:text-white shadow-xs font-semibold"
                 : "text-slate-600 dark:text-slate-400"
@@ -2099,6 +2085,110 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             );
           })}
         </div>
+      ) : leftPaneTab === "notes" ? (
+        <div className="flex-1 flex flex-col min-h-0 p-2.5 space-y-3">
+          <form onSubmit={handleSavePageNote} className="space-y-1.5">
+            <textarea
+              dir="auto"
+              rows={2}
+              value={noteInput}
+              onChange={(e) => setNoteInput(e.target.value)}
+              placeholder={`Add note for Page ${currentPageNum}...`}
+              className="w-full p-2.5 rounded-xl border border-[#E5E0D5] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#0D1117] text-xs focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!noteInput.trim()}
+              className="w-full min-h-[34px] rounded-full bg-[#14171A] dark:bg-[#E5F463] text-white dark:text-[#14171A] text-xs font-semibold disabled:opacity-45"
+            >
+              {t(settings.uiLanguage, "addNote")}
+            </button>
+          </form>
+
+          <div className="flex-1 overflow-y-auto desk-scroll space-y-2">
+            {(book.notes || []).map((n) => (
+              <div
+                key={n.id}
+                className="rounded-xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#10151D] p-2.5 text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetIdx = localPages.findIndex(
+                        (p) => p.pageNumber === n.pageNumber
+                      );
+                      if (targetIdx >= 0) handleGoToPage(targetIdx);
+                    }}
+                    className="font-mono-tabular font-semibold text-teal-700 dark:text-[#E5F463] hover:underline"
+                  >
+                    Page {n.pageNumber}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeletePageNote(n.id)}
+                    aria-label="Delete note"
+                    className="text-slate-400 hover:text-red-600 p-0.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p dir="auto" className="text-slate-800 dark:text-slate-200 leading-relaxed">
+                  {n.text}
+                </p>
+              </div>
+            ))}
+
+            {(book.highlights || []).map((hl) => (
+              <div
+                key={hl.id}
+                className="rounded-xl border border-[#E5E0D5] dark:border-slate-800 bg-[#FCFBF7] dark:bg-[#10151D] p-2.5 text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetIdx = localPages.findIndex(
+                        (p) => p.pageNumber === hl.pageNumber
+                      );
+                      if (targetIdx >= 0) handleGoToPage(targetIdx);
+                    }}
+                    className="font-mono-tabular font-semibold flex items-center gap-1.5 text-teal-700 dark:text-[#E5F463]"
+                  >
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        hl.color === "green"
+                          ? "bg-emerald-400"
+                          : hl.color === "blue"
+                            ? "bg-sky-400"
+                            : "bg-amber-300"
+                      }`}
+                    />
+                    <span>Highlight · p.{hl.pageNumber}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteHighlight(hl.id)}
+                    aria-label="Delete highlight"
+                    className="text-slate-400 hover:text-red-600 p-0.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p dir="auto" className="text-slate-600 dark:text-slate-300 line-clamp-2">
+                  {hl.text}
+                </p>
+              </div>
+            ))}
+
+            {(book.notes?.length || 0) === 0 &&
+              (book.highlights?.length || 0) === 0 && (
+                <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-6">
+                  Tap the highlight swatch or write a note above to save study notes offline.
+                </p>
+              )}
+          </div>
+        </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0 p-2.5 space-y-2.5">
           <div className="relative">
@@ -2108,7 +2198,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               dir="auto"
               value={findQuery}
               onChange={(e) => setFindQuery(e.target.value)}
-              placeholder="Search in book..."
+              placeholder={t(settings.uiLanguage, "searchInBook")}
               className="w-full min-h-[38px] pl-8 pr-3 rounded-full border border-[#E5E0D5] dark:border-slate-700 bg-[#FCFBF7] dark:bg-[#0D1117] text-xs focus:outline-none focus:ring-2 focus:ring-[#14171A]/20 dark:focus:ring-[#E5F463]/40"
             />
           </div>
@@ -2346,6 +2436,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <button
             type="button"
             onClick={() => {
+              setLeftPaneTab("notes");
+              setShowLeftPane(true);
+            }}
+            aria-label={t(settings.uiLanguage, "notesHighlights")}
+            title={t(settings.uiLanguage, "notesHighlights")}
+            className="min-h-[38px] px-2.5 rounded-full text-slate-700 dark:text-slate-300 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            <StickyNote className="w-4 h-4" />
+            <span className="hidden lg:inline">Notes</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setEditingPageIdx(currentPageIndex);
               setShowEditModal(true);
             }}
@@ -2423,144 +2527,134 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : "max-w-3xl"
             }`}
           >
-            {/* Background OCR Progress Strip (only shown while OCR is running) */}
+            {/* Background OCR Progress Strip with Progress Bar, Pause/Resume & Cancel */}
             {hasPendingBackgroundOcr && (
-              <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-                <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
-                  Background OCR: {ocrStatus.completedCount}/{ocrStatus.totalCount} pages ready
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    ocrStatus.isPaused
-                      ? schedulerRef.current?.resume()
-                      : schedulerRef.current?.pause()
-                  }
-                  className="min-h-[30px] px-3 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] font-semibold"
-                >
-                  {ocrStatus.isPaused ? "Resume" : "Pause"}
-                </button>
+              <div className="rounded-2xl border border-[#E5E0D5] dark:border-slate-800 bg-white/95 dark:bg-[#151A20] px-3.5 py-2.5 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                    {t(settings.uiLanguage, "offlineOcrQueue")}: {ocrStatus.donePages}/
+                    {ocrStatus.totalPages} pages ready
+                    {ocrStatus.processingPage
+                      ? ` · Scanning p.${ocrStatus.processingPage}`
+                      : ""}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        ocrStatus.isPaused
+                          ? schedulerRef.current?.resume()
+                          : schedulerRef.current?.pause()
+                      }
+                      className="min-h-[28px] px-2.5 rounded-full bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A] font-semibold"
+                    >
+                      {ocrStatus.isPaused ? "Resume" : "Pause"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => schedulerRef.current?.cancel()}
+                      className="min-h-[28px] px-2.5 rounded-full border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium"
+                    >
+                      {t(settings.uiLanguage, "cancel")}
+                    </button>
+                  </div>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#0F766E] dark:bg-[#E5F463] transition-all"
+                    style={{
+                      width: `${Math.round(
+                        (ocrStatus.donePages / Math.max(1, ocrStatus.totalPages)) *
+                          100
+                      )}%`,
+                    }}
+                  />
+                </div>
               </div>
             )}
 
-            {/* Offline Status Strip */}
-            {!isOnline && (
+            {/* Offline Status Strip (dismissible) */}
+            {!isOnline && !dismissedOfflineBanner && (
               <div
                 role="status"
                 className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-900 text-slate-100 px-3.5 py-2 text-xs flex items-center justify-between gap-2"
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <span>
-                    Offline Mode — reading local document &amp; cached/device voices.
+                    100% Offline Mode — local PDF/OCR extraction and device speech active.
                   </span>
-                </div>
-              </div>
-            )}
-
-            {/* OCR Background Notice / Action Bar */}
-            {hasPendingBackgroundOcr && ocrStatus.errorMessage && (
-              <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <span>{ocrStatus.errorMessage}</span>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {currentPage &&
-                    (currentPage.ocrStatus === "pending" ||
-                      currentPage.ocrStatus === "error") && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void schedulerRef.current?.prioritizePage(
-                            currentPage.pageNumber
-                          );
-                        }}
-                        className="min-h-[32px] px-3 rounded-lg bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold whitespace-nowrap"
-                      >
-                        Scan Page {currentPage.pageNumber}
-                      </button>
-                    )}
-                  {onOpenDeviceSetup && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenDeviceSetup("permissions")}
-                      className="min-h-[32px] px-3 rounded-lg border border-amber-500/60 dark:border-amber-700 text-xs font-semibold whitespace-nowrap hover:bg-amber-100/60 dark:hover:bg-amber-900/40"
-                    >
-                      Device Setup
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Missing Device Language Voice Suggestion */}
-            {missingBookVoiceLang && (
-              <div
-                role="status"
-                className="rounded-lg border border-teal-300/70 dark:border-teal-800/70 bg-teal-50/75 dark:bg-teal-950/30 p-3.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 flex items-start justify-between gap-3"
-              >
-                <div className="flex items-start gap-2.5">
-                  <Languages className="w-4 h-4 mt-0.5 shrink-0 text-teal-700 dark:text-teal-400" />
-                  <div className="space-y-2">
-                    <p>
-                      <strong>
-                        {missingBookVoiceLang === "ur"
-                          ? "Urdu"
-                          : missingBookVoiceLang === "ar"
-                            ? "Arabic"
-                            : "English"}{" "}
-                        device voice is not downloaded.
-                      </strong>{" "}
-                      Install the{" "}
-                      {missingBookVoiceLang === "ur"
-                        ? "Urdu"
-                        : missingBookVoiceLang === "ar"
-                          ? "Arabic"
-                          : "English"}{" "}
-                      voice pack on your device for offline read-aloud
-                      {isOnline && !settings.strictLocalPrivacy
-                        ? ", or use App Voice (Built-in) while online."
-                        : "."}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {onOpenDeviceSetup && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenDeviceSetup("voices")}
-                          className="min-h-[34px] px-3 py-1 rounded-md bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 text-white text-xs font-semibold flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Voice Guide</span>
-                        </button>
-                      )}
-                      {isOnline &&
-                        !settings.strictLocalPrivacy &&
-                        settings.voiceMode !== "studio" && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateSettings({
-                                ...settings,
-                                voiceMode: "studio",
-                              })
-                            }
-                            className="min-h-[34px] px-3 py-1 rounded-md border border-teal-600/60 dark:border-teal-700 text-xs font-semibold"
-                          >
-                            Use App Voice (Built-in)
-                          </button>
-                        )}
-                    </div>
-                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    dismissVoiceHint(missingBookVoiceLang);
-                    setVoiceHintDismissedTick((t) => t + 1);
-                  }}
-                  aria-label="Dismiss language voice suggestion"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md hover:bg-teal-200/40 dark:hover:bg-teal-900/40 shrink-0"
+                  onClick={() => setDismissedOfflineBanner(true)}
+                  aria-label="Dismiss offline status"
+                  className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-md text-slate-300 hover:bg-slate-800 shrink-0"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
+              </div>
+            )}
+
+            {/* OCR Background Notice / Action Bar (dismissible) */}
+            {hasPendingBackgroundOcr &&
+              ocrStatus.errorMessage &&
+              dismissedOcrErrorMsg !== ocrStatus.errorMessage && (
+                <div className="rounded-lg border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-start sm:items-center justify-between gap-2.5">
+                  <span className="flex-1">{ocrStatus.errorMessage}</span>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {currentPage &&
+                      (currentPage.ocrStatus === "pending" ||
+                        currentPage.ocrStatus === "error") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            schedulerRef.current?.prioritizePage(
+                              currentPage.pageNumber
+                            );
+                          }}
+                          className="min-h-[32px] px-3 rounded-lg bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold whitespace-nowrap"
+                        >
+                          Scan Page {currentPage.pageNumber}
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDismissedOcrErrorMsg(ocrStatus.errorMessage || null)
+                      }
+                      aria-label="Dismiss OCR notice"
+                      className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg hover:bg-amber-200/40 dark:hover:bg-amber-900/40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            {/* Urdu Voice Missing Guide Callout */}
+            {missingUrduVoice && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 flex items-start justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <Languages className="w-4 h-4 mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
+                  <div className="space-y-2">
+                    <p>
+                      <strong>{t(settings.uiLanguage, "urduVoiceMissingTitle")}.</strong>{" "}
+                      Install free Google Urdu voice in Android TTS settings for natural Urdu playback.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowUrduGuide(true)}
+                      className="min-h-[34px] px-3 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>{t(settings.uiLanguage, "urduVoiceGuideBtn")}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -2572,17 +2666,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div className="space-y-1.5">
                     <p>{notice}</p>
                     <div className="flex flex-wrap items-center gap-2">
-                      {settings.voiceMode !== "studio" && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateSettings({ ...settings, voiceMode: "studio" })
-                          }
-                          className="min-h-[34px] px-3 py-1 rounded-md bg-amber-900 text-white dark:bg-amber-400 dark:text-slate-950 text-xs font-semibold"
-                        >
-                          Use App Voice (Built-in)
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => setShowInspector(true)}
@@ -2635,20 +2718,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                           <span className="font-semibold text-[#14171A] dark:text-slate-200 truncate">
                             {isCurrentPageLoadingOcr
-                              ? "Extracting text for audio sync..."
+                              ? "Extracting text offline..."
                               : isPlaying
-                                ? "Transcript · Following horizontally"
+                                ? activeWordIdx >= 0
+                                  ? "Transcript · Following spoken words"
+                                  : "Transcript · Sentence highlighted"
                                 : "Transcript · Tap any word or scroll sideways"}
                           </span>
                           <div className="flex items-center gap-1.5 shrink-0">
                             {activeWordToken && !isCurrentPageLoadingOcr && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setTeachWordTarget(activeWordToken.text);
-                                  setInspectorSubPage("learning");
-                                  setShowInspector(true);
-                                }}
+                                onClick={() => setShowLearningModal(true)}
                                 title="Fix pronunciation or language for selected word"
                                 className="min-h-[28px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[11px] font-medium text-[#14171A] dark:text-[#E5F463] flex items-center gap-1 whitespace-nowrap"
                               >
@@ -2661,17 +2742,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               <button
                                 type="button"
                                 disabled={activeSentenceIdx === 0}
-                                onClick={() => {
-                                  const prev = Math.max(
-                                    0,
-                                    activeSentenceIdx - 1
-                                  );
-                                  if (isPlaying) {
-                                    ttsRef.current?.playFrom(prev, 0);
-                                  } else {
-                                    ttsRef.current?.setCursorSilently(prev, 0);
-                                  }
-                                }}
+                                onClick={() => ttsRef.current?.prevSentence()}
                                 aria-label="Previous sentence"
                                 className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
                               >
@@ -2687,17 +2758,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   activeSentenceIdx >=
                                   parsed.sentences.length - 1
                                 }
-                                onClick={() => {
-                                  const next = Math.min(
-                                    parsed.sentences.length - 1,
-                                    activeSentenceIdx + 1
-                                  );
-                                  if (isPlaying) {
-                                    ttsRef.current?.playFrom(next, 0);
-                                  } else {
-                                    ttsRef.current?.setCursorSilently(next, 0);
-                                  }
-                                }}
+                                onClick={() => ttsRef.current?.nextSentence()}
                                 aria-label="Next sentence"
                                 className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-full hover:bg-[#EFEBE0] dark:hover:bg-slate-800 disabled:opacity-35"
                               >
@@ -2732,6 +2793,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           >
                             {activeSentence.words.map((word) => {
                               const isWordActive =
+                                activeWordIdx >= 0 &&
                                 word.wordIndexInSentence === activeWordIdx;
                               return (
                                 <span
@@ -2766,7 +2828,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                       );
                                     }
                                   }}
-                                  className={`word-token inline-flex items-center shrink-0 whitespace-nowrap cursor-pointer px-2 py-0.5 rounded-lg select-text transition-colors ${
+                                  className={`word-token inline-flex items-center shrink-0 whitespace-nowrap cursor-pointer px-2 py-0.5 rounded-lg select-text transition-colors ${getWordFontClass(
+                                    word.scriptTag
+                                  )} ${
                                     isWordActive
                                       ? "bg-[#E5F463] text-[#14171A] font-semibold"
                                       : "hover:bg-[#EFEBE0] dark:hover:bg-slate-800/80"
@@ -2805,19 +2869,42 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
                   <div className="relative z-10">
                     {/* Subtle Paper Header */}
-                    <div className="flex items-center justify-between gap-2 pb-4 mb-6 border-b border-[#ECE7DC] dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-6 border-b border-[#ECE7DC] dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                       <span className="font-mono-tabular">
                         Page {currentPage?.pageNumber || 1}
                       </span>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeSentence && (
+                          <div className="flex items-center gap-1 rounded-full border border-[#E2DDD0] dark:border-slate-700 px-2 py-0.5">
+                            <Highlighter className="w-3 h-3 text-slate-500" />
+                            {(["yellow", "green", "blue"] as const).map(
+                              (col) => (
+                                <button
+                                  key={col}
+                                  type="button"
+                                  aria-label={`Highlight sentence ${col}`}
+                                  onClick={() =>
+                                    void handleToggleSentenceHighlight(
+                                      activeSentence,
+                                      col
+                                    )
+                                  }
+                                  className={`w-3.5 h-3.5 rounded-full border border-slate-400/40 ${
+                                    col === "yellow"
+                                      ? "bg-amber-300"
+                                      : col === "green"
+                                        ? "bg-emerald-300"
+                                        : "bg-sky-300"
+                                  }`}
+                                />
+                              )
+                            )}
+                          </div>
+                        )}
                         {activeWordToken && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setTeachWordTarget(activeWordToken.text);
-                              setInspectorSubPage("learning");
-                              setShowInspector(true);
-                            }}
+                            onClick={() => setShowLearningModal(true)}
                             title="Teach pronunciation for selected word"
                             className="min-h-[28px] px-2.5 rounded-full border border-[#E2DDD0] dark:border-slate-700 hover:bg-[#EFEBE0] dark:hover:bg-slate-800 text-[11px] font-medium text-[#14171A] dark:text-[#E5F463] flex items-center gap-1 whitespace-nowrap"
                           >
@@ -2838,26 +2925,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       <div className="py-16 text-center space-y-3">
                         <Loader2 className="w-7 h-7 mx-auto animate-spin text-[#14171A] dark:text-[#E5F463]" />
                         <p className="text-sm font-semibold">
-                          Reading Page {currentPage?.pageNumber} with OCR...
+                          Reading Page {currentPage?.pageNumber} with On-Device OCR...
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Prioritizing this page now so you can read and listen
-                          right away.
+                          Prioritizing this page locally so you can read and listen right away.
                         </p>
                       </div>
                     ) : parsed.paragraphs.length === 0 ? (
-                      <div className="py-16 text-center space-y-2 text-sm text-slate-500 dark:text-slate-400">
+                      <div className="py-16 text-center space-y-3 text-sm text-slate-500 dark:text-slate-400">
                         <p>No readable text on this page.</p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingPageIdx(currentPageIndex);
-                            setShowEditModal(true);
-                          }}
-                          className="min-h-[38px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          Edit or Re-scan Page
-                        </button>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingPageIdx(currentPageIndex);
+                              setShowEditModal(true);
+                            }}
+                            className="min-h-[38px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            Edit or Re-scan Page
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       <article className="space-y-6">
@@ -2912,6 +3000,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               {para.sentences.map((sentence) => {
                                 const isSentenceActive =
                                   sentence.sentenceIndex === activeSentenceIdx;
+                                const savedHl = (book.highlights || []).find(
+                                  (h) =>
+                                    h.pageNumber === currentPageNum &&
+                                    h.sentenceIndex === sentence.sentenceIndex
+                                );
+                                const savedHlClass =
+                                  savedHl?.color === "green"
+                                    ? "bg-emerald-200/45 dark:bg-emerald-800/35"
+                                    : savedHl?.color === "blue"
+                                      ? "bg-sky-200/45 dark:bg-sky-800/35"
+                                      : savedHl?.color === "yellow"
+                                        ? "bg-amber-200/45 dark:bg-amber-800/35"
+                                        : "";
                                 const dimByFocusRuler =
                                   Boolean(settings.focusRuler) &&
                                   !isSentenceActive;
@@ -2919,17 +3020,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                 return (
                                   <span
                                     key={sentence.id}
+                                    data-sentence-id={sentence.id}
                                     className={`rounded-md px-0.5 py-0.5 transition-opacity ${
                                       isSentenceActive
-                                        ? "bg-[#E5F463]/20 dark:bg-[#E5F463]/10"
-                                        : dimByFocusRuler
-                                          ? "opacity-45"
-                                          : ""
+                                        ? "bg-[#E5F463]/28 dark:bg-[#E5F463]/14"
+                                        : savedHlClass
+                                          ? savedHlClass
+                                          : dimByFocusRuler
+                                            ? "opacity-45"
+                                            : ""
                                     }`}
                                   >
                                     {sentence.words.map((word) => {
                                       const isWordActive =
                                         isSentenceActive &&
+                                        activeWordIdx >= 0 &&
                                         word.wordIndexInSentence ===
                                           activeWordIdx;
 
@@ -2970,7 +3075,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                                 );
                                               }
                                             }}
-                                            className={`word-token cursor-pointer px-1.5 py-0.5 rounded-md select-text ${
+                                            className={`word-token cursor-pointer px-1.5 py-0.5 rounded-md select-text ${getWordFontClass(
+                                              word.scriptTag
+                                            )} ${
                                               isWordActive
                                                 ? "bg-[#E5F463] text-[#14171A] font-semibold"
                                                 : "hover:bg-[#EFEBE0] dark:hover:bg-slate-800/80"
@@ -3061,14 +3168,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => ttsRef.current?.skipSeconds(-10)}
-              aria-label="Rewind 10 seconds"
-              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-full bg-[#EFEBE0]/80 dark:bg-slate-800/80 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors relative"
+              onClick={() => ttsRef.current?.prevSentence()}
+              aria-label={t(settings.uiLanguage, "prevSentence")}
+              title={t(settings.uiLanguage, "prevSentence")}
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-full bg-[#EFEBE0]/80 dark:bg-slate-800/80 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors"
             >
-              <RotateCcw className="w-4 h-4" />
-              <span className="text-[8px] font-bold font-mono-tabular absolute mt-0.5">
-                10
-              </span>
+              <SkipBack className="w-4 h-4" />
             </button>
 
             <button
@@ -3097,14 +3202,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             <button
               type="button"
-              onClick={() => ttsRef.current?.skipSeconds(10)}
-              aria-label="Forward 10 seconds"
-              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-full bg-[#EFEBE0]/80 dark:bg-slate-800/80 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors relative"
+              onClick={() => ttsRef.current?.nextSentence()}
+              aria-label={t(settings.uiLanguage, "nextSentence")}
+              title={t(settings.uiLanguage, "nextSentence")}
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-full bg-[#EFEBE0]/80 dark:bg-slate-800/80 text-[#14171A] dark:text-slate-200 hover:bg-[#E5DFD0] dark:hover:bg-slate-700 transition-colors"
             >
-              <RotateCw className="w-4 h-4" />
-              <span className="text-[8px] font-bold font-mono-tabular absolute mt-0.5">
-                10
-              </span>
+              <SkipForward className="w-4 h-4" />
             </button>
           </div>
 
@@ -3175,10 +3278,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           aria-modal="true"
           aria-label="Display and voice settings"
           className="lg:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0px,env(safe-area-inset-bottom,0px))]"
-          onClick={() => {
-            setShowInspector(false);
-            setInspectorSubPage("main");
-          }}
+          onClick={() => setShowInspector(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3235,25 +3335,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       Original Scan (Page{" "}
                       {editedPages[editingPageIdx]?.pageNumber})
                     </span>
-                    <button
-                      type="button"
-                      disabled={rescanningPageIdx !== null}
-                      onClick={() => handleRescanPage(editingPageIdx)}
-                      className="min-h-[34px] px-3 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${
-                          rescanningPageIdx === editingPageIdx
-                            ? "animate-spin"
-                            : ""
-                        }`}
-                      />
-                      <span>
-                        {rescanningPageIdx === editingPageIdx
-                          ? "Scanning..."
-                          : "Strict Re-scan"}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={rescanningPageIdx !== null}
+                        onClick={() => handleRescanPage(editingPageIdx)}
+                        className="min-h-[34px] px-3 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            rescanningPageIdx === editingPageIdx
+                              ? "animate-spin"
+                              : ""
+                          }`}
+                        />
+                        <span>
+                          {rescanningPageIdx === editingPageIdx
+                            ? "Scanning..."
+                            : "Strict Re-scan"}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                   <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-[#0D1117] max-h-72 md:max-h-96 overflow-y-auto">
                     <img
@@ -3509,18 +3611,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     countdownRemainingRef.current = null;
                     setCountdownRemainingSec(null);
                     setCountdownTotalSec(null);
+                    setSleepStopMode("off");
                   }}
                   className={`min-h-[38px] rounded-full text-xs font-semibold transition-colors ${
-                    countdownRemainingSec === null
+                    sleepStopMode === "off" && countdownRemainingSec === null
                       ? "bg-[#14171A] text-white dark:bg-[#E5F463] dark:text-[#14171A]"
                       : "border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#10151D] text-slate-700 dark:text-slate-300"
                   }`}
                 >
                   Off
                 </button>
-                {[5, 10, 15, 25, 30, 45, 60].map((mins) => {
+                {[15, 30, 60].map((mins) => {
                   const sec = mins * 60;
-                  const active = countdownTotalSec === sec && countdownRemainingSec !== null;
+                  const active =
+                    sleepStopMode === "countdown" &&
+                    countdownTotalSec === sec &&
+                    countdownRemainingSec !== null;
                   return (
                     <button
                       key={mins}
@@ -3529,6 +3635,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         countdownRemainingRef.current = sec;
                         setCountdownTotalSec(sec);
                         setCountdownRemainingSec(sec);
+                        setSleepStopMode("countdown");
                         setShowTimerModal(false);
                       }}
                       className={`min-h-[38px] rounded-full text-xs font-semibold font-mono-tabular transition-colors ${
@@ -3541,6 +3648,43 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    countdownRemainingRef.current = null;
+                    setCountdownRemainingSec(null);
+                    setCountdownTotalSec(null);
+                    setSleepStopMode("page");
+                    setShowTimerModal(false);
+                  }}
+                  className={`min-h-[38px] px-3 rounded-full text-xs font-semibold transition-colors ${
+                    sleepStopMode === "page"
+                      ? "bg-[#E5F463] text-[#14171A]"
+                      : "border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#10151D] text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  End of Page
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    countdownRemainingRef.current = null;
+                    setCountdownRemainingSec(null);
+                    setCountdownTotalSec(null);
+                    setSleepStopMode("chapter");
+                    setShowTimerModal(false);
+                  }}
+                  className={`min-h-[38px] px-3 rounded-full text-xs font-semibold transition-colors ${
+                    sleepStopMode === "chapter"
+                      ? "bg-[#E5F463] text-[#14171A]"
+                      : "border border-[#DFD9CB] dark:border-slate-700 bg-white dark:bg-[#10151D] text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  End of Chapter
+                </button>
               </div>
 
               <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
@@ -3580,15 +3724,61 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       )}
 
-      {/* International Standards & Privacy Compliance Center */}
-      {complianceTab && (
-        <ComplianceCenterModal
-          initialTab={complianceTab}
-          settings={settings}
-          onUpdateSettings={onUpdateSettings}
-          onClose={() => setComplianceTab(null)}
-        />
+      {/* Voice Diagnostic Overlay */}
+      {showDiagnosticOverlay && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Voice Diagnostic"
+          className="fixed inset-0 z-50 overflow-y-auto bg-white dark:bg-[#0e1114]"
+        >
+          <VoiceDiagnosticView
+            settings={settings}
+            onUpdateSettings={(next) =>
+              onUpdateSettings({ ...settings, ...next })
+            }
+            onBack={() => setShowDiagnosticOverlay(false)}
+            onOpenDeviceSetup={() => {
+              setShowDiagnosticOverlay(false);
+              onOpenDeviceSetup?.("voices");
+            }}
+          />
+        </div>
       )}
+
+      {/* Pronunciation Dictionary & OCR Auto-Fixes */}
+      <SelfLearningPanel
+        isOpen={showLearningModal}
+        initialWrittenWord={activeWordToken?.text || ""}
+        initialLanguage={parsed.primaryLanguage}
+        onClose={() => setShowLearningModal(false)}
+        onRulesChanged={() => setLearningVersion((v) => v + 1)}
+      />
+
+      {/* Urdu Voice Missing Guide */}
+      <UrduVoiceGuideModal
+        isOpen={showUrduGuide}
+        uiLanguage={settings.uiLanguage}
+        onVoicesUpdated={() => {
+          setVoiceStatus(inspectDeviceVoices());
+          ttsRef.current?.refreshVoices();
+        }}
+        onClose={() => setShowUrduGuide(false)}
+      />
+
+      {/* Offline Privacy & Licenses Modal */}
+      <ComplianceCenterModal
+        isOpen={Boolean(complianceTab)}
+        initialTab={complianceTab || "privacy"}
+        settings={settings}
+        onUpdateSettings={(next) =>
+          onUpdateSettings({ ...settings, ...next })
+        }
+        onAllDataErased={() => {
+          onBackToLibrary();
+        }}
+        onClose={() => setComplianceTab(null)}
+      />
     </div>
   );
 };
