@@ -1,0 +1,170 @@
+:root {
+  /* Typography */
+  --font-ui-en: "Inter", system-ui, -apple-system, sans-serif;
+  --font-ui-ur: "Noto Naskh Arabic", "Inter", system-ui, sans-serif;
+  --font-urdu-reading: "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif;
+  --font-arabic-reading: "Noto Naskh Arabic", serif;
+  --font-latin-reading: "Lora", "Inter", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  /* Radii & Spacing Grid (8px system) */
+  --radius-card: 18px;
+  --radius-sheet: 22px;
+  --radius-control: 14px;
+  --touch-min: 48px;
+  --reader-font-scale: 1;
+  --anim-fast: 160ms;
+  --anim-sheet: 220ms;
+
+  /* Light Theme (Warm Literary Paper) */
+  --ks-bg: #F6F3EB;
+  --ks-bg-elevated: #FFFFFF;
+  --ks-bg-subtle: #EDE8DC;
+  --ks-bg-chrome: rgba(255, 255, 255, 0.92);
+  --ks-text: #14171A;
+  --ks-text-secondary: #475569;
+  --ks-text-muted: #64748B;
+  --ks-border: rgba(15, 23, 42, 0.1);
+  --ks-border-strong: rgba(15, 23, 42, 0.18);
+  --ks-accent: #0F766E;
+  --ks-accent-hover: #0D625B;
+  --ks-accent-fg: #FFFFFF;
+  --ks-accent-soft: rgba(15, 118, 110, 0.11);
+  --ks-highlight-sentence: rgba(245, 211, 94, 0.34);
+  --ks-highlight-sentence-ring: rgba(217, 159, 14, 0.45);
+  --ks-highlight-word: #F2C94C;
+  --ks-highlight-word-text: #14171A;
+  --ks-danger: #DC2626;
+  --ks-danger-soft: rgba(220, 38, 38, 0.12);
+  --ks-warning: #B45309;
+  --ks-warning-soft: rgba(245, 158, 11, 0.14);
+  --ks-success: #047857;
+  --ks-success-soft: rgba(16, 185, 129, 0.14);
+  --ks-shadow-card: 0 2px 10px rgba(15, 23, 42, 0.05);
+  --ks-shadow-float: 0 10px 30px rgba(15, 23, 42, 0.14);
+}
+
+/* Sepia Theme */
+html.sepia {
+  --ks-bg: #F4ECD8;
+  --ks-bg-elevated: #FBF6EA;
+  --ks-bg-subtle: #E8DCC0;
+  --ks-bg-chrome: rgba(251, 246, 234, 0.94);
+  --ks-text: #2C2217;
+  --ks-text-secondary: #5C4936;
+  --ks-text-muted: #7C6650;
+  --ks-border: rgba(92, 73, 54, 0.16);
+  --ks-border-strong: rgba(92, 73, 54, 0.28);
+  --ks-accent: #0F766E;
+  --ks-accent-hover: #0B5C56;
+  --ks-accent-fg: #FFFFFF;
+  --ks-accent-soft: rgba(15, 118, 110, 0.13);
+  --ks-highlight-sentence: rgba(232, 181, 58, 0.32);
+  --ks-highlight-sentence-ring: rgba(180, 120, 20, 0.42);
+  --ks-highlight-word: #EBBF49;
+  --ks-highlight-word-text: #20170E;
+  --ks-shadow-card: 0 2px 10px rgba(44, 34, 23, 0.06);
+  --ks-shadow-float: 0 10px 30px rgba(44, 34, 23, 0.16);
+}
+
+/* Dark Theme (Slate Night) */
+html.dark {
+  --ks-bg: #0E1318;
+  --ks-bg-elevated: #161D24;
+  --ks-bg-subtle: #1E2730;
+  --ks-bg-chrome: rgba(22, 29, 36, 0.94);
+  --ks-text: #F1F5F9;
+  --ks-text-secondary: #CBD5E1;
+  --ks-text-muted: #94A3B8;
+  --ks-border: rgba(148, 163, 184, 0.15);
+  --ks-border-strong: rgba(148, 163, 184, 0.28);
+  --ks-accent: #14B8A6;
+  --ks-accent-hover: #0D9488;
+  --ks-accent-fg: #071917;
+  --ks-accent-soft: rgba(20, 184, 166, 0.16);
+  --ks-highlight-sentence: rgba(234, 179, 8, 0.2);
+  --ks-highlight-sentence-ring: rgba(250, 204, 21, 0.42);
+  --ks-highlight-word: #FACC15;
+  --ks-highlight-word-text: #0E1318;
+  --ks-danger: #F87171;
+  --ks-danger-soft: rgba(248, 113, 113, 0.16);
+  --ks-warning: #FBBF24;
+  --ks-warning-soft: rgba(251, 191, 36, 0.16);
+  --ks-success: #34D399;
+  --ks-success-soft: rgba(52, 211, 153, 0.16);
+  --ks-shadow-card: 0 2px 14px rgba(0, 0, 0, 0.35);
+  --ks-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+/* AMOLED Black Theme (True OLED Pitch Black) */
+html.amoled {
+  --ks-bg: #000000;
+  --ks-bg-elevated: #0B0E11;
+  --ks-bg-subtle: #151A20;
+  --ks-bg-chrome: rgba(8, 10, 12, 0.96);
+  --ks-text: #F8FAFC;
+  --ks-text-secondary: #CBD5E1;
+  --ks-text-muted: #94A3B8;
+  --ks-border: rgba(148, 163, 184, 0.18);
+  --ks-border-strong: rgba(148, 163, 184, 0.3);
+  --ks-accent: #14B8A6;
+  --ks-accent-hover: #2DD4BF;
+  --ks-accent-fg: #000000;
+  --ks-accent-soft: rgba(20, 184, 166, 0.2);
+  --ks-highlight-sentence: rgba(234, 179, 8, 0.24);
+  --ks-highlight-sentence-ring: rgba(250, 204, 21, 0.5);
+  --ks-highlight-word: #FDE047;
+  --ks-highlight-word-text: #000000;
+  --ks-shadow-card: 0 0 0 1px rgba(148, 163, 184, 0.14);
+  --ks-shadow-float: 0 10px 32px rgba(0, 0, 0, 0.85);
+}
+
+/* Active highlight palette options configurable in Settings */
+html[data-highlight="teal"] {
+  --ks-highlight-sentence: rgba(20, 184, 166, 0.18);
+  --ks-highlight-sentence-ring: rgba(15, 118, 110, 0.45);
+  --ks-highlight-word: #14B8A6;
+  --ks-highlight-word-text: #FFFFFF;
+}
+
+html[data-highlight="amber"] {
+  --ks-highlight-sentence: rgba(245, 158, 11, 0.22);
+  --ks-highlight-sentence-ring: rgba(217, 119, 6, 0.48);
+  --ks-highlight-word: #F59E0B;
+  --ks-highlight-word-text: #14171A;
+}
+
+html[data-highlight="sage"] {
+  --ks-highlight-sentence: rgba(132, 204, 22, 0.22);
+  --ks-highlight-sentence-ring: rgba(101, 163, 13, 0.45);
+  --ks-highlight-word: #D9F99D;
+  --ks-highlight-word-text: #14171A;
+}
+
+@keyframes ksSlideUp {
+  from {
+    transform: translateY(18px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes ksFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ks-sheet-enter {
+  animation: ksSlideUp var(--anim-sheet) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ks-fade-enter {
+  animation: ksFadeIn var(--anim-fast) ease-out;
+}

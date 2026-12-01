@@ -22,16 +22,17 @@ const VOICE_MIGRATED_KEY = "kitabsuno_voice_migrated_v3_offline";
 const SEEDED_KEY = "kitabsuno_seeded_v1";
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
-  theme: "light",
+  theme: "system",
   readingSurface: "standard",
   fontSize: 20,
+  fontScalePct: 100,
   lineSpacing: "comfortable",
   pageWidth: "standard",
   dyslexiaFriendly: false,
   focusRuler: false,
   reduceMotion: false,
   strictLocalPrivacy: true,
-  uiLanguage: "en",
+  uiLanguage: "ur",
   urduFont: "nastaliq",
   playbackRate: 1.0,
   pitch: 1.0,
@@ -40,11 +41,16 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   ocrLanguageOverride: "auto",
   stripDiacriticsForSpeech: false,
   autoOcr: true,
+  autoContinueNextPage: true,
+  volumeButtonPageTurn: false,
+  highlightColor: "gold",
   ocrSpeedMode: "fast",
+  ocrQuality: "balanced",
   preferredViewMode: "original",
   autoScroll: true,
   keepScreenAwake: true,
   notifyOcrComplete: false,
+  onboardingCompleted: false,
   preferredVoices: {},
 };
 
@@ -62,11 +68,14 @@ export function loadSettings(): ReaderSettings {
     const parsed = JSON.parse(raw) as Partial<ReaderSettings> & {
       voiceMode?: string;
     };
-    // Migrate legacy "studio" cloud setting strictly to offline "device"
     const theme =
-      parsed.theme === "dark" || parsed.theme === "sepia"
+      parsed.theme === "system" ||
+      parsed.theme === "light" ||
+      parsed.theme === "dark" ||
+      parsed.theme === "sepia" ||
+      parsed.theme === "amoled"
         ? parsed.theme
-        : "light";
+        : DEFAULT_SETTINGS.theme;
     const playbackRate =
       typeof parsed.playbackRate === "number"
         ? Math.max(0.5, Math.min(3.0, parsed.playbackRate))
@@ -79,6 +88,10 @@ export function loadSettings(): ReaderSettings {
       typeof parsed.volume === "number"
         ? Math.max(0, Math.min(1.0, parsed.volume))
         : DEFAULT_SETTINGS.volume;
+    const fontScalePct =
+      typeof parsed.fontScalePct === "number"
+        ? Math.max(80, Math.min(200, Math.round(parsed.fontScalePct)))
+        : DEFAULT_SETTINGS.fontScalePct;
 
     if (!localStorage.getItem(VOICE_MIGRATED_KEY)) {
       localStorage.setItem(VOICE_MIGRATED_KEY, "1");
@@ -91,12 +104,30 @@ export function loadSettings(): ReaderSettings {
       playbackRate,
       pitch,
       volume,
+      fontScalePct,
       voiceMode: "device",
       strictLocalPrivacy: true,
-      uiLanguage: parsed.uiLanguage === "ur" ? "ur" : "en",
+      uiLanguage: parsed.uiLanguage === "en" ? "en" : "ur",
       ocrLanguageOverride: parsed.ocrLanguageOverride || "auto",
       stripDiacriticsForSpeech: Boolean(parsed.stripDiacriticsForSpeech),
       autoOcr: parsed.autoOcr !== false,
+      autoContinueNextPage: parsed.autoContinueNextPage !== false,
+      volumeButtonPageTurn: Boolean(parsed.volumeButtonPageTurn),
+      highlightColor:
+        parsed.highlightColor === "teal" ||
+        parsed.highlightColor === "amber" ||
+        parsed.highlightColor === "sage"
+          ? parsed.highlightColor
+          : "gold",
+      ocrQuality:
+        parsed.ocrQuality === "fast" ||
+        parsed.ocrQuality === "balanced" ||
+        parsed.ocrQuality === "accurate"
+          ? parsed.ocrQuality
+          : parsed.ocrSpeedMode === "accurate"
+            ? "accurate"
+            : "balanced",
+      onboardingCompleted: Boolean(parsed.onboardingCompleted),
       preferredVoices: {
         ...DEFAULT_SETTINGS.preferredVoices,
         ...(parsed.preferredVoices || {}),
@@ -502,6 +533,67 @@ export async function deleteBook(bookId: string): Promise<void> {
   });
 }
 
+export async function clearOcrCacheForBook(bookId: string): Promise<number> {
+  const books = await getAllBooks();
+  const book = books.find((b) => b.id === bookId);
+  if (!book || book.isSample || book.sourceType !== "pdf") return 0;
+  let resetPages = 0;
+  const nextPages = book.pages.map((p) => {
+    if (p.isScanned && p.ocrStatus === "done") {
+      resetPages++;
+      return {
+        ...p,
+        text: "",
+        ocrStatus: "pending" as const,
+        ocrNotes: undefined,
+        ocrWordBoxes: undefined,
+      };
+    }
+    return p;
+  });
+  if (resetPages > 0) {
+    await saveBook({
+      ...book,
+      pages: nextPages,
+      updatedAt: Date.now(),
+    });
+  }
+  return resetPages;
+}
+
+export interface BookStorageInfo {
+  bookId: string;
+  title: string;
+  estimatedBytes: number;
+  ocrPages: number;
+}
+
+export async function getPerBookStorageBreakdown(
+  books: Book[]
+): Promise<BookStorageInfo[]> {
+  const out: BookStorageInfo[] = [];
+  for (const b of books) {
+    let bytes = (b.coverDataUrl?.length || 0) + (b.rawText?.length || 0) * 2;
+    let ocrPages = 0;
+    for (const p of b.pages) {
+      bytes += (p.text?.length || 0) * 2;
+      if (p.imageDataUrl) bytes += p.imageDataUrl.length;
+      if (p.isScanned && p.ocrStatus === "done") ocrPages++;
+    }
+    if (b.hasStoredPdfBlob) {
+      const blob = await loadBookFileBlob(b.id);
+      if (blob) bytes += blob.size;
+    }
+    out.push({
+      bookId: b.id,
+      title: b.title,
+      estimatedBytes: bytes,
+      ocrPages,
+    });
+  }
+  return out.sort((a, b) => b.estimatedBytes - a.estimatedBytes);
+}
+
 export async function clearOcrCacheForAllBooks(): Promise<number> {
   const books = await getAllBooks();
   let resetPages = 0;
@@ -517,6 +609,7 @@ export async function clearOcrCacheForAllBooks(): Promise<number> {
           text: "",
           ocrStatus: "pending" as const,
           ocrNotes: undefined,
+          ocrWordBoxes: undefined,
         };
       }
       return p;

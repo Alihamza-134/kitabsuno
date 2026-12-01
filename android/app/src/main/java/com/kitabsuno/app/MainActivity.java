@@ -19,6 +19,7 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.util.Base64;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
@@ -54,6 +55,7 @@ public class MainActivity extends BridgeActivity {
     private volatile String lastAppliedVoiceName = "";
     private volatile float lastAppliedRate = -1f;
     private volatile float lastAppliedPitch = -1f;
+    private volatile boolean volumeButtonTurnEnabled = false;
     private boolean mediaReceiverRegistered = false;
 
     private final BroadcastReceiver mediaActionReceiver = new BroadcastReceiver() {
@@ -139,6 +141,28 @@ public class MainActivity extends BridgeActivity {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (volumeButtonTurnEnabled &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            final String dir = (keyCode == KeyEvent.KEYCODE_VOLUME_UP) ? "prev" : "next";
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    WebView webView = getBridge().getWebView();
+                    webView.post(() ->
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('kitabsunoVolumeKey', { detail: '" + dir + "' }));",
+                            null
+                        )
+                    );
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     private void initNativeTts() {
@@ -533,6 +557,11 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {
                 return false;
             }
+        }
+
+        @JavascriptInterface
+        public void setVolumeButtonNavigationEnabled(boolean enabled) {
+            volumeButtonTurnEnabled = enabled;
         }
 
         @JavascriptInterface

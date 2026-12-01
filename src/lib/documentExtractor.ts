@@ -2055,7 +2055,11 @@ export async function extractBookFromFile(
   };
 }
 
-export function createBookFromText(title: string, text: string): Book {
+export function createBookFromText(
+  title: string,
+  text: string,
+  author?: string
+): Book {
   const now = Date.now();
   const cleanText = joinBrokenLines(
     normalizeArabicPresentationForms(text || "")
@@ -2064,6 +2068,7 @@ export function createBookFromText(title: string, text: string): Book {
   return {
     id: `book-${now}-${Math.random().toString(36).slice(2, 7)}`,
     title: title.trim() || "Untitled Note",
+    author: author?.trim() || undefined,
     sourceType: "text",
     primaryLanguage,
     createdAt: now,
@@ -2072,6 +2077,368 @@ export function createBookFromText(title: string, text: string): Book {
       { pageNumber: 1, text: cleanText, isScanned: false, ocrStatus: "done" },
     ],
     rawText: cleanText,
+    lastRead: {
+      pageIndex: 0,
+      sentenceIndex: 0,
+      wordIndexInSentence: 0,
+      progressPct: 0,
+      updatedAt: now,
+    },
+  };
+}
+
+function buildSampleLines(pages: BookPage[], maxLines = 5): string[] {
+  const lines: string[] = [];
+  for (const p of pages) {
+    if (!p.text) continue;
+    for (const ln of p.text.split(/\n+/)) {
+      const trimmed = ln.trim();
+      if (!trimmed) continue;
+      lines.push(trimmed);
+      if (lines.length >= maxLines) return lines;
+    }
+  }
+  return lines;
+}
+
+export async function prepareImportPreview(
+  file: File,
+  onProgress?: (progress: ExtractionProgress) => void,
+  options?: {
+    password?: string;
+    ocrLanguageOverride?: OcrLanguageOverride;
+    autoOcrDefault?: boolean;
+  }
+): Promise<import("../types/book").ImportPreviewDraft> {
+  if (!file || file.size === 0) {
+    throw new Error("The selected file is empty or unreadable on this device.");
+  }
+
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  const baseTitle =
+    file.name
+      .replace(/\.[^.]+$/, "")
+      .replace(/[_-]+/g, " ")
+      .trim() || "Untitled Document";
+  const now = Date.now();
+  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const sniff = await sniffFileHeader(file);
+  const isPdfFile =
+    sniff.isPdf || ext === "pdf" || file.type === "application/pdf";
+  const isEpubFile =
+    ext === "epub" || file.type === "application/epub+zip";
+  const isDocxFile =
+    !isEpubFile &&
+    (ext === "docx" ||
+      file.type ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      (sniff.isZip && !file.type.startsWith("image/")));
+  const isImageFile =
+    file.type.startsWith("image/") ||
+    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext) ||
+    sniff.isImage;
+
+  let pages: BookPage[] = [];
+  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
+  let sourceType: BookSourceType = "text";
+  let title = baseTitle;
+  let author = "";
+  let coverDataUrl: string | undefined;
+
+  if (isPdfFile) {
+    sourceType = "pdf";
+    onProgress?.({
+      stage: "Indexing PDF",
+      currentPage: 0,
+      totalPages: 1,
+      detail: "Inspecting PDF pages locally...",
+    });
+
+    const managedPdf = await openPdfFromBlob(file, options?.password);
+    try {
+      const { pdf } = managedPdf;
+      const totalPages = pdf.numPages;
+
+      try {
+        const meta = await pdf.getMetadata();
+        const info = (meta?.info || {}) as { Title?: string; Author?: string };
+        if (info.Title && info.Title.trim().length > 1) {
+          title = info.Title.trim();
+        }
+        if (info.Author && info.Author.trim().length > 0) {
+          author = info.Author.trim();
+        }
+      } catch {
+        // Ignore optional metadata errors
+      }
+
+      const SCAN_BATCH = 5;
+      for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
+        const end = Math.min(totalPages, start + SCAN_BATCH - 1);
+        onProgress?.({
+          stage: "Inspecting PDF",
+          currentPage: end,
+          totalPages,
+          detail: `${end} / ${totalPages}`,
+        });
+        for (let pNum = start; pNum <= end; pNum++) {
+          const page = await pdf.getPage(pNum);
+          try {
+            const textContent = await page.getTextContent();
+            const extractedText = reconstructPdfPageLines(
+              textContent.items as TextItemLike[]
+            );
+            const needsOcr = await pageNeedsOcr(page, extractedText);
+            pages.push({
+              pageNumber: pNum,
+              text: needsOcr ? "" : extractedText,
+              isScanned: needsOcr,
+              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
+            });
+          } finally {
+            page.cleanup();
+          }
+        }
+        await new Promise((r) => setTimeout(r, 0));
+      }
+
+      const watermarkPages = findRepeatingWatermarkPageNumbers(pages);
+      if (watermarkPages.size > 0) {
+        for (let i = 0; i < pages.length; i++) {
+          if (watermarkPages.has(pages[i].pageNumber)) {
+            pages[i] = {
+              ...pages[i],
+              text: "",
+              isScanned: true,
+              ocrStatus: "pending",
+            };
+          }
+        }
+      }
+      pages = stripRepeatingHeadersFooters(pages);
+
+      try {
+        const firstPage = await pdf.getPage(1);
+        const thumbCanvas = document.createElement("canvas");
+        try {
+          const vp = firstPage.getViewport({ scale: 0.45 });
+          thumbCanvas.width = Math.max(1, Math.round(vp.width));
+          thumbCanvas.height = Math.max(1, Math.round(vp.height));
+          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
+          if (tCtx) {
+            tCtx.fillStyle = "#FFFFFF";
+            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+            await firstPage.render({
+              canvasContext: tCtx,
+              viewport: vp,
+              canvas: thumbCanvas,
+              background: "#FFFFFF",
+            }).promise;
+            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+          }
+        } finally {
+          thumbCanvas.width = 0;
+          thumbCanvas.height = 0;
+          firstPage.cleanup();
+        }
+      } catch {
+        // Optional cover
+      }
+    } finally {
+      await managedPdf.destroy();
+    }
+  } else if (isEpubFile) {
+    sourceType = "epub";
+    const epub = await extractEpubArchive(file, baseTitle, onProgress);
+    title = epub.title || baseTitle;
+    pages = stripRepeatingHeadersFooters(epub.pages);
+    chapters = epub.chapters;
+  } else if (isDocxFile) {
+    sourceType = "docx";
+    onProgress?.({
+      stage: "Inspecting DOCX",
+      currentPage: 1,
+      totalPages: 1,
+      detail: "Reading paragraphs locally...",
+    });
+    const buffer = await file.arrayBuffer();
+    const result = await mammoth.extractRawText({ arrayBuffer: buffer });
+    const text = joinBrokenLines(
+      normalizeArabicPresentationForms(result.value || "")
+    )
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    pages.push({
+      pageNumber: 1,
+      text: text || "[Empty document]",
+      isScanned: false,
+      ocrStatus: "done",
+    });
+  } else if (isImageFile) {
+    sourceType = "image";
+    const imgUrl = await fileToPreviewDataUrl(file, 1800);
+    coverDataUrl = imgUrl;
+    pages.push({
+      pageNumber: 1,
+      text: "",
+      isScanned: true,
+      ocrStatus: "pending",
+      imageDataUrl: imgUrl,
+    });
+  } else {
+    sourceType = "text";
+    const raw = await file.text();
+    const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
+    pages.push({
+      pageNumber: 1,
+      text: cleaned || raw.trim(),
+      isScanned: false,
+      ocrStatus: "done",
+    });
+  }
+
+  const sampleText = pages
+    .filter((p) => p.text)
+    .slice(0, 5)
+    .map((p) => p.text)
+    .join("\n\n");
+  const isScannedDoc = pages.some((p) => p.isScanned);
+  const sampleLines = buildSampleLines(pages, 5);
+  const hasGarbledText =
+    Boolean(sampleText.trim()) &&
+    (isLikelyOcrGibberish(sampleText) || isSparseOrWatermarkText(sampleText));
+  const detectedLanguage: LanguageCode = sampleText.trim()
+    ? detectLanguage(sampleText, isScannedDoc ? "mixed" : undefined)
+    : isScannedDoc
+      ? "mixed"
+      : "en";
+
+  return {
+    id: bookId,
+    fileName: file.name,
+    fileSizeBytes: file.size,
+    title,
+    author,
+    sourceType,
+    pageCount: Math.max(1, pages.length),
+    detectedLanguage,
+    isScannedDoc,
+    autoRunOcr:
+      options?.autoOcrDefault !== undefined
+        ? options.autoOcrDefault
+        : isScannedDoc,
+    languageOverride: options?.ocrLanguageOverride || "auto",
+    sampleLines,
+    hasGarbledText,
+    coverDataUrl,
+    pages,
+    chapters,
+    sourceFile: isPdfFile ? file : undefined,
+  };
+}
+
+export async function runPreviewSampleOcr(
+  draft: import("../types/book").ImportPreviewDraft,
+  languageOverride?: OcrLanguageOverride
+): Promise<import("../types/book").ImportPreviewDraft> {
+  const lang = languageOverride || draft.languageOverride || "auto";
+  let imageUrl = draft.pages[0]?.imageDataUrl;
+
+  if (!imageUrl && draft.sourceFile && draft.sourceType === "pdf") {
+    const managedPdf = await openPdfFromBlob(draft.sourceFile);
+    try {
+      const firstPage = await managedPdf.pdf.getPage(1);
+      try {
+        imageUrl = await renderPdfPageToDataUrl(firstPage, 2100);
+      } finally {
+        firstPage.cleanup();
+      }
+    } finally {
+      await managedPdf.destroy();
+    }
+  }
+
+  if (!imageUrl) return draft;
+
+  const ocr = await runOnDeviceTesseractOcr(imageUrl, lang);
+  const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n").trim();
+
+  const updatedPages = draft.pages.map((p, idx) =>
+    idx === 0
+      ? {
+          ...p,
+          text: ocrText || p.text,
+          isScanned: true,
+          ocrStatus: "done" as const,
+          ocrNotes: ocr.notes,
+        }
+      : draft.sourceType === "pdf" && draft.hasGarbledText
+        ? {
+            ...p,
+            text: "",
+            isScanned: true,
+            ocrStatus: "pending" as const,
+          }
+        : p
+  );
+
+  const sampleLines = buildSampleLines(updatedPages, 5);
+  const detectedLanguage: LanguageCode = ocrText
+    ? detectLanguage(ocrText, ocr.detectedPrimaryLanguage)
+    : draft.detectedLanguage;
+
+  return {
+    ...draft,
+    isScannedDoc: true,
+    autoRunOcr: true,
+    hasGarbledText: !ocrText || isLikelyOcrGibberish(ocrText),
+    detectedLanguage,
+    sampleLines,
+    pages: updatedPages,
+  };
+}
+
+export async function commitImportPreviewToLibrary(
+  draft: import("../types/book").ImportPreviewDraft
+): Promise<Book> {
+  let hasStoredPdfBlob = false;
+  if (draft.sourceFile && draft.sourceType === "pdf") {
+    try {
+      await saveBookFileBlob(draft.id, draft.sourceFile);
+      hasStoredPdfBlob = true;
+    } catch {
+      hasStoredPdfBlob = false;
+    }
+  }
+
+  const now = Date.now();
+  const previewText = draft.pages
+    .filter((p) => p.text)
+    .slice(0, 5)
+    .map((p) => p.text)
+    .join("\n\n");
+
+  const resolvedLanguage: LanguageCode =
+    draft.languageOverride !== "auto"
+      ? draft.languageOverride
+      : previewText.trim()
+        ? detectLanguage(previewText, draft.detectedLanguage)
+        : draft.detectedLanguage;
+
+  return {
+    id: draft.id,
+    title: draft.title.trim() || draft.fileName,
+    author: draft.author.trim() || undefined,
+    sourceType: draft.sourceType,
+    primaryLanguage: resolvedLanguage,
+    createdAt: now,
+    updatedAt: now,
+    pages: draft.pages,
+    chapters: draft.chapters,
+    rawText: previewText.slice(0, 1200),
+    hasStoredPdfBlob,
+    coverDataUrl: draft.coverDataUrl || draft.pages[0]?.imageDataUrl,
     lastRead: {
       pageIndex: 0,
       sentenceIndex: 0,

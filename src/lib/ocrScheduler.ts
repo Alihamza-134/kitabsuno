@@ -49,7 +49,7 @@ export class PdfOcrScheduler {
   private bookId: string;
   private pages: BookPage[];
   private currentPrimaryLang: LanguageCode;
-  private speedMode: "fast" | "accurate";
+  private speedMode: "fast" | "balanced" | "accurate";
   private ocrLanguageOverride: OcrLanguageOverride;
   private autoOcr: boolean;
   private callbacks: OcrSchedulerCallbacks;
@@ -66,7 +66,7 @@ export class PdfOcrScheduler {
 
   constructor(
     book: Book,
-    speedMode: "fast" | "accurate",
+    speedMode: "fast" | "balanced" | "accurate",
     callbacks: OcrSchedulerCallbacks,
     ocrLanguageOverride: OcrLanguageOverride = "auto",
     autoOcr = true
@@ -93,7 +93,7 @@ export class PdfOcrScheduler {
     }
   }
 
-  public setSpeedMode(mode: "fast" | "accurate"): void {
+  public setSpeedMode(mode: "fast" | "balanced" | "accurate"): void {
     this.speedMode = mode;
   }
 
@@ -106,6 +106,16 @@ export class PdfOcrScheduler {
     if (enabled && !this.paused && !this.cancelled && !this.disposed) {
       this.ensureRunning();
     }
+  }
+
+  public startAllPendingNow(): void {
+    if (this.disposed) return;
+    this.autoOcr = true;
+    this.paused = false;
+    this.cancelled = false;
+    this.errorMessage = undefined;
+    this.emitStatus();
+    this.ensureRunning();
   }
 
   public syncBookPages(pages: BookPage[]): void {
@@ -201,7 +211,12 @@ export class PdfOcrScheduler {
       if (!pdf) return null;
       const pdfPage = await pdf.getPage(pageNumber);
       try {
-        const maxWidth = this.speedMode === "accurate" ? 2350 : 2000;
+        const maxWidth =
+          this.speedMode === "accurate"
+            ? 2350
+            : this.speedMode === "balanced"
+              ? 2100
+              : 1850;
         return await renderPdfPageToDataUrl(pdfPage, maxWidth);
       } finally {
         pdfPage.cleanup();
@@ -348,7 +363,12 @@ export class PdfOcrScheduler {
             }
             const pdfPage = await pdf.getPage(targetPage.pageNumber);
             try {
-              const maxWidth = this.speedMode === "accurate" ? 2350 : 2000;
+              const maxWidth =
+                this.speedMode === "accurate"
+                  ? 2350
+                  : this.speedMode === "balanced"
+                    ? 2100
+                    : 1850;
               renderedUrl = await renderPdfPageToDataUrl(pdfPage, maxWidth);
             } finally {
               pdfPage.cleanup();

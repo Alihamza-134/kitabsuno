@@ -39,6 +39,7 @@ interface NativeAndroidTtsBridge {
   getVoicesJson?: () => string;
   hasLanguage?: (langTag: string) => boolean;
   openTtsSettings?: () => boolean;
+  setVolumeButtonNavigationEnabled?: (enabled: boolean) => void;
   speak?: (
     utteranceId: string,
     text: string,
@@ -88,6 +89,39 @@ export function openDeviceTtsSettings(): boolean {
     }
   }
   return false;
+}
+
+export function setVolumeButtonNavigationEnabled(enabled: boolean): void {
+  const bridge = getNativeTtsBridge();
+  if (bridge && typeof bridge.setVolumeButtonNavigationEnabled === "function") {
+    try {
+      bridge.setVolumeButtonNavigationEnabled(enabled);
+    } catch {
+      // Ignore bridge error
+    }
+  }
+}
+
+export function updateNativeMediaState(
+  title: string,
+  subtitle: string,
+  isPlaying: boolean
+): void {
+  if (typeof window === "undefined") return;
+  const mediaBridge = (
+    window as unknown as {
+      KitabSunoMedia?: {
+        updateState?: (t: string, s: string, p: boolean) => void;
+      };
+    }
+  ).KitabSunoMedia;
+  if (mediaBridge && typeof mediaBridge.updateState === "function") {
+    try {
+      mediaBridge.updateState(title, subtitle, isPlaying);
+    } catch {
+      // Ignore media bridge errors
+    }
+  }
 }
 
 export function registerMediaActionHandler(

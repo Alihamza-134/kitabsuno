@@ -3,6 +3,10 @@ export type MonolingualCode = "ur" | "ar" | "en";
 export type BookSourceType = "pdf" | "docx" | "epub" | "image" | "text";
 export type OcrLanguageOverride = "auto" | "ur" | "ar" | "en" | "mixed";
 export type UiLanguage = "en" | "ur";
+export type HighlightColor = "yellow" | "green" | "blue" | "pink";
+export type ActiveHighlightTheme = "gold" | "teal" | "amber" | "sage";
+export type ThemeMode = "system" | "light" | "dark" | "sepia" | "amoled";
+export type OcrQualityMode = "fast" | "balanced" | "accurate";
 
 export interface WordToken {
   id: string;
@@ -66,6 +70,13 @@ export interface BookPage {
   ocrStatus?: "done" | "pending" | "processing" | "error";
   imageDataUrl?: string;
   ocrNotes?: string;
+  ocrWordBoxes?: Array<{
+    text: string;
+    leftPct: number;
+    topPct: number;
+    widthPct: number;
+    heightPct: number;
+  }>;
 }
 
 export interface ReadingProgress {
@@ -98,7 +109,7 @@ export interface BookHighlight {
   sentenceIndex: number;
   wordIndex?: number;
   text: string;
-  color: "yellow" | "green" | "blue";
+  color: HighlightColor;
   note?: string;
   createdAt: number;
 }
@@ -106,6 +117,7 @@ export interface BookHighlight {
 export interface Book {
   id: string;
   title: string;
+  author?: string;
   sourceType: BookSourceType;
   primaryLanguage: LanguageCode;
   createdAt: number;
@@ -113,6 +125,7 @@ export interface Book {
   pages: BookPage[];
   rawText: string;
   lastRead: ReadingProgress;
+  isFinished?: boolean;
   bookmarks?: number[];
   bookmarkItems?: PageBookmark[];
   notes?: BookNote[];
@@ -123,7 +136,6 @@ export interface Book {
   coverDataUrl?: string;
 }
 
-export type ThemeMode = "light" | "dark" | "sepia";
 export type ReadingSurfaceMode = "standard" | "sepia" | "high-contrast";
 export type LineSpacingMode = "compact" | "comfortable" | "relaxed";
 export type PageWidthMode = "narrow" | "standard" | "wide";
@@ -131,7 +143,8 @@ export type PageWidthMode = "narrow" | "standard" | "wide";
 export interface ReaderSettings {
   theme: ThemeMode;
   readingSurface?: ReadingSurfaceMode;
-  fontSize: number;
+  fontSize: number; // 14..40 (up to 200%)
+  fontScalePct: number; // 80..200
   lineSpacing?: LineSpacingMode;
   pageWidth?: PageWidthMode;
   dyslexiaFriendly?: boolean;
@@ -147,11 +160,16 @@ export interface ReaderSettings {
   ocrLanguageOverride: OcrLanguageOverride;
   stripDiacriticsForSpeech: boolean;
   autoOcr: boolean;
+  autoContinueNextPage: boolean;
+  volumeButtonPageTurn: boolean;
+  highlightColor: ActiveHighlightTheme;
   ocrSpeedMode: "fast" | "accurate";
+  ocrQuality: OcrQualityMode;
   preferredViewMode: "original" | "text" | "split";
   autoScroll: boolean;
   keepScreenAwake?: boolean;
   notifyOcrComplete?: boolean;
+  onboardingCompleted: boolean;
   preferredVoices: {
     ur?: string;
     ar?: string;
@@ -181,4 +199,24 @@ export interface DeviceVoiceStatus {
   isAndroid: boolean;
   isIOS: boolean;
   nativeEngineName: string;
+}
+
+export interface ImportPreviewDraft {
+  id: string;
+  fileName: string;
+  fileSizeBytes: number;
+  title: string;
+  author: string;
+  sourceType: BookSourceType;
+  pageCount: number;
+  detectedLanguage: LanguageCode;
+  isScannedDoc: boolean;
+  autoRunOcr: boolean;
+  languageOverride: OcrLanguageOverride;
+  sampleLines: string[];
+  hasGarbledText: boolean;
+  coverDataUrl?: string;
+  pages: BookPage[];
+  chapters?: Array<{ title: string; pageNumber: number }>;
+  sourceFile?: File;
 }
