@@ -413,6 +413,25 @@ export const SettingsScreen: React.FC = () => {
                 className="w-5 h-5 accent-[var(--ks-accent)]"
               />
             </label>
+
+            <label className="min-h-[52px] flex items-start justify-between gap-3 cursor-pointer pt-1">
+              <div className="min-w-0">
+                <div className="text-sm font-medium">
+                  {t(uiLang, "skipWatermarksLabel")}
+                </div>
+                <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
+                  {t(uiLang, "skipWatermarksHint")}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.skipWatermarksAndUrls !== false}
+                onChange={(e) =>
+                  updateSettings({ skipWatermarksAndUrls: e.target.checked })
+                }
+                className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
+              />
+            </label>
           </div>
         </section>
 

@@ -49,6 +49,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   ocrLanguageOverride: "auto",
   stripDiacriticsForSpeech: false,
   autoOcr: true,
+  skipWatermarksAndUrls: true,
   autoContinueNextPage: true,
   volumeButtonPageTurn: false,
   highlightColor: "gold",
@@ -119,6 +120,7 @@ export function loadSettings(): ReaderSettings {
       ocrLanguageOverride: parsed.ocrLanguageOverride || "auto",
       stripDiacriticsForSpeech: Boolean(parsed.stripDiacriticsForSpeech),
       autoOcr: parsed.autoOcr !== false,
+      skipWatermarksAndUrls: parsed.skipWatermarksAndUrls !== false,
       autoContinueNextPage: parsed.autoContinueNextPage !== false,
       volumeButtonPageTurn: Boolean(parsed.volumeButtonPageTurn),
       highlightColor:
@@ -340,6 +342,7 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
       p.text &&
       p.ocrStatus !== "pending" &&
       p.ocrStatus !== "processing" &&
+      p.ocrStatus !== "low_quality" &&
       !isLikelyOcrGibberish(p.text)
   );
   const nextRawText = cleanPreviewPages
@@ -493,6 +496,8 @@ export async function updateBookPagesPatch(
           (p) =>
             p.text &&
             p.ocrStatus !== "pending" &&
+            p.ocrStatus !== "processing" &&
+            p.ocrStatus !== "low_quality" &&
             !isLikelyOcrGibberish(p.text)
         )
         .slice(0, 5)
@@ -593,13 +598,14 @@ export async function clearOcrCacheForBook(bookId: string): Promise<number> {
   if (!book || book.isSample || book.sourceType !== "pdf") return 0;
   let resetPages = 0;
   const nextPages = book.pages.map((p) => {
-    if (p.isScanned && p.ocrStatus === "done") {
+    if (p.isScanned && (p.ocrStatus === "done" || p.ocrStatus === "low_quality")) {
       resetPages++;
       return {
         ...p,
         text: "",
         ocrStatus: "pending" as const,
         ocrNotes: undefined,
+        ocrDiagnostics: undefined,
         ocrWordBoxes: undefined,
       };
     }
@@ -658,7 +664,7 @@ export async function clearOcrCacheForAllBooks(): Promise<number> {
     if (book.isSample || book.sourceType !== "pdf") continue;
     let bookChanged = false;
     const nextPages = book.pages.map((p) => {
-      if (p.isScanned && p.ocrStatus === "done") {
+      if (p.isScanned && (p.ocrStatus === "done" || p.ocrStatus === "low_quality")) {
         bookChanged = true;
         resetPages++;
         return {
@@ -666,6 +672,7 @@ export async function clearOcrCacheForAllBooks(): Promise<number> {
           text: "",
           ocrStatus: "pending" as const,
           ocrNotes: undefined,
+          ocrDiagnostics: undefined,
           ocrWordBoxes: undefined,
         };
       }

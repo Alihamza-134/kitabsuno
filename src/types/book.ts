@@ -62,17 +62,71 @@ export interface ParsedDocument {
   primaryLanguage: LanguageCode;
 }
 
+export type OcrEngineId =
+  | "auto"
+  | "tesseract-urdu-nastaliq"
+  | "tesseract-arabic-naskh"
+  | "tesseract-per-line"
+  | "onnx-ppocrv5"
+  | "tesseract-eng";
+
+export interface OcrAttemptDiagnostic {
+  engine: string;
+  model: string;
+  language: string;
+  psm?: number;
+  qualityScore: number;
+  meanConfidence: number;
+  dictionaryMatchRatio: number;
+  scriptConsistency: number;
+  charPlausibility: number;
+  passed: boolean;
+  failureReasons: string[];
+  preview?: string;
+}
+
+export interface OcrDiagnostics {
+  detectedImageScript: "arabic_script" | "latin" | "mixed" | "unknown";
+  imageScriptScores?: {
+    arabic: number;
+    latin: number;
+    dotShare: number;
+    wideLigatureShare: number;
+  };
+  chosenEngine: string;
+  chosenModel: string;
+  chosenLanguage: string;
+  qualityScore: number;
+  meanConfidence: number;
+  dictionaryMatchRatio: number;
+  scriptConsistency: number;
+  charPlausibility: number;
+  passedGate: boolean;
+  watermarkMasked: boolean;
+  maskedBands?: Array<{
+    role: string;
+    topPct: number;
+    heightPct: number;
+    reason: string;
+  }>;
+  skippedLines?: string[];
+  attemptHistory?: OcrAttemptDiagnostic[];
+  failureReason?: string;
+  timestamp: number;
+}
+
 export interface BookPage {
   pageNumber: number;
   text: string;
   chapterTitle?: string;
   isScanned?: boolean;
-  ocrStatus?: "done" | "pending" | "processing" | "error";
+  ocrStatus?: "done" | "pending" | "processing" | "error" | "low_quality";
   imageDataUrl?: string;
   ocrNotes?: string;
   ocrConfidence?: number;
   ocrEngine?: string;
   ocrVersion?: number;
+  ocrDiagnostics?: OcrDiagnostics;
   userEdited?: boolean;
   ocrWordBoxes?: Array<{
     text: string;
@@ -168,6 +222,7 @@ export interface ReaderSettings {
   voiceMode: "device";
   ocrLanguageOverride: OcrLanguageOverride;
   stripDiacriticsForSpeech: boolean;
+  skipWatermarksAndUrls: boolean;
   autoOcr: boolean;
   autoContinueNextPage: boolean;
   volumeButtonPageTurn: boolean;

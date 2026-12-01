@@ -1527,6 +1527,7 @@ export interface FolderPageOcrJson {
   ocrStatus?: BookPage["ocrStatus"];
   isScanned?: boolean;
   ocrNotes?: string;
+  diagnostics?: BookPage["ocrDiagnostics"];
   chapterTitle?: string;
   updatedAt: number;
 }
@@ -1684,6 +1685,7 @@ export async function syncBookPageOcrToFolder(
     ocrStatus: page.ocrStatus || "done",
     isScanned: Boolean(page.isScanned),
     ocrNotes: page.ocrNotes,
+    diagnostics: page.ocrDiagnostics,
     chapterTitle: page.chapterTitle,
     updatedAt: Date.now(),
   };
@@ -2004,6 +2006,7 @@ export async function restoreLibraryFromFolder(
             ocrConfidence: pj.confidence,
             ocrEngine: pj.engine,
             ocrVersion: pj.version,
+            ocrDiagnostics: pj.diagnostics,
             userEdited: pj.userEdited,
             ocrWordBoxes: pj.boxes,
           });
