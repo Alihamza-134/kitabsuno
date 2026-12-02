@@ -1,11 +1,19 @@
 import JSZip from "jszip";
 import mammoth from "mammoth";
-import { pdfjsLib, openPdfFromBlob, openPdfFromFolder } from "./pdfConfig";
+import {
+  pdfjsLib,
+  openPdfFromBlob,
+  openPdfFromExternalUri,
+  openPdfFromFolder,
+} from "./pdfConfig";
 import type {
   Book,
   BookPage,
   BookSourceType,
   LanguageCode,
+  OcrAttemptDiagnostic,
+  OcrDiagnostics,
+  OcrEngineId,
   OcrLanguageOverride,
 } from "../types/book";
 import {
@@ -23,11 +31,22 @@ import {
 import { saveBookFileBlob } from "./storage";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
 import {
+  checkExternalUriStatusNative,
   computeContentHash,
-  deleteBookFolderOnly,
+  computeUriFingerprintNative,
+  readExternalUriBlobNative,
   syncFullBookToFolder,
-  writeOriginalBookFileToFolder,
+  writeCoverToCache,
 } from "./folderStorage";
+import {
+  analyzeImagePixelsForOcr,
+  type ImageScriptAnalysis,
+} from "./ocrImageAnalyzer";
+import {
+  partitionWatermarkAndUrlLines,
+  scoreOcrQuality,
+  type OcrQualityBreakdown,
+} from "./ocrQualityGate";
 
 export {
   cleanPdfExtractedText,
@@ -48,6 +67,11 @@ export interface OcrApiResponse {
   paragraphs: Array<{ text: string; language: LanguageCode }>;
   detectedPrimaryLanguage: LanguageCode;
   notes?: string;
+  ocrStatus?: BookPage["ocrStatus"];
+  confidence?: number;
+  engine?: string;
+  diagnostics?: OcrDiagnostics;
+  wordBoxes?: BookPage["ocrWordBoxes"];
 }
 
 type TesseractLangBundle = "urd+eng" | "ara+eng" | "eng+urd" | "eng";
@@ -147,7 +171,7 @@ async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
       corePath: `${baseUrl}/tesseract`,
       langPath: `${baseUrl}/tessdata`,
       workerBlobURL: false,
-      gzip: true,
+      gzip: false,
       cacheMethod: "write",
     });
   })().catch((err) => {
@@ -842,100 +866,248 @@ function deskewCanvasInPlace(canvas: HTMLCanvasElement): void {
 
 async function preprocessDataUrlForTesseract(
   imageDataUrl: string,
-  metricProfile: FontMetricProfile = "nastaliq"
-): Promise<{ dataUrl: string; width: number; height: number }> {
+  metricProfile: FontMetricProfile = "nastaliq",
+  skipWatermarks = true
+): Promise<{
+  dataUrl: string;
+  width: number;
+  height: number;
+  analysis: ImageScriptAnalysis;
+}> {
+  const emptyAnalysis: ImageScriptAnalysis = {
+    detectedImageScript: "unknown",
+    arabicScriptScore: 0,
+    latinScriptScore: 0,
+    dotComponentShare: 0,
+    wideLigatureShare: 0,
+    narrowStemShare: 0,
+    isDarkBackgroundInverted: false,
+    maskedBands: [],
+    lineBands: [],
+    width: 1000,
+    height: 1400,
+  };
   if (typeof document === "undefined") {
-    return { dataUrl: imageDataUrl, width: 1000, height: 1400 };
+    return {
+      dataUrl: imageDataUrl,
+      width: 1000,
+      height: 1400,
+      analysis: emptyAnalysis,
+    };
   }
-  return await new Promise<{ dataUrl: string; width: number; height: number }>(
-    (resolve) => {
-      const img = new Image();
-      img.onerror = () =>
-        resolve({ dataUrl: imageDataUrl, width: 1000, height: 1400 });
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        try {
-          const maxAxis = Math.max(img.width, img.height);
-          const targetMinAxis = metricProfile === "nastaliq" ? 2100 : 1900;
-          const maxScale = metricProfile === "nastaliq" ? 2.5 : 2.3;
-          const scale =
-            maxAxis < targetMinAxis
-              ? Math.min(maxScale, targetMinAxis / Math.max(1, maxAxis))
-              : 1;
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          const ctx = canvas.getContext("2d", { willReadFrequently: true });
-          if (!ctx) {
-            resolve({
-              dataUrl: imageDataUrl,
-              width: img.width || 1000,
-              height: img.height || 1400,
-            });
-            return;
-          }
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-          enhanceCanvasForOcr(canvas, {
-            suppressWatermarks: true,
-            metricProfile,
-          });
-          deskewCanvasInPlace(canvas);
-
-          resolve({
-            dataUrl: canvas.toDataURL("image/png"),
-            width: canvas.width,
-            height: canvas.height,
-          });
-        } catch {
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () =>
+      resolve({
+        dataUrl: imageDataUrl,
+        width: 1000,
+        height: 1400,
+        analysis: emptyAnalysis,
+      });
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      try {
+        const maxAxis = Math.max(img.width, img.height);
+        const targetMinAxis = metricProfile === "nastaliq" ? 2100 : 1900;
+        const maxScale = metricProfile === "nastaliq" ? 2.5 : 2.3;
+        const scale =
+          maxAxis < targetMinAxis
+            ? Math.min(maxScale, targetMinAxis / Math.max(1, maxAxis))
+            : 1;
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) {
           resolve({
             dataUrl: imageDataUrl,
             width: img.width || 1000,
             height: img.height || 1400,
+            analysis: emptyAnalysis,
           });
-        } finally {
-          canvas.width = 0;
-          canvas.height = 0;
+          return;
         }
-      };
-      img.src = imageDataUrl;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        const rawPixels = ctx.getImageData(
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        ).data;
+        const analysis = analyzeImagePixelsForOcr(
+          rawPixels,
+          canvas.width,
+          canvas.height
+        );
+
+        // White out edge watermark/URL header/footer strips before OCR
+        if (skipWatermarks && analysis.maskedBands.length > 0) {
+          ctx.fillStyle = "#FFFFFF";
+          for (const band of analysis.maskedBands) {
+            const topPx = Math.max(
+              0,
+              Math.floor((band.topPct / 100) * canvas.height) - 2
+            );
+            const hPx = Math.min(
+              canvas.height - topPx,
+              Math.ceil((band.heightPct / 100) * canvas.height) + 4
+            );
+            if (hPx > 0) {
+              ctx.fillRect(0, topPx, canvas.width, hPx);
+            }
+          }
+        }
+
+        enhanceCanvasForOcr(canvas, {
+          suppressWatermarks: skipWatermarks,
+          metricProfile,
+        });
+        deskewCanvasInPlace(canvas);
+
+        resolve({
+          dataUrl: canvas.toDataURL("image/png"),
+          width: canvas.width,
+          height: canvas.height,
+          analysis,
+        });
+      } catch {
+        resolve({
+          dataUrl: imageDataUrl,
+          width: img.width || 1000,
+          height: img.height || 1400,
+          analysis: emptyAnalysis,
+        });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+    img.src = imageDataUrl;
+  });
+}
+
+function modelLabelForBundle(bundle: TesseractLangBundle): string {
+  if (bundle === "ara+eng") return "ara.traineddata + eng.traineddata";
+  if (bundle === "eng") return "eng.traineddata";
+  return "urd.traineddata + eng.traineddata";
+}
+
+function engineLabelForSelection(
+  bundle: TesseractLangBundle,
+  requestedEngine?: OcrEngineId
+): string {
+  if (requestedEngine === "tesseract-per-line") return "tesseract-per-line";
+  if (bundle === "ara+eng") return "tesseract-arabic-naskh";
+  if (bundle === "eng") return "tesseract-eng";
+  return "tesseract-urdu-nastaliq";
+}
+
+function extractWordBoxesFromBlocks(
+  blocks: OcrParagraphBlock[]
+): BookPage["ocrWordBoxes"] {
+  const boxes: NonNullable<BookPage["ocrWordBoxes"]> = [];
+  for (const para of blocks) {
+    for (const w of para.words) {
+      if (!w.text) continue;
+      boxes.push({
+        text: w.text,
+        leftPct: Number((w.bbox.x0 * 100).toFixed(2)),
+        topPct: Number((w.bbox.y0 * 100).toFixed(2)),
+        widthPct: Number(((w.bbox.x1 - w.bbox.x0) * 100).toFixed(2)),
+        heightPct: Number(((w.bbox.y1 - w.bbox.y0) * 100).toFixed(2)),
+      });
+      if (boxes.length >= 600) return boxes;
     }
-  );
+  }
+  return boxes.length > 0 ? boxes : undefined;
 }
 
 export async function runOnDeviceTesseractOcr(
   imageDataUrl: string,
-  languageHint?: LanguageCode | OcrLanguageOverride
+  languageHint?: LanguageCode | OcrLanguageOverride,
+  options?: {
+    engine?: OcrEngineId;
+    skipWatermarksAndUrls?: boolean;
+    bookId?: string;
+  }
 ): Promise<OcrApiResponse> {
   const { PSM } = await import("tesseract.js");
+  const skipWatermarks = options?.skipWatermarksAndUrls !== false;
+  const requestedEngine = options?.engine || "auto";
   const normalizedHint: LanguageCode | undefined =
     !languageHint || languageHint === "auto" ? undefined : languageHint;
-  const primaryBundle = resolveTesseractLangBundle(normalizedHint);
-  const primaryProfile: FontMetricProfile =
-    primaryBundle === "ara+eng" ? "naskh" : "nastaliq";
-  const manualOverride =
-    languageHint && languageHint !== "auto" && languageHint !== "mixed";
+  const manualOverride = Boolean(
+    languageHint && languageHint !== "auto" && languageHint !== "mixed"
+  );
 
   const preprocessedCache = new Map<
     FontMetricProfile,
-    { dataUrl: string; width: number; height: number }
+    {
+      dataUrl: string;
+      width: number;
+      height: number;
+      analysis: ImageScriptAnalysis;
+    }
   >();
   const getPrepared = async (profile: FontMetricProfile) => {
     const cached = preprocessedCache.get(profile);
     if (cached) return cached;
-    const built = await preprocessDataUrlForTesseract(imageDataUrl, profile);
+    const built = await preprocessDataUrlForTesseract(
+      imageDataUrl,
+      profile,
+      skipWatermarks
+    );
     preprocessedCache.set(profile, built);
     return built;
   };
 
+  // Analyze pixels FIRST so an Arabic/Urdu page never gets misrouted to `eng`
+  const initialPrepared = await getPrepared(
+    normalizedHint === "ar" || requestedEngine === "tesseract-arabic-naskh"
+      ? "naskh"
+      : "nastaliq"
+  );
+  const pixelAnalysis = initialPrepared.analysis;
+
+  let primaryBundle: TesseractLangBundle =
+    resolveTesseractLangBundle(normalizedHint);
+  if (requestedEngine === "tesseract-urdu-nastaliq") {
+    primaryBundle = "urd+eng";
+  } else if (requestedEngine === "tesseract-arabic-naskh") {
+    primaryBundle = "ara+eng";
+  } else if (requestedEngine === "tesseract-eng") {
+    primaryBundle = "eng";
+  } else if (!manualOverride) {
+    if (pixelAnalysis.detectedImageScript === "arabic_script") {
+      primaryBundle = normalizedHint === "ar" ? "ara+eng" : "urd+eng";
+    } else if (
+      pixelAnalysis.detectedImageScript === "latin" &&
+      !normalizedHint
+    ) {
+      primaryBundle = "eng";
+    } else if (pixelAnalysis.detectedImageScript === "mixed") {
+      primaryBundle = "urd+eng";
+    }
+  }
+
+  const primaryProfile: FontMetricProfile =
+    primaryBundle === "ara+eng" ? "naskh" : "nastaliq";
+
+  const attemptHistory: OcrAttemptDiagnostic[] = [];
+  const allSkippedLines: string[] = [];
+
   const runPass = async (
     bundle: TesseractLangBundle,
     metricProfile: FontMetricProfile,
-    psmMode = PSM.AUTO
-  ): Promise<TwoPassCandidate> => {
+    psmMode = PSM.AUTO,
+    engineTag?: string
+  ): Promise<
+    TwoPassCandidate & { quality: OcrQualityBreakdown; skippedLines: string[] }
+  > => {
     const prepared = await getPrepared(metricProfile);
     const worker = await getOnDeviceTesseractWorker(bundle);
     try {
@@ -953,30 +1125,83 @@ export async function runOnDeviceTesseractOcr(
     });
     const rawText = data.text || "";
     const confidence = Number.isFinite(data.confidence) ? data.confidence : 0;
-    const paragraphs = cleanTesseractOcrText(rawText, bundle);
+    const { cleanText, skippedLines } = partitionWatermarkAndUrlLines(
+      rawText,
+      skipWatermarks
+    );
+    for (const s of skippedLines) {
+      if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
+    }
+
+    const paragraphs = cleanTesseractOcrText(cleanText || rawText, bundle);
     const blocks = extractParagraphBlocksFromPage(
       data.blocks,
-      rawText,
+      cleanText || rawText,
       bundle,
       prepared.width,
       prepared.height
     );
     const metrics = analyzeFontMetricsFromBlocks(data.blocks);
+    const wordConfidences = blocks.flatMap((b) =>
+      b.words.map((w) => w.confidence)
+    );
+    const quality = scoreOcrQuality({
+      text: paragraphs.join("\n\n") || cleanText || rawText,
+      wordConfidences,
+      pageConfidence: confidence,
+      expectedImageScript: pixelAnalysis.detectedImageScript,
+      languageHint:
+        languageHint && languageHint !== "auto" ? languageHint : undefined,
+    });
+
+    attemptHistory.push({
+      engine: engineTag || engineLabelForSelection(bundle, requestedEngine),
+      model: modelLabelForBundle(bundle),
+      language: bundle,
+      psm: Number(psmMode),
+      qualityScore: quality.qualityScore,
+      meanConfidence: quality.meanConfidence,
+      dictionaryMatchRatio: quality.dictionaryMatchRatio,
+      scriptConsistency: quality.scriptConsistency,
+      charPlausibility: quality.charPlausibility,
+      passed: quality.passed,
+      failureReasons: quality.failureReasons,
+      preview: (paragraphs[0] || cleanText || rawText).slice(0, 120),
+    });
+
     return {
       bundle,
       metricProfile,
       confidence,
-      rawText,
+      rawText: cleanText || rawText,
       paragraphs,
       blocks,
       metrics,
+      quality,
+      skippedLines,
     };
   };
 
   let pass1 = await runPass(primaryBundle, primaryProfile, PSM.AUTO);
-  let pass2: TwoPassCandidate | null = null;
+  let pass2:
+    | (TwoPassCandidate & {
+        quality: OcrQualityBreakdown;
+        skippedLines: string[];
+      })
+    | null = null;
 
-  if (!manualOverride) {
+  if (requestedEngine === "tesseract-per-line") {
+    try {
+      pass2 = await runPass(
+        primaryBundle,
+        primaryProfile,
+        PSM.SINGLE_BLOCK,
+        "tesseract-per-line"
+      );
+    } catch {
+      pass2 = null;
+    }
+  } else if (!manualOverride && requestedEngine === "auto") {
     const hasRtlChars = /[\u0600-\u06FF]/.test(pass1.rawText);
     const hasStrictUrdu = new RegExp(STRICT_URDU_GLYPH_RE.source).test(
       pass1.rawText
@@ -985,25 +1210,28 @@ export async function runOnDeviceTesseractOcr(
       pass1.rawText
     );
     const needsCrossVerification =
+      !pass1.quality.passed ||
       !normalizedHint ||
       normalizedHint === "mixed" ||
-      isLikelyOcrGibberish(pass1.rawText) ||
-      pass1.confidence < 72 ||
-      pass1.metrics.lowConfWordRatio >= 0.18 ||
+      pass1.confidence < 74 ||
+      pass1.metrics.lowConfWordRatio >= 0.16 ||
       pass1.paragraphs.length === 0;
 
     if (primaryBundle === "eng" || primaryBundle === "eng+urd") {
-      if (
-        isLikelyOcrGibberish(pass1.rawText) ||
-        pass1.confidence < 68 ||
-        hasRtlChars
-      ) {
+      const scriptMismatch =
+        pixelAnalysis.detectedImageScript === "arabic_script" || hasRtlChars;
+      if (!pass1.quality.passed || scriptMismatch || pass1.confidence < 68) {
         const urduPass = await runPass("urd+eng", "nastaliq", PSM.AUTO);
-        pass1 = urduPass;
         if (
+          urduPass.quality.qualityScore >= pass1.quality.qualityScore ||
+          scriptMismatch
+        ) {
+          pass1 = urduPass;
+        }
+        if (
+          !pass1.quality.passed ||
           urduPass.metrics.likelyFontStyle === "naskh" ||
-          urduPass.confidence < 72 ||
-          urduPass.metrics.lowConfWordRatio >= 0.18
+          urduPass.confidence < 72
         ) {
           pass2 = await runPass("ara+eng", "naskh", PSM.AUTO);
         }
@@ -1059,15 +1287,34 @@ export async function runOnDeviceTesseractOcr(
   const { paragraphs: reconciledParagraphs, dominantBundle } =
     reconcileTwoPassParagraphs(pass1, pass2);
 
-  const finalJoinedRaw = reconciledParagraphs.join("\n\n");
-  if (!finalJoinedRaw || isLikelyOcrGibberish(finalJoinedRaw)) {
-    return {
-      paragraphs: [],
-      detectedPrimaryLanguage: normalizedHint || "mixed",
-      notes:
-        "No cleanly readable text detected on this page by on-device OCR.",
-    };
+  const partitionedFinal = partitionWatermarkAndUrlLines(
+    reconciledParagraphs.join("\n\n"),
+    skipWatermarks
+  );
+  for (const s of partitionedFinal.skippedLines) {
+    if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
   }
+
+  const learnedParagraphs = (partitionedFinal.cleanText || "")
+    .split(/\n{2,}/)
+    .map((p) => applyLearnedOcrCorrections(p, options?.bookId).text.trim())
+    .filter(Boolean);
+
+  const finalJoinedText = learnedParagraphs.join("\n\n");
+  const winnerCandidate =
+    pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+      ? pass2
+      : pass1;
+  const finalQuality = scoreOcrQuality({
+    text: finalJoinedText,
+    wordConfidences: winnerCandidate.blocks.flatMap((b) =>
+      b.words.map((w) => w.confidence)
+    ),
+    pageConfidence: winnerCandidate.confidence,
+    expectedImageScript: pixelAnalysis.detectedImageScript,
+    languageHint:
+      languageHint && languageHint !== "auto" ? languageHint : undefined,
+  });
 
   const effectiveHint: LanguageCode =
     normalizedHint && normalizedHint !== "mixed"
@@ -1080,32 +1327,103 @@ export async function runOnDeviceTesseractOcr(
             : "ur"
           : "en";
 
-  const paragraphs = reconciledParagraphs.map((p) => ({
-    text: applyLearnedOcrCorrections(p).text,
+  const diagnostics: OcrDiagnostics = {
+    detectedImageScript: pixelAnalysis.detectedImageScript,
+    imageScriptScores: {
+      arabic: pixelAnalysis.arabicScriptScore,
+      latin: pixelAnalysis.latinScriptScore,
+      dotShare: pixelAnalysis.dotComponentShare,
+      wideLigatureShare: pixelAnalysis.wideLigatureShare,
+    },
+    chosenEngine: engineLabelForSelection(dominantBundle, requestedEngine),
+    chosenModel: modelLabelForBundle(dominantBundle),
+    chosenLanguage: dominantBundle,
+    qualityScore: finalQuality.qualityScore,
+    meanConfidence: finalQuality.meanConfidence,
+    dictionaryMatchRatio: finalQuality.dictionaryMatchRatio,
+    scriptConsistency: finalQuality.scriptConsistency,
+    charPlausibility: finalQuality.charPlausibility,
+    passedGate: finalQuality.passed,
+    watermarkMasked:
+      pixelAnalysis.maskedBands.length > 0 || allSkippedLines.length > 0,
+    maskedBands: pixelAnalysis.maskedBands,
+    skippedLines: allSkippedLines.slice(0, 12),
+    attemptHistory,
+    failureReason: finalQuality.passed
+      ? undefined
+      : finalQuality.failureReasons.join(", "),
+    timestamp: Date.now(),
+  };
+
+  if (!finalQuality.passed || !finalJoinedText) {
+    return {
+      paragraphs: learnedParagraphs.map((p) => ({
+        text: p,
+        language: detectLanguage(p, effectiveHint),
+      })),
+      detectedPrimaryLanguage: effectiveHint,
+      notes:
+        finalQuality.failureReasons.length > 0
+          ? `OCR quality low (${finalQuality.failureReasons.join(", ")}) — please review or retry.`
+          : "OCR quality low — please review or retry.",
+      ocrStatus: "low_quality",
+      confidence: finalQuality.meanConfidence,
+      engine: diagnostics.chosenEngine,
+      diagnostics,
+      wordBoxes: extractWordBoxesFromBlocks(winnerCandidate.blocks),
+    };
+  }
+
+  const paragraphs = learnedParagraphs.map((p) => ({
+    text: p,
     language: detectLanguage(p, effectiveHint),
   }));
-  const joined = paragraphs.map((p) => p.text).join("\n\n");
+
   return {
     paragraphs,
-    detectedPrimaryLanguage: joined
-      ? detectLanguage(joined, effectiveHint)
+    detectedPrimaryLanguage: finalJoinedText
+      ? detectLanguage(finalJoinedText, effectiveHint)
       : effectiveHint,
     notes: pass2
       ? "Scanned offline with Two-Pass Nastaliq/Naskh OCR."
       : "Scanned offline with On-Device Tesseract OCR.",
+    ocrStatus: "done",
+    confidence: finalQuality.meanConfidence,
+    engine: diagnostics.chosenEngine,
+    diagnostics,
+    wordBoxes: extractWordBoxesFromBlocks(winnerCandidate.blocks),
   };
 }
 
 export async function rescanPageOnDevice(
   imageDataUrl: string,
-  languageHint?: LanguageCode | OcrLanguageOverride
-): Promise<{ text: string; notes?: string; language: LanguageCode }> {
-  const result = await runOnDeviceTesseractOcr(imageDataUrl, languageHint);
+  languageHint?: LanguageCode | OcrLanguageOverride,
+  options?: {
+    engine?: OcrEngineId;
+    skipWatermarksAndUrls?: boolean;
+    bookId?: string;
+  }
+): Promise<{
+  text: string;
+  notes?: string;
+  language: LanguageCode;
+  ocrStatus?: BookPage["ocrStatus"];
+  confidence?: number;
+  engine?: string;
+  diagnostics?: OcrDiagnostics;
+  wordBoxes?: BookPage["ocrWordBoxes"];
+}> {
+  const result = await runOnDeviceTesseractOcr(imageDataUrl, languageHint, options);
   const text = result.paragraphs.map((p) => p.text).join("\n\n");
   return {
     text,
     notes: result.notes,
     language: result.detectedPrimaryLanguage,
+    ocrStatus: result.ocrStatus,
+    confidence: result.confidence,
+    engine: result.engine,
+    diagnostics: result.diagnostics,
+    wordBoxes: result.wordBoxes,
   };
 }
 
@@ -1755,11 +2073,18 @@ export async function extractImageBookFromDataUrl(
     detectedLang = ocr.detectedPrimaryLanguage || "mixed";
     page = {
       pageNumber: 1,
-      text: ocrText || "[No readable text detected in this photo]",
+      text:
+        ocr.ocrStatus === "low_quality"
+          ? ocrText || ""
+          : ocrText || "[No readable text detected in this photo]",
       isScanned: true,
-      ocrStatus: "done",
+      ocrStatus: ocr.ocrStatus || "done",
       imageDataUrl: croppedDataUrl,
       ocrNotes: ocr.notes,
+      ocrConfidence: ocr.confidence,
+      ocrEngine: ocr.engine,
+      ocrDiagnostics: ocr.diagnostics,
+      ocrWordBoxes: ocr.wordBoxes,
     };
   } catch (err) {
     page = {
@@ -2360,11 +2685,20 @@ export async function prepareImportPreview(
 }
 
 /**
- * Handles >64MB Android shared content:// URIs by copying directly inside native Java
- * into the Library Folder (`books/<id>/book.<ext>`) and streaming pages for preview.
+ * Handles ALL Android external/shared URIs (`content://` / `file://`) IN PLACE without copying
+ * the book binary into app storage (Add-on F). Reads PDF lazily via native range slices, or parses
+ * EPUB/DOCX/TXT/Image transiently in RAM.
  */
 export async function prepareImportPreviewFromContentUri(
-  payload: { name: string; mimeType?: string; contentUri: string },
+  payload: {
+    name: string;
+    mimeType?: string;
+    contentUri: string;
+    size?: number;
+    persisted?: boolean;
+    lastModified?: number;
+    canDeleteOriginal?: boolean;
+  },
   onProgress?: (progress: ExtractionProgress) => void,
   options?: {
     password?: string;
@@ -2383,43 +2717,53 @@ export async function prepareImportPreviewFromContentUri(
   const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
 
   onProgress?.({
-    stage: "Copying Large File",
+    stage: "Linking Book In Place",
     currentPage: 0,
     totalPages: 1,
     detail: fileName,
   });
 
-  const copyRes = await writeOriginalBookFileToFolder(bookId, ext, {
-    contentUri: payload.contentUri,
-    mimeType: payload.mimeType,
-  });
-
-  if (!copyRes.ok || copyRes.bytes <= 0) {
-    throw new Error(
-      "Could not copy large shared file into your library folder. Check folder access or free space."
-    );
-  }
+  const [fpRes, uriStatus] = await Promise.all([
+    computeUriFingerprintNative(payload.contentUri).catch(() => null),
+    checkExternalUriStatusNative(payload.contentUri).catch(() => null),
+  ]);
+  const fileSizeBytes = fpRes?.size || uriStatus?.size || payload.size || 0;
+  const fingerprint =
+    fpRes?.fingerprint || `uri_${fileSizeBytes}_${fileName}`;
+  const persisted = uriStatus ? uriStatus.persisted : Boolean(payload.persisted);
+  const canDeleteOriginal = uriStatus
+    ? Boolean(uriStatus.canDeleteOriginal)
+    : Boolean(payload.canDeleteOriginal);
+  const lastModified = uriStatus?.lastModified || payload.lastModified || now;
 
   let pages: BookPage[] = [];
+  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
+  let sourceType: BookSourceType = "pdf";
   let title = baseTitle;
   let author = "";
   let coverDataUrl: string | undefined;
 
   const isPdf = ext === "pdf" || payload.mimeType === "application/pdf";
-  if (!isPdf) {
-    throw new Error(
-      "Large content URI streaming currently supports PDF files over 64 MB."
-    );
-  }
+  const isEpub = ext === "epub" || payload.mimeType === "application/epub+zip";
+  const isDocx =
+    ext === "docx" ||
+    payload.mimeType ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const isImage =
+    Boolean(payload.mimeType?.startsWith("image/")) ||
+    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext);
 
-  try {
-    const managedPdf = await openPdfFromFolder(
-      bookId,
-      ext,
+  if (isPdf) {
+    sourceType = "pdf";
+    const managedPdf = await openPdfFromExternalUri(
+      payload.contentUri,
+      fileSizeBytes > 0 ? fileSizeBytes : undefined,
       options?.password
     );
     if (!managedPdf) {
-      throw new Error("Could not stream PDF file from library folder.");
+      throw new Error(
+        "Could not read PDF directly from its storage link. Re-select the file."
+      );
     }
     try {
       const { pdf } = managedPdf;
@@ -2438,7 +2782,7 @@ export async function prepareImportPreviewFromContentUri(
       for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
         const end = Math.min(totalPages, start + SCAN_BATCH - 1);
         onProgress?.({
-          stage: "Inspecting Large PDF",
+          stage: "Inspecting PDF",
           currentPage: end,
           totalPages,
           detail: `${end} / ${totalPages}`,
@@ -2496,10 +2840,66 @@ export async function prepareImportPreviewFromContentUri(
     } finally {
       await managedPdf.destroy();
     }
-  } catch (err) {
-    // Clean up partially copied folder if inspection failed (e.g. cancelled password)
-    await deleteBookFolderOnly(bookId).catch(() => {});
-    throw err;
+  } else {
+    const blob = await readExternalUriBlobNative(
+      payload.contentUri,
+      payload.mimeType
+    );
+    if (!blob || blob.size === 0) {
+      throw new Error("Could not read this file from its Android storage link.");
+    }
+    if (isEpub) {
+      sourceType = "epub";
+      const epub = await extractEpubArchive(blob, baseTitle, onProgress);
+      title = epub.title || baseTitle;
+      pages = stripRepeatingHeadersFooters(epub.pages);
+      chapters = epub.chapters;
+    } else if (isDocx) {
+      sourceType = "docx";
+      onProgress?.({
+        stage: "Inspecting DOCX",
+        currentPage: 1,
+        totalPages: 1,
+        detail: "Reading paragraphs locally...",
+      });
+      const buffer = await blob.arrayBuffer();
+      const result = await mammoth.extractRawText({ arrayBuffer: buffer });
+      const text = joinBrokenLines(
+        normalizeArabicPresentationForms(result.value || "")
+      )
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      pages.push({
+        pageNumber: 1,
+        text: text || "[Empty document]",
+        isScanned: false,
+        ocrStatus: "done",
+      });
+    } else if (isImage) {
+      sourceType = "image";
+      const fileObj = new File([blob], fileName, {
+        type: payload.mimeType || "image/jpeg",
+      });
+      const imgUrl = await fileToPreviewDataUrl(fileObj, 1800);
+      coverDataUrl = imgUrl;
+      pages.push({
+        pageNumber: 1,
+        text: "",
+        isScanned: true,
+        ocrStatus: "pending",
+        imageDataUrl: imgUrl,
+      });
+    } else {
+      sourceType = "text";
+      const raw = await blob.text();
+      const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
+      pages.push({
+        pageNumber: 1,
+        text: cleaned || raw.trim(),
+        isScanned: false,
+        ocrStatus: "done",
+      });
+    }
   }
 
   const sampleText = pages
@@ -2517,10 +2917,10 @@ export async function prepareImportPreviewFromContentUri(
   return {
     id: bookId,
     fileName,
-    fileSizeBytes: copyRes.bytes,
+    fileSizeBytes: fileSizeBytes || undefined || 0,
     title,
     author,
-    sourceType: "pdf",
+    sourceType,
     pageCount: Math.max(1, pages.length),
     detectedLanguage,
     isScannedDoc,
@@ -2535,10 +2935,275 @@ export async function prepareImportPreviewFromContentUri(
       (isLikelyOcrGibberish(sampleText) || isSparseOrWatermarkText(sampleText)),
     coverDataUrl,
     pages,
+    chapters,
     sourceContentUri: payload.contentUri,
+    sourceUri: payload.contentUri,
+    sourceUriPersisted: persisted,
+    sourceUriAccess: persisted ? "persisted" : "temporary",
+    canDeleteOriginal,
+    lastModified,
+    fingerprint,
     originalExt: ext,
-    contentHash: `uri_${copyRes.bytes}_${fileName}`,
+    contentHash: fingerprint,
   };
+}
+
+/**
+ * Fast batch in-place importer for Add-on F multi-file picker & Add Folder scans.
+ * Never copies original files into app storage; reads metadata, page count, sample pages,
+ * and first-page cover thumbnail in <1-2s per PDF.
+ */
+export async function importNativeExternalBookInPlace(
+  entry: {
+    uri: string;
+    name: string;
+    mimeType?: string;
+    size?: number;
+    lastModified?: number;
+    persisted?: boolean;
+    canDeleteOriginal?: boolean;
+    linkedFolderId?: string;
+    linkedFolderName?: string;
+  },
+  options?: {
+    existingByFingerprint?: Map<string, Book>;
+    ocrLanguageOverride?: OcrLanguageOverride;
+  }
+): Promise<{ status: "imported" | "duplicate" | "skipped"; book?: Book }> {
+  const fileName = entry.name || "Book.pdf";
+  const ext = fileName.split(".").pop()?.toLowerCase() || "";
+  const [fpRes, uriStatus] = await Promise.all([
+    computeUriFingerprintNative(entry.uri).catch(() => null),
+    checkExternalUriStatusNative(entry.uri).catch(() => null),
+  ]);
+  const size = fpRes?.size || uriStatus?.size || entry.size || 0;
+  const fingerprint = fpRes?.fingerprint || `uri_${size}_${fileName}`;
+  const existing = options?.existingByFingerprint?.get(fingerprint);
+  if (existing) {
+    return { status: "duplicate", book: existing };
+  }
+
+  const now = Date.now();
+  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+  const baseTitle =
+    fileName
+      .replace(/\.[^.]+$/, "")
+      .replace(/[_-]+/g, " ")
+      .trim() || "Untitled Book";
+
+  let title = baseTitle;
+  let author: string | undefined;
+  let sourceType: BookSourceType = "text";
+  let pages: BookPage[] = [];
+  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
+  let coverDataUrl: string | undefined;
+
+  const isPdf = ext === "pdf" || entry.mimeType === "application/pdf";
+  const isEpub = ext === "epub" || entry.mimeType === "application/epub+zip";
+  const isDocx =
+    ext === "docx" ||
+    entry.mimeType ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const isImage =
+    Boolean(entry.mimeType?.startsWith("image/")) ||
+    ["png", "jpg", "jpeg", "webp", "bmp"].includes(ext);
+
+  if (isPdf) {
+    sourceType = "pdf";
+    const managedPdf = await openPdfFromExternalUri(
+      entry.uri,
+      size > 0 ? size : undefined
+    );
+    if (!managedPdf) {
+      return { status: "skipped" };
+    }
+    try {
+      const { pdf } = managedPdf;
+      const totalPages = Math.max(1, pdf.numPages);
+      try {
+        const meta = await pdf.getMetadata();
+        const info = (meta?.info || {}) as { Title?: string; Author?: string };
+        if (info.Title && info.Title.trim().length > 1) title = info.Title.trim();
+        if (info.Author && info.Author.trim().length > 0) author = info.Author.trim();
+      } catch {
+        // Ignore optional metadata
+      }
+
+      // Inspect up to first 12 pages immediately for ultra-fast batch import,
+      // and lazily populate remaining pages for instant opening
+      const eagerCount = totalPages <= 40 ? totalPages : 12;
+      for (let pNum = 1; pNum <= totalPages; pNum++) {
+        if (pNum <= eagerCount) {
+          const page = await pdf.getPage(pNum);
+          try {
+            const tc = await page.getTextContent();
+            const extractedText = reconstructPdfPageLines(
+              tc.items as TextItemLike[]
+            );
+            const needsOcr = await pageNeedsOcr(page, extractedText);
+            pages.push({
+              pageNumber: pNum,
+              text: needsOcr ? "" : extractedText,
+              isScanned: needsOcr,
+              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
+            });
+          } finally {
+            page.cleanup();
+          }
+        } else {
+          pages.push({
+            pageNumber: pNum,
+            text: "",
+            isScanned: true,
+            ocrStatus: "pending",
+          });
+        }
+      }
+      pages = stripRepeatingHeadersFooters(pages);
+
+      try {
+        const firstPage = await pdf.getPage(1);
+        const thumbCanvas = document.createElement("canvas");
+        try {
+          const vp = firstPage.getViewport({ scale: 0.4 });
+          thumbCanvas.width = Math.max(1, Math.round(vp.width));
+          thumbCanvas.height = Math.max(1, Math.round(vp.height));
+          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
+          if (tCtx) {
+            tCtx.fillStyle = "#FFFFFF";
+            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+            await firstPage.render({
+              canvasContext: tCtx,
+              viewport: vp,
+              canvas: thumbCanvas,
+              background: "#FFFFFF",
+            }).promise;
+            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.7);
+          }
+        } finally {
+          thumbCanvas.width = 0;
+          thumbCanvas.height = 0;
+          firstPage.cleanup();
+        }
+      } catch {
+        // Optional cover
+      }
+    } finally {
+      await managedPdf.destroy();
+    }
+  } else {
+    const blob = await readExternalUriBlobNative(entry.uri, entry.mimeType);
+    if (!blob || blob.size === 0) return { status: "skipped" };
+    if (isEpub) {
+      sourceType = "epub";
+      const epub = await extractEpubArchive(blob, baseTitle);
+      title = epub.title || baseTitle;
+      pages = stripRepeatingHeadersFooters(epub.pages);
+      chapters = epub.chapters;
+    } else if (isDocx) {
+      sourceType = "docx";
+      const result = await mammoth.extractRawText({
+        arrayBuffer: await blob.arrayBuffer(),
+      });
+      const text = joinBrokenLines(
+        normalizeArabicPresentationForms(result.value || "")
+      )
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      pages = [
+        {
+          pageNumber: 1,
+          text: text || "[Empty document]",
+          isScanned: false,
+          ocrStatus: "done",
+        },
+      ];
+    } else if (isImage) {
+      sourceType = "image";
+      const imgUrl = await fileToPreviewDataUrl(
+        new File([blob], fileName, { type: entry.mimeType || "image/jpeg" }),
+        1800
+      );
+      coverDataUrl = imgUrl;
+      pages = [
+        {
+          pageNumber: 1,
+          text: "",
+          isScanned: true,
+          ocrStatus: "pending",
+          imageDataUrl: imgUrl,
+        },
+      ];
+    } else {
+      sourceType = "text";
+      const raw = await blob.text();
+      const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
+      pages = [
+        {
+          pageNumber: 1,
+          text: cleaned || raw.trim(),
+          isScanned: false,
+          ocrStatus: "done",
+        },
+      ];
+    }
+  }
+
+  const sampleText = pages
+    .filter((p) => p.text)
+    .slice(0, 5)
+    .map((p) => p.text)
+    .join("\n\n");
+  const isScannedDoc = pages.some((p) => p.isScanned);
+  const primaryLanguage: LanguageCode = sampleText.trim()
+    ? detectLanguage(sampleText, isScannedDoc ? "mixed" : undefined)
+    : isScannedDoc
+      ? "mixed"
+      : "en";
+
+  const persisted = uriStatus ? uriStatus.persisted : Boolean(entry.persisted);
+  const book: Book = {
+    id: bookId,
+    title,
+    author,
+    sourceType,
+    primaryLanguage,
+    createdAt: now,
+    updatedAt: now,
+    pages,
+    chapters,
+    rawText: sampleText.slice(0, 1200),
+    hasStoredPdfBlob: false,
+    hasFolderOriginal: false,
+    sourceUri: entry.uri,
+    sourceUriPersisted: persisted,
+    sourceUriAccess: persisted ? "persisted" : "temporary",
+    linkedFolderId: entry.linkedFolderId,
+    linkedFolderName: entry.linkedFolderName,
+    fingerprint,
+    lastModified: uriStatus?.lastModified || entry.lastModified || now,
+    canDeleteOriginal:
+      (uriStatus ? uriStatus.canDeleteOriginal : undefined) ??
+      entry.canDeleteOriginal,
+    coverDataUrl,
+    contentHash: fingerprint,
+    fileSizeBytes: size,
+    originalFileName: fileName,
+    originalExt: ext || (sourceType === "pdf" ? "pdf" : "txt"),
+    lastRead: {
+      pageIndex: 0,
+      sentenceIndex: 0,
+      wordIndexInSentence: 0,
+      progressPct: 0,
+      updatedAt: now,
+    },
+  };
+
+  if (coverDataUrl) {
+    await writeCoverToCache(book.id, coverDataUrl).catch(() => {});
+  }
+  await syncFullBookToFolder(book).catch(() => {});
+  return { status: "imported", book };
 }
 
 export async function runPreviewSampleOcr(
@@ -2549,11 +3214,14 @@ export async function runPreviewSampleOcr(
   let imageUrl = draft.pages[0]?.imageDataUrl;
 
   if (!imageUrl && draft.sourceType === "pdf") {
-    const managedPdf = draft.sourceFile
-      ? await openPdfFromBlob(draft.sourceFile)
-      : draft.sourceContentUri
-        ? await openPdfFromFolder(draft.id, draft.originalExt || "pdf")
-        : null;
+    const managedPdf = draft.sourceUri || draft.sourceContentUri
+      ? await openPdfFromExternalUri(
+          (draft.sourceUri || draft.sourceContentUri)!,
+          draft.fileSizeBytes
+        )
+      : draft.sourceFile
+        ? await openPdfFromBlob(draft.sourceFile)
+        : await openPdfFromFolder(draft.id, draft.originalExt || "pdf");
     if (managedPdf) {
       try {
         const firstPage = await managedPdf.pdf.getPage(1);
@@ -2579,8 +3247,12 @@ export async function runPreviewSampleOcr(
           ...p,
           text: ocrText || p.text,
           isScanned: true,
-          ocrStatus: "done" as const,
+          ocrStatus: ocr.ocrStatus || ("done" as const),
           ocrNotes: ocr.notes,
+          ocrConfidence: ocr.confidence,
+          ocrEngine: ocr.engine,
+          ocrDiagnostics: ocr.diagnostics,
+          ocrWordBoxes: ocr.wordBoxes,
         }
       : draft.sourceType === "pdf" && draft.hasGarbledText
         ? {
@@ -2601,7 +3273,10 @@ export async function runPreviewSampleOcr(
     ...draft,
     isScannedDoc: true,
     autoRunOcr: true,
-    hasGarbledText: !ocrText || isLikelyOcrGibberish(ocrText),
+    hasGarbledText:
+      ocr.ocrStatus === "low_quality" ||
+      !ocrText ||
+      isLikelyOcrGibberish(ocrText),
     detectedLanguage,
     sampleLines,
     pages: updatedPages,
@@ -2610,10 +3285,26 @@ export async function runPreviewSampleOcr(
 
 export async function commitImportPreviewToLibrary(
   draft: import("../types/book").ImportPreviewDraft,
-  onProgress?: (written: number, total: number) => void
+  onProgress?: (written: number, total: number) => void,
+  options?: { keepSharedIntentCopy?: boolean }
 ): Promise<Book> {
+  const effectiveSourceUri = draft.sourceUri || draft.sourceContentUri;
   let hasStoredPdfBlob = false;
-  if (draft.sourceFile && draft.sourceType === "pdf") {
+  let hasFolderOriginal = false;
+
+  // Add-on F: Never copy SAF/external-URI files into app storage unless caller explicitly opted into
+  // keepSharedIntentCopy for temporary shared intents
+  const shouldKeepIntentCopy =
+    Boolean(options?.keepSharedIntentCopy) &&
+    draft.sourceUriAccess === "temporary" &&
+    Boolean(effectiveSourceUri);
+
+  if (
+    draft.sourceFile &&
+    !effectiveSourceUri &&
+    draft.sourceType === "pdf" &&
+    draft.sourceFile.size <= 32 * 1024 * 1024
+  ) {
     try {
       await saveBookFileBlob(draft.id, draft.sourceFile);
       hasStoredPdfBlob = true;
@@ -2648,7 +3339,20 @@ export async function commitImportPreviewToLibrary(
     chapters: draft.chapters,
     rawText: previewText.slice(0, 1200),
     hasStoredPdfBlob,
-    hasFolderOriginal: Boolean(draft.sourceContentUri),
+    hasFolderOriginal,
+    sourceUri: effectiveSourceUri,
+    sourceUriPersisted: draft.sourceUriPersisted,
+    sourceUriAccess: effectiveSourceUri
+      ? shouldKeepIntentCopy
+        ? "cache-copy"
+        : draft.sourceUriAccess ||
+          (draft.sourceUriPersisted ? "persisted" : "temporary")
+      : undefined,
+    linkedFolderId: draft.linkedFolderId,
+    linkedFolderName: draft.linkedFolderName,
+    fingerprint: draft.fingerprint || draft.contentHash,
+    lastModified: draft.lastModified,
+    canDeleteOriginal: draft.canDeleteOriginal,
     coverDataUrl: draft.coverDataUrl || draft.pages[0]?.imageDataUrl,
     contentHash: draft.contentHash,
     fileSizeBytes: draft.fileSizeBytes,
@@ -2663,14 +3367,26 @@ export async function commitImportPreviewToLibrary(
     },
   };
 
-  // Write-through to chosen Library Folder (metadata, OCR pages, progress, annotations, original file)
-  const syncedOriginal = await syncFullBookToFolder(baseBook, {
-    // If copied via contentUri earlier during preview, original is already at books/<id>/book.<ext>
-    sourceFile: draft.sourceContentUri ? undefined : draft.sourceFile,
-    onFileProgress: onProgress,
-  });
+  if (baseBook.coverDataUrl) {
+    await writeCoverToCache(baseBook.id, baseBook.coverDataUrl).catch(() => {});
+  }
 
-  if (syncedOriginal || draft.sourceContentUri) {
+  const syncedOriginal = await (async () => {
+    let copyBlob: Blob | undefined = !effectiveSourceUri
+      ? draft.sourceFile
+      : undefined;
+    if (shouldKeepIntentCopy && effectiveSourceUri) {
+      copyBlob = (await readExternalUriBlobNative(effectiveSourceUri)) || undefined;
+    }
+    const wantCopy = Boolean(copyBlob) && (!effectiveSourceUri || shouldKeepIntentCopy);
+    return await syncFullBookToFolder(baseBook, {
+      sourceFile: wantCopy ? copyBlob : undefined,
+      copyOriginal: wantCopy,
+      onFileProgress: onProgress,
+    });
+  })();
+
+  if (syncedOriginal) {
     baseBook.hasFolderOriginal = true;
   }
 

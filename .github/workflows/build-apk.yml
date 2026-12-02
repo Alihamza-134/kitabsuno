@@ -39,6 +39,11 @@ jobs:
       - name: Install NPM Dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Run TypeScript & Add-on Verification
+        run: |
+          npm run lint
+          npx tsx scripts/verifyAddons.ts
+
       - name: Build 100% Offline Web Bundle
         run: npm run build
 
@@ -92,7 +97,7 @@ jobs:
           cd android
           ./gradlew assembleRelease bundleRelease --stacktrace
 
-      - name: Collect Build Artifacts
+      - name: Collect Build Artifacts, Checksums & Signing Fingerprint
         run: |
           mkdir -p apk-output
           cp android/app/build/outputs/apk/debug/app-debug.apk "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-debug.apk"
@@ -102,6 +107,38 @@ jobs:
           if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
             cp android/app/build/outputs/bundle/release/app-release.aab "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.aab"
           fi
+
+          # Generate SHA256SUMS.txt
+          (cd apk-output && sha256sum *.apk *.aab 2>/dev/null || sha256sum *.apk) > apk-output/SHA256SUMS.txt
+
+          # Extract signing certificate SHA-256 fingerprint
+          TARGET_APK="apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-debug.apk"
+          if [ -f "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.apk" ]; then
+            TARGET_APK="apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.apk"
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          {
+            echo "KitabSuno APK Signing Certificate Fingerprint"
+            echo "Artifact: $(basename "$TARGET_APK")"
+            if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --print-certs "$TARGET_APK"
+            else
+              keytool -printcert -jarfile "$TARGET_APK"
+            fi
+          } > apk-output/SIGNING_FINGERPRINT.txt || true
+
+          cat apk-output/SHA256SUMS.txt
+          cat apk-output/SIGNING_FINGERPRINT.txt
+          {
+            echo "### KitabSuno Android Build Checksums"
+            echo '```text'
+            cat apk-output/SHA256SUMS.txt
+            echo '```'
+            echo "### Signing Certificate SHA-256 Fingerprint"
+            echo '```text'
+            cat apk-output/SIGNING_FINGERPRINT.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           ls -lh apk-output
 
       - name: Upload Artifacts

@@ -1,5 +1,14 @@
 import React, { useRef, useState } from "react";
-import { Camera, FileText, Image as ImageIcon, Type } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
+import {
+  Camera,
+  FileText,
+  FolderPlus,
+  Image as ImageIcon,
+  Loader2,
+  Type,
+  X,
+} from "lucide-react";
 import { BottomSheet } from "./BottomSheet";
 import { useAppStore } from "../store/useAppStore";
 import { t } from "../i18n";
@@ -9,6 +18,10 @@ export const AddBookSheet: React.FC = () => {
   const isOpen = useAppStore((s) => s.addSheetOpen);
   const setAddSheetOpen = useAppStore((s) => s.setAddSheetOpen);
   const handleIncomingFile = useAppStore((s) => s.handleIncomingFile);
+  const importPickedNativeFiles = useAppStore((s) => s.importPickedNativeFiles);
+  const addLinkedFolder = useAppStore((s) => s.addLinkedFolder);
+  const cancelActiveFolderScan = useAppStore((s) => s.cancelActiveFolderScan);
+  const folderScanState = useAppStore((s) => s.folderScanState);
   const createTextBookAndOpen = useAppStore((s) => s.createTextBookAndOpen);
   const uiLang = useAppStore((s) => s.settings.uiLanguage);
 
@@ -19,6 +32,9 @@ export const AddBookSheet: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isNative =
+    typeof window !== "undefined" && Capacitor.isNativePlatform();
 
   const closeSheet = () => {
     setPasteMode(false);
@@ -76,13 +92,48 @@ export const AddBookSheet: React.FC = () => {
         className="hidden"
       />
 
+      {folderScanState?.active && (
+        <div className="mb-3 rounded-2xl border border-[var(--ks-accent)]/35 bg-[var(--ks-accent-soft)] p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--ks-accent)] shrink-0" />
+              <span className="text-xs font-bold truncate">
+                {t(uiLang, "folderScanningTitle", {
+                  folder: folderScanState.folderName,
+                })}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void cancelActiveFolderScan()}
+              aria-label={t(uiLang, "cancel")}
+              className="min-h-[34px] px-2.5 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold flex items-center gap-1 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{t(uiLang, "cancel")}</span>
+            </button>
+          </div>
+          <div className="text-[11px] text-[var(--ks-text-secondary)] font-mono-tabular truncate">
+            {t(uiLang, "folderScanningStats", {
+              dirs: folderScanState.scannedDirs,
+              found: folderScanState.foundCount,
+              imported: folderScanState.importedCount,
+            })}
+          </div>
+        </div>
+      )}
+
       {!pasteMode ? (
         <div className="space-y-2.5">
           <button
             type="button"
             onClick={() => {
               triggerHaptic("selection");
-              fileInputRef.current?.click();
+              if (isNative) {
+                void importPickedNativeFiles();
+              } else {
+                fileInputRef.current?.click();
+              }
             }}
             className="w-full min-h-[60px] p-3.5 rounded-2xl border border-[var(--ks-border)] bg-[var(--ks-bg)] hover:bg-[var(--ks-bg-subtle)] flex items-center gap-3.5 text-start transition-colors"
           >
@@ -98,6 +149,30 @@ export const AddBookSheet: React.FC = () => {
               </span>
             </span>
           </button>
+
+          {isNative && (
+            <button
+              type="button"
+              disabled={Boolean(folderScanState?.active)}
+              onClick={() => {
+                triggerHaptic("selection");
+                void addLinkedFolder();
+              }}
+              className="w-full min-h-[60px] p-3.5 rounded-2xl border border-[var(--ks-border)] bg-[var(--ks-bg)] hover:bg-[var(--ks-bg-subtle)] flex items-center gap-3.5 text-start transition-colors disabled:opacity-50"
+            >
+              <span className="w-11 h-11 rounded-xl bg-[var(--ks-accent-soft)] text-[var(--ks-accent)] flex items-center justify-center shrink-0">
+                <FolderPlus className="w-5 h-5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">
+                  {t(uiLang, "addFolderBtn")}
+                </span>
+                <span className="block text-xs text-[var(--ks-text-muted)]">
+                  {t(uiLang, "addFolderHint")}
+                </span>
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -220,3 +295,4 @@ export const AddBookSheet: React.FC = () => {
     </BottomSheet>
   );
 };
+

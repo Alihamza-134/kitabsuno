@@ -1,21 +1,34 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# KitabSuno R8 / ProGuard Keep Rules (Add-on D3)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,*Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# WebView JS bridges on MainActivity
+-keep class com.kitabsuno.app.MainActivity { *; }
+-keep class com.kitabsuno.app.MainActivity$* {
+    *;
+}
+-keepclassmembers class com.kitabsuno.app.MainActivity$* {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Capacitor Plugins & ActivityCallbacks
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+-keepclassmembers class * extends com.getcapacitor.Plugin {
+    @com.getcapacitor.PluginMethod <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+}
+-keep class com.kitabsuno.app.LibraryFolderPlugin { *; }
+-keep class com.kitabsuno.app.LibraryFolderPlugin$* { *; }
+-keep class com.getcapacitor.** { *; }
+
+# Foreground media playback service & AndroidX MediaSession
+-keep class com.kitabsuno.app.KitabSunoPlaybackService { *; }
+-keep class androidx.media.** { *; }
+-keep class android.support.v4.media.** { *; }
+
+# WebView settings & JSON
+-keep class android.webkit.WebSettings { *; }
+-dontwarn android.webkit.WebView**

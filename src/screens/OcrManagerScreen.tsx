@@ -1,19 +1,122 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   ArrowLeft,
+  CheckCircle2,
+  FlaskConical,
+  Loader2,
   Pause,
   Play,
   ScanText,
   Square,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import type { OcrLanguageOverride, OcrQualityMode } from "../types/book";
 import { useAppStore } from "../store/useAppStore";
+import { runOnDeviceTesseractOcr } from "../lib/documentExtractor";
 import { formatBytes, triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
 
 interface OcrManagerScreenProps {
   bookId?: string;
+}
+
+interface SelfTestCaseResult {
+  name: string;
+  reference: string;
+  recognized: string;
+  chosenEngine: string;
+  detectedScript: string;
+  cerPct: number;
+  werPct: number;
+  passed: boolean;
+  watermarkMasked?: boolean;
+}
+
+function editDistance(a: string[], b: string[]): number {
+  const n = a.length;
+  const m = b.length;
+  const dp = new Array<number>(m + 1);
+  for (let j = 0; j <= m; j++) dp[j] = j;
+  for (let i = 1; i <= n; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= m; j++) {
+      const tmp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      }
+      prev = tmp;
+    }
+  }
+  return dp[m];
+}
+
+function computeCerWer(reference: string, hypothesis: string) {
+  const refClean = reference.trim().replace(/\s+/g, " ");
+  const hypClean = hypothesis.trim().replace(/\s+/g, " ");
+  const refChars = Array.from(refClean);
+  const hypChars = Array.from(hypClean);
+  const cerPct =
+    refChars.length > 0
+      ? Number(
+          Math.min(
+            100,
+            (editDistance(refChars, hypChars) / refChars.length) * 100
+          ).toFixed(1)
+        )
+      : 0;
+  const refWords = refClean.split(/\s+/).filter(Boolean);
+  const hypWords = hypClean.split(/\s+/).filter(Boolean);
+  const werPct =
+    refWords.length > 0
+      ? Number(
+          Math.min(
+            100,
+            (editDistance(refWords, hypWords) / refWords.length) * 100
+          ).toFixed(1)
+        )
+      : 0;
+  return { cerPct, werPct };
+}
+
+function renderSyntheticOcrSample(options: {
+  text: string;
+  rtl: boolean;
+  font: string;
+  watermarkFooter?: string;
+}): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1100;
+  canvas.height = 420;
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) return "";
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = "#111827";
+  ctx.font = options.font;
+  ctx.textBaseline = "middle";
+  ctx.direction = options.rtl ? "rtl" : "ltr";
+  ctx.textAlign = "center";
+  ctx.fillText(options.text, canvas.width / 2, 190);
+
+  if (options.watermarkFooter) {
+    ctx.fillStyle = "#B91C1C";
+    ctx.fillRect(0, 355, canvas.width, 65);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "bold 24px sans-serif";
+    ctx.direction = "ltr";
+    ctx.fillText(options.watermarkFooter, canvas.width / 2, 388);
+  }
+
+  const url = canvas.toDataURL("image/png");
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
 }
 
 export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
@@ -33,11 +136,21 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
   const clearBookOcrCache = useAppStore((s) => s.clearBookOcrCache);
   const showToast = useAppStore((s) => s.showToast);
 
+  const [selectedDiagBookId, setSelectedDiagBookId] = useState<string>(
+    bookId || ""
+  );
+  const [selectedDiagPageNum, setSelectedDiagPageNum] = useState<number>(1);
+  const [selfTestRunning, setSelfTestRunning] = useState(false);
+  const [selfTestResults, setSelfTestResults] = useState<SelfTestCaseResult[] | null>(
+    null
+  );
+
   const scannedBooks = useMemo(() => {
     const list = books.filter(
       (b) =>
-        b.sourceType === "pdf" &&
-        b.pages.some((p) => p.isScanned || p.ocrStatus !== "done")
+        b.sourceType === "pdf" ||
+        b.sourceType === "image" ||
+        b.pages.some((p) => p.isScanned || p.ocrDiagnostics)
     );
     if (bookId) {
       return [...list].sort((a, b) =>
@@ -46,6 +159,130 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
     }
     return list;
   }, [books, bookId]);
+
+  const booksWithDiagnostics = useMemo(
+    () =>
+      books.filter((b) => b.pages.some((p) => Boolean(p.ocrDiagnostics))),
+    [books]
+  );
+
+  useEffect(() => {
+    if (!selectedDiagBookId && booksWithDiagnostics.length > 0) {
+      const preferred =
+        booksWithDiagnostics.find((b) => b.id === bookId) ||
+        booksWithDiagnostics[0];
+      setSelectedDiagBookId(preferred.id);
+      const firstDiagPage = preferred.pages.find((p) => p.ocrDiagnostics);
+      if (firstDiagPage) setSelectedDiagPageNum(firstDiagPage.pageNumber);
+    }
+  }, [booksWithDiagnostics, selectedDiagBookId, bookId]);
+
+  const activeDiagBook = useMemo(
+    () =>
+      booksWithDiagnostics.find((b) => b.id === selectedDiagBookId) ||
+      booksWithDiagnostics[0] ||
+      null,
+    [booksWithDiagnostics, selectedDiagBookId]
+  );
+
+  const activeDiagPages = useMemo(
+    () =>
+      activeDiagBook
+        ? activeDiagBook.pages.filter((p) => Boolean(p.ocrDiagnostics))
+        : [],
+    [activeDiagBook]
+  );
+
+  const activeDiagPage = useMemo(
+    () =>
+      activeDiagPages.find((p) => p.pageNumber === selectedDiagPageNum) ||
+      activeDiagPages[0] ||
+      null,
+    [activeDiagPages, selectedDiagPageNum]
+  );
+
+  const handleRunSelfTest = async () => {
+    if (selfTestRunning) return;
+    triggerHaptic("medium");
+    setSelfTestRunning(true);
+    try {
+      const cases = [
+        {
+          name: "Urdu (Auto Route)",
+          text: "کتاب سنو آف لائن مطالعہ کے لیے ہے",
+          rtl: true,
+          font: "38px 'Noto Naskh Arabic', serif",
+          expectedRtl: true,
+        },
+        {
+          name: "Arabic Naskh (Auto Route)",
+          text: "القراءة نافذة واسعة إلى المعرفة",
+          rtl: true,
+          font: "40px 'Noto Naskh Arabic', serif",
+          expectedRtl: true,
+        },
+        {
+          name: "English (Auto Route)",
+          text: "Offline reading keeps every book completely private.",
+          rtl: false,
+          font: "34px 'Inter', sans-serif",
+          expectedRtl: false,
+        },
+        {
+          name: "Watermark Strip Masking",
+          text: "Hello world offline book test.",
+          rtl: false,
+          font: "34px 'Inter', sans-serif",
+          watermarkFooter: "https://archive.org/download/freebooks.pk",
+          expectedRtl: false,
+        },
+      ];
+
+      const out: SelfTestCaseResult[] = [];
+      for (const item of cases) {
+        const imgUrl = renderSyntheticOcrSample({
+          text: item.text,
+          rtl: item.rtl,
+          font: item.font,
+          watermarkFooter: item.watermarkFooter,
+        });
+        const res = await runOnDeviceTesseractOcr(imgUrl, "auto", {
+          skipWatermarksAndUrls: true,
+        });
+        const recognized = res.paragraphs.map((p) => p.text).join(" ").trim();
+        const { cerPct, werPct } = computeCerWer(item.text, recognized);
+        const engine = res.diagnostics?.chosenEngine || res.engine || "auto";
+        const routeValid = item.expectedRtl
+          ? engine !== "tesseract-eng"
+          : engine === "tesseract-eng" || res.detectedPrimaryLanguage === "en";
+        const urlLeaked = item.watermarkFooter
+          ? /archive\.org|freebooks\.pk|https?:/i.test(recognized)
+          : false;
+
+        out.push({
+          name: item.name,
+          reference: item.text,
+          recognized,
+          chosenEngine: engine,
+          detectedScript: res.diagnostics?.detectedImageScript || "unknown",
+          cerPct,
+          werPct,
+          watermarkMasked: item.watermarkFooter
+            ? Boolean(res.diagnostics?.watermarkMasked) && !urlLeaked
+            : undefined,
+          passed: routeValid && !urlLeaked && recognized.length > 0,
+        });
+      }
+      setSelfTestResults(out);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "OCR self-test failed",
+        "error"
+      );
+    } finally {
+      setSelfTestRunning(false);
+    }
+  };
 
   const qualityOptions: Array<{
     val: OcrQualityMode;
@@ -66,6 +303,21 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
     { val: "en", key: "langEnglish" },
     { val: "mixed", key: "langMixed" },
   ];
+
+  const avgSelfTestCer =
+    selfTestResults && selfTestResults.length > 0
+      ? (
+          selfTestResults.reduce((sum, r) => sum + r.cerPct, 0) /
+          selfTestResults.length
+        ).toFixed(1)
+      : null;
+  const avgSelfTestWer =
+    selfTestResults && selfTestResults.length > 0
+      ? (
+          selfTestResults.reduce((sum, r) => sum + r.werPct, 0) /
+          selfTestResults.length
+        ).toFixed(1)
+      : null;
 
   return (
     <div className="min-h-dvh pb-36 pt-safe">
@@ -272,7 +524,238 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
             })}
           </div>
         )}
+
+        {/* Add-on E: OCR Diagnostics Inspector */}
+        <section className="ks-card p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Activity className="w-4 h-4 text-[var(--ks-accent)]" />
+            <span>{t(uiLang, "ocrDiagnosticsHeading")}</span>
+          </div>
+
+          {booksWithDiagnostics.length === 0 || !activeDiagPage?.ocrDiagnostics ? (
+            <p className="text-xs text-[var(--ks-text-muted)]">
+              {t(uiLang, "ocrDebugNoData")}
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  aria-label={t(uiLang, "ocrDiagnosticsSelectBook")}
+                  value={activeDiagBook?.id || ""}
+                  onChange={(e) => {
+                    const nextBook = booksWithDiagnostics.find(
+                      (b) => b.id === e.target.value
+                    );
+                    setSelectedDiagBookId(e.target.value);
+                    const firstP = nextBook?.pages.find((p) => p.ocrDiagnostics);
+                    if (firstP) setSelectedDiagPageNum(firstP.pageNumber);
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-xs font-medium"
+                >
+                  {booksWithDiagnostics.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Page"
+                  value={activeDiagPage.pageNumber}
+                  onChange={(e) => setSelectedDiagPageNum(Number(e.target.value))}
+                  className="min-h-[42px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-xs font-mono-tabular"
+                >
+                  {activeDiagPages.map((p) => (
+                    <option key={p.pageNumber} value={p.pageNumber}>
+                      p. {p.pageNumber} ({p.ocrStatus})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(() => {
+                const diag = activeDiagPage.ocrDiagnostics!;
+                return (
+                  <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3 space-y-2 text-xs">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugScript")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.detectedImageScript}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugEngine")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.chosenEngine}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugModel")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.chosenModel}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugScore")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.qualityScore} / 100
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugDictMatch")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {Math.round(diag.dictionaryMatchRatio * 100)}%
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugConfidence")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {Math.round(diag.meanConfidence)}%
+                        </span>
+                      </div>
+                    </div>
+
+                    {(diag.maskedBands || []).length > 0 && (
+                      <div className="text-[11px] text-[var(--ks-text-secondary)]">
+                        {t(uiLang, "ocrDebugWatermarksMasked")}:{" "}
+                        {(diag.maskedBands || [])
+                          .map((b) => `${b.role} (${b.reason})`)
+                          .join(", ")}
+                      </div>
+                    )}
+
+                    {diag.failureReason && (
+                      <div className="text-[11px] font-medium text-[var(--ks-warning)]">
+                        {t(uiLang, "ocrDiagnosticsFailure")}: {diag.failureReason}
+                      </div>
+                    )}
+
+                    {(diag.attemptHistory || []).length > 0 && (
+                      <div className="pt-2 border-t border-[var(--ks-border)] space-y-1">
+                        <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugAttempts", {
+                            count: (diag.attemptHistory || []).length,
+                          })}
+                        </div>
+                        {(diag.attemptHistory || []).map((att, idx) => (
+                          <div
+                            key={idx}
+                            className="text-[11px] font-mono-tabular text-[var(--ks-text-secondary)] flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate">
+                              #{idx + 1} {att.engine} ({att.language})
+                            </span>
+                            <span className="shrink-0">
+                              score {att.qualityScore} · conf{" "}
+                              {Math.round(att.meanConfidence)}%
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </section>
+
+        {/* Add-on E: Interactive On-Device OCR Self-Test (CER / WER) */}
+        <section className="ks-card p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-sm font-bold flex items-center gap-2">
+                <FlaskConical className="w-4 h-4 text-[var(--ks-accent)]" />
+                <span>{t(uiLang, "ocrSelfTestTitle")}</span>
+              </div>
+              <p className="text-xs text-[var(--ks-text-secondary)] leading-relaxed">
+                {t(uiLang, "ocrSelfTestDesc")}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={selfTestRunning}
+            onClick={() => void handleRunSelfTest()}
+            className="min-h-[46px] px-4 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-55"
+          >
+            {selfTestRunning ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FlaskConical className="w-4 h-4" />
+            )}
+            <span>
+              {selfTestRunning
+                ? t(uiLang, "ocrSelfTestRunning")
+                : t(uiLang, "ocrSelfTestRunBtn")}
+            </span>
+          </button>
+
+          {selfTestResults && avgSelfTestCer !== null && avgSelfTestWer !== null && (
+            <div className="space-y-2.5 pt-1">
+              <div className="rounded-xl border border-[var(--ks-accent)]/35 bg-[var(--ks-accent-soft)] px-3 py-2 text-xs font-mono-tabular font-bold text-[var(--ks-accent)]">
+                {t(uiLang, "ocrSelfTestSummary", {
+                  cer: avgSelfTestCer,
+                  wer: avgSelfTestWer,
+                  wm: selfTestResults.some((r) => r.watermarkMasked)
+                    ? "OK"
+                    : "Check",
+                })}
+              </div>
+
+              <div className="space-y-2">
+                {selfTestResults.map((res) => (
+                  <div
+                    key={res.name}
+                    className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3 space-y-1 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold flex items-center gap-1.5">
+                        {res.passed ? (
+                          <CheckCircle2 className="w-4 h-4 text-[var(--ks-success)]" />
+                        ) : (
+                          <XCircle className="w-4 h-4 text-[var(--ks-danger)]" />
+                        )}
+                        {res.name}
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[var(--ks-text-secondary)]">
+                        CER {res.cerPct}% · WER {res.werPct}%
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--ks-text-muted)] font-mono-tabular">
+                      script={res.detectedScript} · engine={res.chosenEngine}
+                      {res.watermarkMasked !== undefined
+                        ? ` · watermarkMasked=${String(res.watermarkMasked)}`
+                        : ""}
+                    </div>
+                    <div
+                      dir="auto"
+                      className="text-xs text-[var(--ks-text)] truncate"
+                    >
+                      {res.recognized || "(empty)"}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );
 };
+

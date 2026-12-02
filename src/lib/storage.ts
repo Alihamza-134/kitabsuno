@@ -14,6 +14,7 @@ import {
 import {
   inferOriginalExtension,
   loadFolderConfig,
+  readExternalUriBlobNative,
   readOriginalBookBlobFromFolder,
   syncFullBookToFolder,
   syncLibraryManifestToFolder,
@@ -60,6 +61,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   keepScreenAwake: true,
   notifyOcrComplete: false,
   onboardingCompleted: false,
+  cacheMaxMb: 250,
+  keepSharedIntentCopy: false,
   preferredVoices: {},
 };
 
@@ -138,6 +141,11 @@ export function loadSettings(): ReaderSettings {
             ? "accurate"
             : "balanced",
       onboardingCompleted: Boolean(parsed.onboardingCompleted),
+      cacheMaxMb:
+        typeof parsed.cacheMaxMb === "number" && parsed.cacheMaxMb >= 50
+          ? Math.min(2000, Math.round(parsed.cacheMaxMb))
+          : DEFAULT_SETTINGS.cacheMaxMb,
+      keepSharedIntentCopy: Boolean(parsed.keepSharedIntentCopy),
       preferredVoices: {
         ...DEFAULT_SETTINGS.preferredVoices,
         ...(parsed.preferredVoices || {}),
@@ -920,6 +928,18 @@ export async function buildLibraryBackupZipBlob(
             b.id,
             ext,
             b.sourceType === "pdf" ? "application/pdf" : "application/octet-stream"
+          );
+        }
+        if (
+          !blob &&
+          b.sourceUri &&
+          b.sourceUriAccess !== "missing" &&
+          (b.fileSizeBytes || 0) <= 150 * 1024 * 1024
+        ) {
+          blob = await readExternalUriBlobNative(
+            b.sourceUri,
+            b.sourceType === "pdf" ? "application/pdf" : "application/octet-stream",
+            150 * 1024 * 1024
           );
         }
         if (blob && blob.size > 0 && blob.size <= 150 * 1024 * 1024) {

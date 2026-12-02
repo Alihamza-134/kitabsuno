@@ -84,25 +84,25 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
                   <span>1. Zero Tracking & 100% On-Device Processing</span>
                 </h2>
                 <p>
-                  KitabSuno requires no account, collects no analytics or crash telemetry, displays no ads, and communicates with no cloud servers. All PDFs, DOCX, EPUB, TXT documents, camera captures, OCR results, pronunciation rules, bookmarks, and notes reside locally on your device.
+                  KitabSuno requires no account, requests zero unnecessary permissions, collects no analytics or crash telemetry, displays no ads, contains zero third-party tracking SDKs, and makes zero server or cloud network requests. All documents, OCR results, pronunciation rules, bookmarks, and notes reside strictly on your device.
                 </p>
               </section>
 
               <section className="space-y-1.5">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  2. On-Device OCR & Built-In Speech
+                  2. In-Place Storage & Reinstall Resilience
                 </h2>
                 <p>
-                  Scanned PDF and image recognition runs strictly on your device using bundled Tesseract WASM models. Text-to-Speech runs locally using Android&apos;s built-in TextToSpeech engine or your browser&apos;s SpeechSynthesis API.
+                  PDF, DOCX, EPUB, TXT, and folder collections opened via Android&apos;s system picker are read directly in place without duplicating your book files. Your reading state, OCR pages (`ocr.jsonl`), and notes persist automatically inside the app&apos;s shared folder (`Android/media/com.kitabsuno.app/KitabSuno/`). Deleting a book removes only KitabSuno data by default unless you explicitly opt to delete an editable file.
                 </p>
               </section>
 
               <section className="space-y-1.5">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  3. Backup & Full Data Removal
+                  3. On-Device OCR, Built-In Speech & Full Removal
                 </h2>
                 <p>
-                  You can export your complete library, notes, bookmarks, and settings as a local `.zip` backup file or permanently erase all stored data at any time inside Privacy & Compliance.
+                  Scanned PDF and image recognition runs locally using bundled Tesseract WASM models with zero external downloads. Speech runs using Android&apos;s built-in TextToSpeech engine. You can export your entire library as a local `.zip` archive or erase all local data at any time in Settings.
                 </p>
               </section>
             </div>

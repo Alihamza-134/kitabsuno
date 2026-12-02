@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <!-- Only tiny app preferences may use Android Auto Backup (25 MB limit).
-         Books, PDFs, OCR cache, and WebView IndexedDB live in the user's
-         persistent SAF Library Folder and are explicitly excluded. -->
+         Books, PDFs, OCR cache, and WebView IndexedDB live in the app's
+         persistent Android/media library folder and are explicitly excluded. -->
     <include domain="sharedpref" path="." />
     <exclude domain="database" path="." />
     <exclude domain="file" path="." />

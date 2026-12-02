@@ -5,7 +5,10 @@ import {
   type ManagedPdfDocument,
 } from "../lib/pdfConfig";
 
+import type { Book } from "../types/book";
+
 interface BackgroundPageCanvasProps {
+  book?: Book;
   bookId: string;
   hasStoredPdfBlob?: boolean;
   hasFolderOriginal?: boolean;
@@ -20,6 +23,7 @@ interface BackgroundPageCanvasProps {
  * of the original page while reading or following synchronized audio.
  */
 export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
+  book,
   bookId,
   hasStoredPdfBlob,
   hasFolderOriginal,
@@ -84,7 +88,10 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
       };
     }
 
-    if (!hasStoredPdfBlob && !hasFolderOriginal) return;
+    const hasExternalSource = Boolean(
+      book?.sourceUri && book.sourceUriAccess !== "missing"
+    );
+    if (!hasStoredPdfBlob && !hasFolderOriginal && !hasExternalSource) return;
 
     const renderPdfPage = async () => {
       let activePage: pdfjsLib.PDFPageProxy | null = null;
@@ -96,7 +103,10 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
-          const loaded = await openPdfForBook(bookId, originalExt || "pdf");
+          const loaded = await openPdfForBook(
+            book || bookId,
+            originalExt || "pdf"
+          );
           if (!loaded || cancelled || mySeq !== renderSeqRef.current) {
             await loaded?.destroy().catch(() => {});
             return;
@@ -171,9 +181,22 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
         // Ignore
       }
     };
-  }, [bookId, hasStoredPdfBlob, hasFolderOriginal, originalExt, pageNumber, imageDataUrl]);
+  }, [
+    book,
+    bookId,
+    hasStoredPdfBlob,
+    hasFolderOriginal,
+    originalExt,
+    pageNumber,
+    imageDataUrl,
+  ]);
 
-  if (!hasStoredPdfBlob && !hasFolderOriginal && !imageDataUrl) return null;
+  const hasExternalSource = Boolean(
+    book?.sourceUri && book.sourceUriAccess !== "missing"
+  );
+  if (!hasStoredPdfBlob && !hasFolderOriginal && !hasExternalSource && !imageDataUrl) {
+    return null;
+  }
 
   return (
     <div

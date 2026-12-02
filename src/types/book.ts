@@ -172,6 +172,18 @@ export interface BookHighlight {
   createdAt: number;
 }
 
+export type SourceUriAccess = "persisted" | "temporary" | "missing" | "cache-copy";
+
+export interface LinkedFolder {
+  id: string;
+  uri: string;
+  displayName: string;
+  addedAt: number;
+  lastScannedAt: number;
+  bookCount: number;
+  valid?: boolean;
+}
+
 export interface Book {
   id: string;
   title: string;
@@ -192,6 +204,14 @@ export interface Book {
   isSample?: boolean;
   hasStoredPdfBlob?: boolean;
   hasFolderOriginal?: boolean;
+  sourceUri?: string;
+  sourceUriPersisted?: boolean;
+  sourceUriAccess?: SourceUriAccess;
+  linkedFolderId?: string;
+  linkedFolderName?: string;
+  fingerprint?: string;
+  lastModified?: number;
+  canDeleteOriginal?: boolean;
   coverDataUrl?: string;
   contentHash?: string;
   fileSizeBytes?: number;
@@ -234,6 +254,8 @@ export interface ReaderSettings {
   keepScreenAwake?: boolean;
   notifyOcrComplete?: boolean;
   onboardingCompleted: boolean;
+  cacheMaxMb?: number;
+  keepSharedIntentCopy?: boolean;
   preferredVoices: {
     ur?: string;
     ar?: string;
@@ -284,15 +306,30 @@ export interface ImportPreviewDraft {
   chapters?: Array<{ title: string; pageNumber: number }>;
   sourceFile?: File;
   sourceContentUri?: string;
+  sourceUri?: string;
+  sourceUriPersisted?: boolean;
+  sourceUriAccess?: SourceUriAccess;
+  linkedFolderId?: string;
+  linkedFolderName?: string;
+  fingerprint?: string;
+  lastModified?: number;
+  canDeleteOriginal?: boolean;
   contentHash?: string;
   originalExt?: string;
 }
 
-export type LibraryFolderBackend = "android-saf" | "web-fsa" | "opfs" | "none";
+export type LibraryFolderBackend =
+  | "android-media"
+  | "android-saf"
+  | "web-fsa"
+  | "opfs"
+  | "none";
 
 export interface LibraryFolderConfig {
   backend: LibraryFolderBackend;
   uri?: string;
+  path?: string;
+  cachePath?: string;
   rootSubdir?: string;
   displayName: string;
   configuredAt: number;
@@ -316,4 +353,5 @@ export interface PendingDeleteBatch {
   expiresAt: number;
   snapshots: Book[];
 }
+
 

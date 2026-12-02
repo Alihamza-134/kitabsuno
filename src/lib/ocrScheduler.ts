@@ -47,6 +47,7 @@ export interface OcrSchedulerCallbacks {
  * - Releases PDF pages and image strings immediately to handle 500+ page PDFs smoothly
  */
 export class PdfOcrScheduler {
+  private book: Book;
   private bookId: string;
   private originalExt?: string;
   private pages: BookPage[];
@@ -54,6 +55,7 @@ export class PdfOcrScheduler {
   private speedMode: "fast" | "balanced" | "accurate";
   private ocrLanguageOverride: OcrLanguageOverride;
   private autoOcr: boolean;
+  private skipWatermarksAndUrls: boolean;
   private callbacks: OcrSchedulerCallbacks;
   private paused = false;
   private cancelled = false;
@@ -71,13 +73,16 @@ export class PdfOcrScheduler {
     speedMode: "fast" | "balanced" | "accurate",
     callbacks: OcrSchedulerCallbacks,
     ocrLanguageOverride: OcrLanguageOverride = "auto",
-    autoOcr = true
+    autoOcr = true,
+    skipWatermarksAndUrls = true
   ) {
+    this.book = book;
     this.bookId = book.id;
     this.originalExt = book.originalExt;
     this.speedMode = speedMode;
     this.ocrLanguageOverride = ocrLanguageOverride;
     this.autoOcr = autoOcr;
+    this.skipWatermarksAndUrls = skipWatermarksAndUrls;
     this.callbacks = callbacks;
     this.currentPrimaryLang = book.primaryLanguage;
 
@@ -104,6 +109,10 @@ export class PdfOcrScheduler {
     this.ocrLanguageOverride = override;
   }
 
+  public setSkipWatermarksAndUrls(skip: boolean): void {
+    this.skipWatermarksAndUrls = skip;
+  }
+
   public setAutoOcr(enabled: boolean): void {
     this.autoOcr = enabled;
     if (enabled && !this.paused && !this.cancelled && !this.disposed) {
@@ -121,12 +130,18 @@ export class PdfOcrScheduler {
     this.ensureRunning();
   }
 
-  public syncBookPages(pages: BookPage[]): void {
+  public syncBookPages(pages: BookPage[], updatedBook?: Book): void {
+    if (updatedBook) {
+      this.book = updatedBook;
+    }
     const incomingByNum = new Map(pages.map((p) => [p.pageNumber, p]));
     this.pages = this.pages.map((existing) => {
       const inc = incomingByNum.get(existing.pageNumber);
       if (!inc) return existing;
-      if (inc.ocrStatus === "done" && existing.ocrStatus !== "done") {
+      if (
+        (inc.ocrStatus === "done" || inc.ocrStatus === "low_quality") &&
+        existing.ocrStatus !== "done"
+      ) {
         return inc;
       }
       return existing;
@@ -175,6 +190,7 @@ export class PdfOcrScheduler {
       target &&
       target.isScanned &&
       target.ocrStatus !== "done" &&
+      target.ocrStatus !== "low_quality" &&
       !this.priorityQueue.includes(pageNumber)
     ) {
       this.priorityQueue.unshift(pageNumber);
@@ -187,6 +203,7 @@ export class PdfOcrScheduler {
         ahead &&
         ahead.isScanned &&
         ahead.ocrStatus !== "done" &&
+        ahead.ocrStatus !== "low_quality" &&
         !this.priorityQueue.includes(ahead.pageNumber)
       ) {
         this.priorityQueue.push(ahead.pageNumber);
@@ -231,7 +248,7 @@ export class PdfOcrScheduler {
 
   private async getPdfDocument() {
     if (this.managedPdf) return this.managedPdf.pdf;
-    const loaded = await openPdfForBook(this.bookId, this.originalExt || "pdf");
+    const loaded = await openPdfForBook(this.book, this.originalExt || "pdf");
     if (!loaded) return null;
     this.managedPdf = loaded;
     return loaded.pdf;
@@ -253,7 +270,12 @@ export class PdfOcrScheduler {
     while (this.priorityQueue.length > 0) {
       const num = this.priorityQueue.shift()!;
       const p = this.pages.find((pg) => pg.pageNumber === num);
-      if (p && p.isScanned && p.ocrStatus !== "done") {
+      if (
+        p &&
+        p.isScanned &&
+        p.ocrStatus !== "done" &&
+        p.ocrStatus !== "low_quality"
+      ) {
         return p;
       }
     }
@@ -303,7 +325,10 @@ export class PdfOcrScheduler {
       return this.ocrLanguageOverride;
     }
     const prevReady = this.pages.find(
-      (p) => p.pageNumber === page.pageNumber - 1 && p.text.trim().length > 40
+      (p) =>
+        p.pageNumber === page.pageNumber - 1 &&
+        p.ocrStatus !== "low_quality" &&
+        p.text.trim().length > 40
     );
     if (prevReady) {
       return detectLanguage(prevReady.text, this.currentPrimaryLang);
@@ -314,7 +339,8 @@ export class PdfOcrScheduler {
   private emitStatus(): void {
     const totalPages = this.pages.length;
     const donePages = this.pages.filter(
-      (p) => !p.isScanned || p.ocrStatus === "done"
+      (p) =>
+        !p.isScanned || p.ocrStatus === "done" || p.ocrStatus === "low_quality"
     ).length;
     const pendingPages = Math.max(0, totalPages - donePages);
 
@@ -357,7 +383,7 @@ export class PdfOcrScheduler {
             const pdf = await this.getPdfDocument();
             if (!pdf) {
               this.errorMessage =
-                "Original PDF binary unavailable in local storage.";
+                "Original PDF file is unavailable or its link expired.";
               this.updatePageInMemory(targetPage.pageNumber, {
                 ocrStatus: "error",
               });
@@ -385,7 +411,10 @@ export class PdfOcrScheduler {
           }
 
           const hint = this.getLanguageHintForPage(targetPage);
-          const result = await runOnDeviceTesseractOcr(renderedUrl, hint);
+          const result = await runOnDeviceTesseractOcr(renderedUrl, hint, {
+            skipWatermarksAndUrls: this.skipWatermarksAndUrls,
+            bookId: this.bookId,
+          });
           const cleanedText = joinBrokenLines(
             result.paragraphs
               .map((p) => p.text.trim())
@@ -394,26 +423,39 @@ export class PdfOcrScheduler {
           );
 
           const isUnreadable =
+            result.ocrStatus === "low_quality" ||
             !cleanedText ||
             isLikelyOcrGibberish(cleanedText) ||
             isSparseOrWatermarkText(cleanedText);
 
+          const finalStatus: BookPage["ocrStatus"] =
+            result.ocrStatus === "low_quality"
+              ? "low_quality"
+              : isUnreadable && !cleanedText
+                ? "low_quality"
+                : "done";
+
           const finalText = cleanedText
             ? cleanedText
-            : `[Page ${targetPage.pageNumber}: Scanned visual or blank page — no readable text detected.]`;
+            : finalStatus === "low_quality"
+              ? ""
+              : `[Page ${targetPage.pageNumber}: Scanned visual or blank page — no readable text detected.]`;
 
           const ocrNotes = result.notes
             ? result.notes
             : isUnreadable && cleanedText
-              ? "Low-clarity scan — review text or try higher contrast photo."
+              ? "Low-clarity scan — review text or retry OCR."
               : undefined;
 
           const patch: Partial<BookPage> = {
             text: finalText,
-            ocrStatus: "done",
+            ocrStatus: finalStatus,
             ocrNotes,
-            ocrEngine: "tesseract-wasm-v7",
-            ocrVersion: 1,
+            ocrConfidence: result.confidence,
+            ocrEngine: result.engine || "tesseract-wasm-v7",
+            ocrVersion: 2,
+            ocrDiagnostics: result.diagnostics,
+            ocrWordBoxes: result.wordBoxes,
             userEdited: false,
             // Drop per-page dataURL on PDFs once OCR completes to keep memory minimal on 500+ page books
             imageDataUrl: undefined,

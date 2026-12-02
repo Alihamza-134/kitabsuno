@@ -10,6 +10,8 @@ import type {
   ImportPreviewDraft,
   LanguageCode,
   LibraryFolderConfig,
+  LinkedFolder,
+  OcrEngineId,
   OcrLanguageOverride,
   PendingDeleteBatch,
   ReaderSettings,
@@ -35,13 +37,15 @@ import {
   createBookFromText,
   extractImageBookFromDataUrl,
   fileToPreviewDataUrl,
+  importNativeExternalBookInPlace,
   prepareImportPreview,
   prepareImportPreviewFromContentUri,
+  renderPdfPageToDataUrl,
   rescanPageOnDevice,
   runPreviewSampleOcr,
   type ExtractionProgress,
 } from "../lib/documentExtractor";
-import { PdfPasswordRequiredError } from "../lib/pdfConfig";
+import { openPdfForBook, PdfPasswordRequiredError } from "../lib/pdfConfig";
 import { PdfOcrScheduler, type OcrSchedulerStatus } from "../lib/ocrScheduler";
 import {
   HybridTtsController,
@@ -57,24 +61,39 @@ import {
 } from "../lib/textProcessor";
 import { recordReadingSeconds } from "../lib/readingTimer";
 import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
+import { t } from "../i18n";
 import {
+  cancelFolderScanNative,
   checkConfiguredFolderHealth,
+  checkExternalUriStatusNative,
+  clearAppCache,
   computeContentHash,
+  computeUriFingerprintNative,
+  ensurePersistentLibraryInitialized,
   eraseLibraryFolderContents,
   executeTransactionalBookDelete,
+  findRelinkMatch,
   loadFolderConfig,
+  loadLinkedFoldersLocal,
   loadPendingDeletesLocal,
   migrateToNewLibraryFolder,
+  openPersistentFolderInFilesNative,
+  pickBookFilesNative,
   pickLibraryFolderInteractive,
+  pickSourceFolderNative,
+  pruneAppCacheLru,
   restoreLibraryFromFolder,
   saveFolderConfig,
+  saveLinkedFoldersLocal,
   savePendingDeletesLocal,
+  scanSourceFolderNative,
   syncBookAnnotationsToFolder,
   syncBookMetaToFolder,
   syncBookPageOcrToFolder,
   syncBookProgressToFolder,
   syncFullBookToFolder,
   syncLibraryManifestToFolder,
+  type RelinkMatchCandidate,
   type TransactionalDeleteDeps,
 } from "../lib/folderStorage";
 
@@ -110,6 +129,11 @@ export interface IncomingContentUriPayload {
   name: string;
   mimeType?: string;
   contentUri: string;
+  size?: number;
+  scheme?: string;
+  persisted?: boolean;
+  lastModified?: number;
+  canDeleteOriginal?: boolean;
 }
 
 interface AppStoreState {
@@ -170,6 +194,18 @@ interface AppStoreState {
   deleteProgress: { active: boolean; current: number; total: number } | null;
   failedCleanups: DeleteFailureDetail[];
 
+  // Add-on D + F: Linked SAF Source Folders & Scan State
+  linkedFolders: LinkedFolder[];
+  folderScanState: {
+    active: boolean;
+    scanId: string;
+    folderName: string;
+    scannedDirs: number;
+    foundCount: number;
+    currentDir: string;
+    importedCount: number;
+  } | null;
+
   initApp: () => Promise<void>;
   reloadBooks: () => Promise<void>;
   setActiveTab: (tab: MainTab) => void;
@@ -190,6 +226,16 @@ interface AppStoreState {
   changeLibraryFolderAction: (move: boolean) => Promise<void>;
   dismissRestoreSummary: () => void;
 
+  importPickedNativeFiles: () => Promise<void>;
+  addLinkedFolder: () => Promise<void>;
+  refreshLinkedFolder: (folderId: string) => Promise<void>;
+  removeLinkedFolder: (folderId: string) => Promise<void>;
+  cancelActiveFolderScan: () => Promise<void>;
+  relinkBookFile: (bookId: string) => Promise<boolean>;
+  relinkAllMissingBooks: () => Promise<number>;
+  clearAppCacheAction: () => Promise<void>;
+  openPersistentFolderAction: () => Promise<void>;
+
   handleIncomingFile: (
     file: File,
     password?: string,
@@ -197,7 +243,8 @@ interface AppStoreState {
   ) => Promise<void>;
   handleIncomingContentUri: (
     payload: IncomingContentUriPayload,
-    password?: string
+    password?: string,
+    skipDuplicateCheck?: boolean
   ) => Promise<void>;
   resolveDuplicateImport: (action: "open" | "importAnyway") => Promise<void>;
   cancelDuplicatePrompt: () => void;
@@ -268,7 +315,11 @@ interface AppStoreState {
   resumeOcr: (bookId: string) => void;
   cancelOcr: (bookId: string) => void;
   ocrAllPagesNow: (bookId: string) => void;
-  retryPageOcr: (bookId: string, pageNumber: number) => Promise<void>;
+  retryPageOcr: (
+    bookId: string,
+    pageNumber: number,
+    options?: { engine?: OcrEngineId; cropImageDataUrl?: string }
+  ) => Promise<void>;
   clearBookOcrCache: (bookId: string) => Promise<number>;
   clearAllOcrCache: () => Promise<number>;
   eraseAllData: () => Promise<void>;
@@ -727,9 +778,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         // Ignore
       }
 
+      const restoredLinkedFolders =
+        res.restoredLinkedFolders || loadLinkedFoldersLocal();
       const freshBooks = await getAllBooks();
       set({
         books: freshBooks,
+        linkedFolders: restoredLinkedFolders,
         restoreSummary: {
           books: res.restoredBooks,
           ocrPages: res.restoredOcrPages,
@@ -739,6 +793,186 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       });
     } finally {
       set({ migrationState: null });
+    }
+  };
+
+  const scanAndImportLinkedFolder = async (folder: LinkedFolder) => {
+    const scanId = `scan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    set({
+      folderScanState: {
+        active: true,
+        scanId,
+        folderName: folder.displayName,
+        scannedDirs: 0,
+        foundCount: 0,
+        currentDir: folder.displayName,
+        importedCount: 0,
+      },
+    });
+
+    try {
+      const scanRes = await scanSourceFolderNative(
+        folder.uri,
+        scanId,
+        (prog) => {
+          set((prev) =>
+            prev.folderScanState
+              ? {
+                  folderScanState: {
+                    ...prev.folderScanState,
+                    scannedDirs: prog.scannedDirs,
+                    foundCount: prog.foundCount,
+                    currentDir: prog.currentDir,
+                  },
+                }
+              : prev
+          );
+        }
+      );
+
+      if (scanRes.cancelled) {
+        get().showToast(t(get().settings.uiLanguage, "folderScanCancelled"), "info");
+        return;
+      }
+
+      const candidates: RelinkMatchCandidate[] = scanRes.files.map((f) => ({
+        uri: f.uri,
+        name: f.name,
+        size: f.size,
+        lastModified: f.lastModified,
+        canDeleteOriginal: f.canDeleteOriginal,
+      }));
+
+      // 1. Auto-relink any missing books first
+      let workingBooks = [...get().books];
+      let relinkedCount = 0;
+      const computeFp = (u: string) =>
+        computeUriFingerprintNative(u).then((r) => r.fingerprint);
+
+      for (let i = 0; i < workingBooks.length; i++) {
+        const b = workingBooks[i];
+        if (!b.sourceUri || b.sourceUriAccess !== "missing") continue;
+        const match = await findRelinkMatch(b, candidates, computeFp);
+        if (match) {
+          const updated: Book = {
+            ...b,
+            sourceUri: match.candidate.uri,
+            sourceUriPersisted: true,
+            sourceUriAccess: "persisted",
+            canDeleteOriginal: Boolean(match.candidate.canDeleteOriginal),
+            lastModified: match.candidate.lastModified || b.lastModified,
+            fingerprint: match.fingerprint || b.fingerprint,
+            updatedAt: Date.now(),
+          };
+          workingBooks[i] = updated;
+          await saveBook(updated);
+          await syncBookMetaToFolder(updated).catch(() => {});
+          relinkedCount++;
+        }
+      }
+      if (relinkedCount > 0) {
+        set({ books: workingBooks });
+      }
+
+      // 2. Import new external books in place without copying
+      const byFp = new Map<string, Book>();
+      for (const b of workingBooks) {
+        const fp = b.fingerprint || b.contentHash;
+        if (fp) byFp.set(fp, b);
+      }
+
+      let importedCount = 0;
+      let duplicateCount = 0;
+      let firstImportedBookId: string | null = null;
+      const newlyImported: Book[] = [];
+
+      for (const f of scanRes.files) {
+        const res = await importNativeExternalBookInPlace(
+          {
+            uri: f.uri,
+            name: f.name,
+            mimeType: f.mimeType,
+            size: f.size,
+            lastModified: f.lastModified,
+            persisted: true,
+            canDeleteOriginal: f.canDeleteOriginal,
+            linkedFolderId: folder.id,
+            linkedFolderName: folder.displayName,
+          },
+          {
+            existingByFingerprint: byFp,
+            ocrLanguageOverride: get().settings.ocrLanguageOverride,
+          }
+        );
+
+        if (res.status === "duplicate") {
+          duplicateCount++;
+          continue;
+        }
+        if (res.status === "imported" && res.book) {
+          if (res.book.fingerprint) byFp.set(res.book.fingerprint, res.book);
+          await saveBook(res.book);
+          newlyImported.push(res.book);
+          if (!firstImportedBookId) firstImportedBookId = res.book.id;
+          importedCount++;
+          set((prev) =>
+            prev.folderScanState
+              ? {
+                  folderScanState: {
+                    ...prev.folderScanState,
+                    importedCount,
+                  },
+                }
+              : prev
+          );
+        }
+      }
+
+      const nextLinked = get().linkedFolders.map((lf) =>
+        lf.id === folder.id
+          ? {
+              ...lf,
+              lastScannedAt: Date.now(),
+              bookCount: scanRes.files.length,
+            }
+          : lf
+      );
+      saveLinkedFoldersLocal(nextLinked);
+
+      const finalBooks = [...newlyImported.reverse(), ...workingBooks];
+      set({ books: finalBooks, linkedFolders: nextLinked });
+      await syncLibraryManifestToFolder(
+        finalBooks,
+        get().settings,
+        undefined,
+        nextLinked
+      ).catch(() => {});
+      void pruneAppCacheLru(get().settings.cacheMaxMb).catch(() => {});
+
+      const uiLang = get().settings.uiLanguage;
+      if (importedCount > 0 || relinkedCount > 0) {
+        get().showToast(
+          t(uiLang, "folderImportSummary", {
+            imported: importedCount,
+            relinked: relinkedCount,
+            skipped: duplicateCount,
+          }),
+          "success"
+        );
+      } else {
+        get().showToast(t(uiLang, "folderScanNoNewBooks"), "info");
+      }
+
+      if (importedCount === 1 && firstImportedBookId) {
+        get().openBookInReader(firstImportedBookId, 1);
+      }
+    } catch (err) {
+      get().showToast(
+        err instanceof Error ? err.message : "Could not scan folder.",
+        "error"
+      );
+    } finally {
+      set({ folderScanState: null });
     }
   };
 
@@ -785,8 +1019,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     deleteProgress: null,
     failedCleanups: [],
 
+    linkedFolders: loadLinkedFoldersLocal(),
+    folderScanState: null,
+
     initApp: async () => {
       try {
+        // Add-on D1: Automatically & silently initialize persistent shared storage (no picker prompt)
+        const initRes = await ensurePersistentLibraryInitialized().catch(
+          () => null
+        );
+        if (initRes?.config) {
+          set({ folderConfig: initRes.config, needsFolderSetup: false });
+        }
+
         // Auto-commit any interrupted pending deletes from a prior killed session
         const leftoverPending = loadPendingDeletesLocal();
         if (leftoverPending.length > 0) {
@@ -806,12 +1051,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const pendingIds = new Set(
           loadPendingDeletesLocal().flatMap((b) => b.bookIds)
         );
-        const books = (await getAllBooks()).filter((b) => !pendingIds.has(b.id));
-        const cfg = loadFolderConfig();
-        const st = get().settings;
+        let books = (await getAllBooks()).filter((b) => !pendingIds.has(b.id));
+        const cfg = initRes?.config || loadFolderConfig();
+
+        // Auto-detect & restore previous library on fresh reinstall (like WhatsApp)
+        if (
+          initRes?.hasExistingLibrary &&
+          (books.length === 0 || books.every((b) => b.isSample))
+        ) {
+          await runRestoreFromCurrentDriver().catch(() => {});
+          books = (await getAllBooks()).filter((b) => !pendingIds.has(b.id));
+        }
 
         let folderIssue: AppStoreState["folderIssue"] = null;
-        if (cfg) {
+        if (cfg && cfg.backend === "android-saf") {
           const health = await checkConfiguredFolderHealth();
           if (!health.valid && health.reason !== "ok") {
             folderIssue = {
@@ -828,11 +1081,61 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           books,
           folderConfig: cfg,
           folderIssue,
-          needsFolderSetup: Boolean(st.onboardingCompleted && !cfg),
+          needsFolderSetup: false,
+          linkedFolders: loadLinkedFoldersLocal(),
           isLoadingLibrary: false,
         });
+
+        // Non-blocking background sync, LRU cache pruning & SAF external URI health check
+        void (async () => {
+          await pruneAppCacheLru(get().settings.cacheMaxMb).catch(() => {});
+          let changedAny = false;
+          const refreshedBooks = [...get().books];
+          for (let i = 0; i < refreshedBooks.length; i++) {
+            const b = refreshedBooks[i];
+            if (!b.sourceUri || b.sourceUriAccess === "cache-copy") continue;
+            const status = await checkExternalUriStatusNative(b.sourceUri);
+            const nextAccess: Book["sourceUriAccess"] = status.readable
+              ? status.persisted
+                ? "persisted"
+                : "temporary"
+              : "missing";
+            if (
+              status.exists === false ||
+              !status.readable ||
+              nextAccess !== b.sourceUriAccess ||
+              Boolean(status.canDeleteOriginal) !== Boolean(b.canDeleteOriginal)
+            ) {
+              if (status.readable || b.sourceUriAccess !== "missing") {
+                const updated: Book = {
+                  ...b,
+                  sourceUriAccess: nextAccess,
+                  sourceUriPersisted: status.readable
+                    ? status.persisted
+                    : false,
+                  canDeleteOriginal: status.readable
+                    ? Boolean(status.canDeleteOriginal)
+                    : b.canDeleteOriginal,
+                };
+                refreshedBooks[i] = updated;
+                changedAny = true;
+                await saveBook(updated).catch(() => {});
+                await syncBookMetaToFolder(updated).catch(() => {});
+              }
+            }
+          }
+          if (changedAny) {
+            set({ books: refreshedBooks });
+          }
+          if (cfg && refreshedBooks.length > 0 && !initRes?.hasExistingLibrary) {
+            await syncLibraryManifestToFolder(
+              refreshedBooks,
+              get().settings
+            ).catch(() => {});
+          }
+        })();
       } catch {
-        set({ isLoadingLibrary: false });
+        set({ isLoadingLibrary: false, needsFolderSetup: false });
       }
 
       if (!mediaActionUnsub) {
@@ -948,7 +1251,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (
         patch.ocrQuality !== undefined ||
         patch.ocrLanguageOverride !== undefined ||
-        patch.autoOcr !== undefined
+        patch.autoOcr !== undefined ||
+        patch.skipWatermarksAndUrls !== undefined
       ) {
         for (const sched of ocrSchedulers.values()) {
           if (patch.ocrQuality) sched.setSpeedMode(mapOcrSpeed(patch.ocrQuality));
@@ -956,7 +1260,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             sched.setOcrLanguageOverride(patch.ocrLanguageOverride);
           }
           if (patch.autoOcr !== undefined) sched.setAutoOcr(patch.autoOcr);
+          if (patch.skipWatermarksAndUrls !== undefined) {
+            sched.setSkipWatermarksAndUrls(patch.skipWatermarksAndUrls);
+          }
         }
+      }
+
+      if (patch.cacheMaxMb !== undefined) {
+        void pruneAppCacheLru(next.cacheMaxMb).catch(() => {});
       }
 
       if (loadFolderConfig()) {
@@ -966,7 +1277,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     completeOnboarding: () => {
       get().updateSettings({ onboardingCompleted: true });
-      set({ needsFolderSetup: !loadFolderConfig() });
+      set({ needsFolderSetup: false });
     },
 
     chooseLibraryFolder: async (mode) => {
@@ -1070,6 +1381,339 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     dismissRestoreSummary: () => set({ restoreSummary: null }),
 
+    importPickedNativeFiles: async () => {
+      set({ addSheetOpen: false });
+      try {
+        const picked = await pickBookFilesNative();
+        if (picked.cancelled || !picked.files || picked.files.length === 0) {
+          return;
+        }
+
+        // Single file opens full Import Preview; multi-file imports rapidly in-place
+        if (picked.files.length === 1) {
+          const f = picked.files[0];
+          await get().handleIncomingContentUri({
+            name: f.name,
+            mimeType: f.mimeType,
+            contentUri: f.uri,
+            size: f.size,
+            persisted: f.persisted,
+            lastModified: f.lastModified,
+            canDeleteOriginal: f.canDeleteOriginal,
+          });
+          return;
+        }
+
+        const existing = [...get().books];
+        const byFp = new Map<string, Book>();
+        for (const b of existing) {
+          const fp = b.fingerprint || b.contentHash;
+          if (fp) byFp.set(fp, b);
+        }
+
+        const newlyImported: Book[] = [];
+        let dupCount = 0;
+
+        for (let i = 0; i < picked.files.length; i++) {
+          const f = picked.files[i];
+          set({
+            extractionProgress: {
+              stage: "Linking Books In Place",
+              currentPage: i + 1,
+              totalPages: picked.files.length,
+              detail: f.name,
+            },
+          });
+
+          const res = await importNativeExternalBookInPlace(
+            {
+              uri: f.uri,
+              name: f.name,
+              mimeType: f.mimeType,
+              size: f.size,
+              lastModified: f.lastModified,
+              persisted: f.persisted,
+              canDeleteOriginal: f.canDeleteOriginal,
+            },
+            {
+              existingByFingerprint: byFp,
+              ocrLanguageOverride: get().settings.ocrLanguageOverride,
+            }
+          );
+
+          if (res.status === "duplicate") {
+            dupCount++;
+          } else if (res.status === "imported" && res.book) {
+            if (res.book.fingerprint) byFp.set(res.book.fingerprint, res.book);
+            await saveBook(res.book);
+            newlyImported.push(res.book);
+          }
+        }
+
+        if (newlyImported.length > 0) {
+          const merged = [...newlyImported.reverse(), ...existing];
+          set({ books: merged });
+          await syncLibraryManifestToFolder(merged, get().settings).catch(
+            () => {}
+          );
+          void pruneAppCacheLru(get().settings.cacheMaxMb).catch(() => {});
+        }
+
+        get().showToast(
+          t(get().settings.uiLanguage, "folderImportSummary", {
+            imported: newlyImported.length,
+            relinked: 0,
+            skipped: dupCount,
+          }),
+          newlyImported.length > 0 ? "success" : "info"
+        );
+      } catch (err) {
+        get().showToast(
+          err instanceof Error ? err.message : "Could not pick files.",
+          "error"
+        );
+      } finally {
+        set({ extractionProgress: null });
+      }
+    },
+
+    addLinkedFolder: async () => {
+      set({ addSheetOpen: false });
+      try {
+        const picked = await pickSourceFolderNative();
+        if (picked.cancelled || !picked.uri) return;
+
+        const existingFolders = loadLinkedFoldersLocal();
+        const already = existingFolders.find((f) => f.uri === picked.uri);
+        const targetFolder: LinkedFolder = already || {
+          id: `fld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          uri: picked.uri,
+          displayName: picked.displayName || "Selected Folder",
+          addedAt: Date.now(),
+          lastScannedAt: 0,
+          bookCount: 0,
+          valid: true,
+        };
+
+        const nextFolders = already
+          ? existingFolders
+          : [targetFolder, ...existingFolders];
+        saveLinkedFoldersLocal(nextFolders);
+        set({ linkedFolders: nextFolders });
+
+        await scanAndImportLinkedFolder(targetFolder);
+      } catch (err) {
+        get().showToast(
+          err instanceof Error ? err.message : "Could not add folder.",
+          "error"
+        );
+      }
+    },
+
+    refreshLinkedFolder: async (folderId) => {
+      const folder = get().linkedFolders.find((f) => f.id === folderId);
+      if (!folder) return;
+      await scanAndImportLinkedFolder(folder);
+    },
+
+    removeLinkedFolder: async (folderId) => {
+      const nextFolders = get().linkedFolders.filter((f) => f.id !== folderId);
+      saveLinkedFoldersLocal(nextFolders);
+      set({ linkedFolders: nextFolders });
+      await syncLibraryManifestToFolder(
+        get().books,
+        get().settings,
+        undefined,
+        nextFolders
+      ).catch(() => {});
+    },
+
+    cancelActiveFolderScan: async () => {
+      const scanId = get().folderScanState?.scanId;
+      if (scanId) {
+        await cancelFolderScanNative(scanId);
+      }
+      set({ folderScanState: null });
+    },
+
+    relinkBookFile: async (bookId) => {
+      const target = get().books.find((b) => b.id === bookId);
+      if (!target) return false;
+      try {
+        const picked = await pickBookFilesNative();
+        if (picked.cancelled || !picked.files || picked.files.length === 0) {
+          return false;
+        }
+        const candidates: RelinkMatchCandidate[] = picked.files.map((f) => ({
+          uri: f.uri,
+          name: f.name,
+          size: f.size,
+          lastModified: f.lastModified,
+          canDeleteOriginal: f.canDeleteOriginal,
+        }));
+        const match = await findRelinkMatch(target, candidates, (u) =>
+          computeUriFingerprintNative(u).then((r) => r.fingerprint)
+        );
+        const chosen = match ? match.candidate : candidates[0];
+        const fpRes = await computeUriFingerprintNative(chosen.uri).catch(
+          () => null
+        );
+        const status = await checkExternalUriStatusNative(chosen.uri).catch(
+          () => null
+        );
+
+        const updated: Book = {
+          ...target,
+          sourceUri: chosen.uri,
+          sourceUriPersisted: status ? status.persisted : true,
+          sourceUriAccess: status?.persisted === false ? "temporary" : "persisted",
+          canDeleteOriginal: Boolean(
+            status?.canDeleteOriginal ?? chosen.canDeleteOriginal
+          ),
+          lastModified: chosen.lastModified || target.lastModified,
+          fileSizeBytes: fpRes?.size || chosen.size || target.fileSizeBytes,
+          fingerprint: fpRes?.fingerprint || match?.fingerprint || target.fingerprint,
+          updatedAt: Date.now(),
+        };
+        await saveBook(updated);
+        const nextBooks = get().books.map((b) => (b.id === bookId ? updated : b));
+        set({ books: nextBooks });
+        await syncBookMetaToFolder(updated).catch(() => {});
+        await syncLibraryManifestToFolder(nextBooks, get().settings).catch(
+          () => {}
+        );
+        get().showToast(
+          t(get().settings.uiLanguage, "relinkSuccessSingle", {
+            title: updated.title,
+          }),
+          "success"
+        );
+        return true;
+      } catch (err) {
+        get().showToast(
+          err instanceof Error ? err.message : "Could not relink file.",
+          "error"
+        );
+        return false;
+      }
+    },
+
+    relinkAllMissingBooks: async () => {
+      const missing = get().books.filter(
+        (b) => b.sourceUri && b.sourceUriAccess === "missing"
+      );
+      if (missing.length === 0) return 0;
+
+      try {
+        const picked = await pickSourceFolderNative();
+        if (picked.cancelled || !picked.uri) return 0;
+
+        const scanId = `relink_${Date.now()}`;
+        set({
+          folderScanState: {
+            active: true,
+            scanId,
+            folderName: picked.displayName || "Relink Scan",
+            scannedDirs: 0,
+            foundCount: 0,
+            currentDir: picked.displayName || "",
+            importedCount: 0,
+          },
+        });
+        const scanRes = await scanSourceFolderNative(
+          picked.uri,
+          scanId,
+          (prog) => {
+            set((prev) =>
+              prev.folderScanState
+                ? {
+                    folderScanState: {
+                      ...prev.folderScanState,
+                      scannedDirs: prog.scannedDirs,
+                      foundCount: prog.foundCount,
+                      currentDir: prog.currentDir,
+                    },
+                  }
+                : prev
+            );
+          }
+        );
+        if (scanRes.cancelled) return 0;
+
+        const candidates: RelinkMatchCandidate[] = scanRes.files.map((f) => ({
+          uri: f.uri,
+          name: f.name,
+          size: f.size,
+          lastModified: f.lastModified,
+          canDeleteOriginal: f.canDeleteOriginal,
+        }));
+        const computeFp = (u: string) =>
+          computeUriFingerprintNative(u).then((r) => r.fingerprint);
+
+        let count = 0;
+        const nextBooks = [...get().books];
+        for (let i = 0; i < nextBooks.length; i++) {
+          const b = nextBooks[i];
+          if (!b.sourceUri || b.sourceUriAccess !== "missing") continue;
+          const match = await findRelinkMatch(b, candidates, computeFp);
+          if (match) {
+            const updated: Book = {
+              ...b,
+              sourceUri: match.candidate.uri,
+              sourceUriPersisted: true,
+              sourceUriAccess: "persisted",
+              canDeleteOriginal: Boolean(match.candidate.canDeleteOriginal),
+              lastModified: match.candidate.lastModified || b.lastModified,
+              fingerprint: match.fingerprint || b.fingerprint,
+              updatedAt: Date.now(),
+            };
+            nextBooks[i] = updated;
+            await saveBook(updated);
+            await syncBookMetaToFolder(updated).catch(() => {});
+            count++;
+          }
+        }
+
+        if (count > 0) {
+          set({ books: nextBooks });
+          await syncLibraryManifestToFolder(nextBooks, get().settings).catch(
+            () => {}
+          );
+        }
+        get().showToast(
+          t(get().settings.uiLanguage, "relinkSummaryCount", { count }),
+          count > 0 ? "success" : "info"
+        );
+        return count;
+      } catch (err) {
+        get().showToast(
+          err instanceof Error ? err.message : "Could not relink files.",
+          "error"
+        );
+        return 0;
+      } finally {
+        set({ folderScanState: null });
+      }
+    },
+
+    clearAppCacheAction: async () => {
+      await clearAppCache();
+      get().showToast(
+        t(get().settings.uiLanguage, "cacheClearedToast"),
+        "success"
+      );
+    },
+
+    openPersistentFolderAction: async () => {
+      const res = await openPersistentFolderInFilesNative();
+      if (!res.opened) {
+        get().showToast(
+          res.path || res.message || "Android/media/com.kitabsuno.app/KitabSuno",
+          "info"
+        );
+      }
+    },
+
     handleIncomingFile: async (file, password, skipDuplicateCheck = false) => {
       set({ addSheetOpen: false });
 
@@ -1157,8 +1801,40 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
-    handleIncomingContentUri: async (payload, password) => {
+    handleIncomingContentUri: async (
+      payload,
+      password,
+      skipDuplicateCheck = false
+    ) => {
       set({ addSheetOpen: false });
+      if (!skipDuplicateCheck && !password) {
+        try {
+          const fpRes = await computeUriFingerprintNative(payload.contentUri);
+          const pendingIds = new Set(
+            loadPendingDeletesLocal().flatMap((b) => b.bookIds)
+          );
+          const dup = get().books.find(
+            (b) =>
+              !b.isSample &&
+              !pendingIds.has(b.id) &&
+              (b.fingerprint === fpRes.fingerprint ||
+                b.contentHash === fpRes.fingerprint)
+          );
+          if (dup) {
+            set({
+              duplicatePrompt: {
+                contentUri: payload,
+                existingBook: dup,
+                password,
+              },
+            });
+            return;
+          }
+        } catch {
+          // Proceed normally if URI fingerprint fails before preview
+        }
+      }
+
       set({
         extractionProgress: {
           stage: "Reading Shared File",
@@ -1214,7 +1890,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (prompt.file) {
         await get().handleIncomingFile(prompt.file, prompt.password, true);
       } else if (prompt.contentUri) {
-        await get().handleIncomingContentUri(prompt.contentUri, prompt.password);
+        await get().handleIncomingContentUri(
+          prompt.contentUri,
+          prompt.password,
+          true
+        );
       }
     },
 
@@ -1312,9 +1992,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 },
               });
             }
-          }
+          },
+          { keepSharedIntentCopy: get().settings.keepSharedIntentCopy }
         );
         await saveBook(newBook);
+        void pruneAppCacheLru(get().settings.cacheMaxMb).catch(() => {});
         const startAutoOcr = draft.autoRunOcr;
         const nextBooks = [newBook, ...get().books];
         set({
@@ -1493,12 +2175,27 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }));
       }
 
+      const currentBook = st.books.find((b) => b.id === activeBookId);
+      const currentPage = currentBook?.pages.find(
+        (p) => p.pageNumber === pageNumber
+      );
+      if (
+        !st.playback.ttsState.isPlaying &&
+        currentPage?.ocrStatus === "low_quality" &&
+        !currentPage.userEdited
+      ) {
+        get().showToast(
+          t(st.settings.uiLanguage, "ocrTtsBlockedLowQuality"),
+          "error"
+        );
+        return;
+      }
+
       const ctrl = getOrCreateTtsController();
       if (sentences.length === 0) {
-        const book = st.books.find((b) => b.id === activeBookId);
-        if (book) {
+        if (currentBook) {
           const rebuilt = buildSentencesForPage(
-            book,
+            currentBook,
             pageNumber,
             st.settings.stripDiacriticsForSpeech
           );
@@ -1518,6 +2215,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const st = get();
       const book = st.books.find((b) => b.id === bookId);
       if (!book) return;
+      const targetPage = book.pages.find((p) => p.pageNumber === pageNumber);
+      if (targetPage?.ocrStatus === "low_quality" && !targetPage.userEdited) {
+        get().showToast(
+          t(st.settings.uiLanguage, "ocrTtsBlockedLowQuality"),
+          "error"
+        );
+        return;
+      }
       const sentences = buildSentencesForPage(
         book,
         pageNumber,
@@ -1770,7 +2475,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }));
     },
 
-    deleteBooksByIds: async (ids, mode = "deleteFiles") => {
+    deleteBooksByIds: async (ids, mode = "appOnly") => {
       const idSet = new Set(ids);
       const targets = get().books.filter((b) => idSet.has(b.id));
       if (targets.length === 0) return;
@@ -1851,8 +2556,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!page) return;
 
       const trimmed = nextText.trim();
-      if (page.text && trimmed && page.text !== trimmed) {
-        learnFromPageEditDiff(page.text, trimmed);
+      if (trimmed && page.text !== trimmed) {
+        learnFromPageEditDiff(page.text || "", trimmed, {
+          bookId,
+          pageNumber,
+          imageCropDataUrl: page.imageDataUrl,
+          language: book.primaryLanguage,
+          engine: page.ocrEngine,
+        });
       }
 
       const updatedPage: BookPage = {
@@ -2072,11 +2783,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             },
           },
           settings.ocrLanguageOverride,
-          settings.autoOcr
+          settings.autoOcr,
+          settings.skipWatermarksAndUrls
         );
         ocrSchedulers.set(bookId, sched);
       } else {
-        sched.syncBookPages(book.pages);
+        sched.syncBookPages(book.pages, book);
       }
       if (priorityPage) {
         sched.prioritizePage(priorityPage);
@@ -2103,67 +2815,133 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       sched?.startAllPendingNow();
     },
 
-    retryPageOcr: async (bookId, pageNumber) => {
+    retryPageOcr: async (bookId, pageNumber, options) => {
       const st = get();
       const book = st.books.find((b) => b.id === bookId);
       if (!book) return;
       const page = book.pages.find((p) => p.pageNumber === pageNumber);
       if (!page) return;
 
-      if (book.sourceType === "image" && page.imageDataUrl) {
-        const updatedPages = book.pages.map((p) =>
-          p.pageNumber === pageNumber
-            ? { ...p, ocrStatus: "processing" as const }
-            : p
-        );
-        set((prev) => ({
-          books: prev.books.map((b) =>
-            b.id === bookId ? { ...b, pages: updatedPages } : b
-          ),
-        }));
-        try {
-          const res = await rescanPageOnDevice(
-            page.imageDataUrl,
-            st.settings.ocrLanguageOverride
-          );
-          const nextPage: BookPage = {
-            ...page,
-            text: res.text || page.text,
-            ocrStatus: "done",
-            ocrNotes: res.notes,
-            ocrEngine: "tesseract-wasm-v7",
-            ocrVersion: (page.ocrVersion || 1) + 1,
-          };
-          const donePages = book.pages.map((p) =>
-            p.pageNumber === pageNumber ? nextPage : p
-          );
-          await st.updateBook({
-            ...book,
-            pages: donePages,
-            primaryLanguage: res.language || book.primaryLanguage,
-            updatedAt: Date.now(),
-          });
-          if (loadFolderConfig()) {
-            await syncBookPageOcrToFolder(
-              bookId,
-              nextPage,
-              res.language || book.primaryLanguage
-            ).catch(() => {});
+      const shouldRunDirect =
+        (book.sourceType === "image" && Boolean(page.imageDataUrl)) ||
+        Boolean(options?.cropImageDataUrl) ||
+        Boolean(options?.engine);
+
+      if (shouldRunDirect) {
+        let imgUrl = options?.cropImageDataUrl || page.imageDataUrl;
+        if (!imgUrl && book.sourceType === "pdf") {
+          const sched = ocrSchedulers.get(bookId);
+          if (sched) {
+            imgUrl = (await sched.renderPagePreview(pageNumber)) || undefined;
           }
-        } catch {
-          const errPages = book.pages.map((p) =>
+          if (!imgUrl) {
+            const loaded = await openPdfForBook(
+              book,
+              book.originalExt || "pdf"
+            ).catch(() => null);
+            if (loaded) {
+              try {
+                const pdfPage = await loaded.pdf.getPage(pageNumber);
+                try {
+                  imgUrl = await renderPdfPageToDataUrl(pdfPage, 2200);
+                } finally {
+                  pdfPage.cleanup();
+                }
+              } finally {
+                await loaded.destroy().catch(() => {});
+              }
+            }
+          }
+        }
+
+        if (imgUrl) {
+          const processingPages = book.pages.map((p) =>
             p.pageNumber === pageNumber
-              ? { ...p, ocrStatus: "error" as const }
+              ? { ...p, ocrStatus: "processing" as const }
               : p
           );
-          await st.updateBook({ ...book, pages: errPages });
+          set((prev) => ({
+            books: prev.books.map((b) =>
+              b.id === bookId ? { ...b, pages: processingPages } : b
+            ),
+          }));
+
+          try {
+            const res = await rescanPageOnDevice(
+              imgUrl,
+              st.settings.ocrLanguageOverride,
+              {
+                engine: options?.engine,
+                skipWatermarksAndUrls: st.settings.skipWatermarksAndUrls,
+                bookId,
+              }
+            );
+            const nextPage: BookPage = {
+              ...page,
+              text:
+                res.ocrStatus === "low_quality"
+                  ? res.text
+                  : res.text || page.text,
+              ocrStatus: res.ocrStatus || "done",
+              ocrNotes: res.notes,
+              ocrConfidence: res.confidence,
+              ocrEngine: res.engine || page.ocrEngine,
+              ocrVersion: (page.ocrVersion || 1) + 1,
+              ocrDiagnostics: res.diagnostics,
+              ocrWordBoxes: res.wordBoxes,
+              userEdited: false,
+            };
+            const donePages = book.pages.map((p) =>
+              p.pageNumber === pageNumber ? nextPage : p
+            );
+            const updatedBook: Book = {
+              ...book,
+              pages: donePages,
+              primaryLanguage: res.language || book.primaryLanguage,
+              updatedAt: Date.now(),
+            };
+            await st.updateBook(updatedBook);
+            if (loadFolderConfig()) {
+              await syncBookPageOcrToFolder(
+                bookId,
+                nextPage,
+                updatedBook.primaryLanguage
+              ).catch(() => {});
+            }
+
+            const curPb = get().playback;
+            if (curPb.activeBookId === bookId && curPb.pageNumber === pageNumber) {
+              const rebuilt = buildSentencesForPage(
+                updatedBook,
+                pageNumber,
+                get().settings.stripDiacriticsForSpeech
+              );
+              ttsController?.setSentences(rebuilt, false);
+              set((prev) => ({
+                playback: { ...prev.playback, sentences: rebuilt },
+              }));
+            }
+          } catch {
+            const errPages = book.pages.map((p) =>
+              p.pageNumber === pageNumber
+                ? { ...p, ocrStatus: "error" as const }
+                : p
+            );
+            await st.updateBook({ ...book, pages: errPages });
+          }
+          return;
         }
-        return;
       }
 
       const resetPages = book.pages.map((p) =>
         p.pageNumber === pageNumber
-          ? { ...p, ocrStatus: "pending" as const, text: "" }
+          ? {
+              ...p,
+              ocrStatus: "pending" as const,
+              text: "",
+              ocrNotes: undefined,
+              ocrDiagnostics: undefined,
+            }
           : p
       );
       await st.updateBook({ ...book, pages: resetPages });

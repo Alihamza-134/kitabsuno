@@ -10,6 +10,7 @@ import type {
   LanguageCode,
   LibraryFolderBackend,
   LibraryFolderConfig,
+  LinkedFolder,
   PageBookmark,
   PendingDeleteBatch,
   ReaderSettings,
@@ -18,9 +19,10 @@ import type {
 import { loadAdaptiveProfile, saveAdaptiveProfile, type LearnedWordRule } from "./adaptiveLearning";
 import { parseDocumentText } from "./textProcessor";
 
-export const LIBRARY_SCHEMA_VERSION = 1;
-export const LIBRARY_APP_VERSION = "2.1.0";
+export const LIBRARY_SCHEMA_VERSION = 2;
+export const LIBRARY_APP_VERSION = "2.2.0";
 export const FOLDER_CONFIG_KEY = "kitabsuno_folder_config_v1";
+export const LINKED_FOLDERS_KEY = "kitabsuno_linked_folders_v1";
 export const PENDING_DELETES_KEY = "kitabsuno_pending_deletes_v1";
 const FSA_META_DB = "KitabSunoFolderMetaDB";
 const FSA_META_STORE = "handles";
@@ -56,12 +58,24 @@ export interface FolderDriver {
   displayName: string;
   uri?: string;
   rootSubdir?: string;
+  persistentPath?: string;
+  cachePath?: string;
   checkStatus: () => Promise<FolderHealthResult>;
-  getStorageInfo: () => Promise<{ availableBytes: number; usedBytes: number }>;
+  getStorageInfo: () => Promise<{
+    availableBytes: number;
+    usedBytes: number;
+    cacheBytes?: number;
+    persistentPath?: string;
+    cachePath?: string;
+  }>;
   readText: (
     relPath: string
   ) => Promise<{ exists: boolean; content: string; recoveredFromBackup?: boolean }>;
   writeTextAtomic: (
+    relPath: string,
+    content: string
+  ) => Promise<{ ok: boolean; bytes: number }>;
+  appendTextLines?: (
     relPath: string,
     content: string
   ) => Promise<{ ok: boolean; bytes: number }>;
@@ -100,6 +114,37 @@ export interface FolderDriver {
     move: boolean,
     onProgress?: (p: { current: number; total: number; currentFile: string }) => void
   ) => Promise<{ filesCopied: number; bytesCopied: number }>;
+}
+
+export interface NativePickedBookFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  lastModified: number;
+  persisted: boolean;
+  canDeleteOriginal: boolean;
+}
+
+export interface NativeScannedFolderFile {
+  uri: string;
+  name: string;
+  relPath: string;
+  mimeType: string;
+  size: number;
+  lastModified: number;
+  canDeleteOriginal: boolean;
+}
+
+export interface ExternalUriStatusResult {
+  readable: boolean;
+  exists: boolean;
+  persisted: boolean;
+  name?: string;
+  size?: number;
+  mimeType?: string;
+  lastModified?: number;
+  canDeleteOriginal?: boolean;
 }
 
 interface LibraryFolderNativePlugin {
@@ -204,7 +249,133 @@ interface LibraryFolderNativePlugin {
     sourceUri: string;
     mimeType?: string;
   }) => Promise<{ ok: boolean; bytes: number }>;
-  addListener: (
+  // Add-on D1: WhatsApp-style Android/media/<pkg>/KitabSuno/ + App Cache + Add-on F In-Place SAF
+  openPersistentRoot: () => Promise<{
+    ok: boolean;
+    persistentPath: string;
+    cachePath: string;
+    displayName: string;
+    hasLibraryJson: boolean;
+    hasBooksDir: boolean;
+    availableBytes: number;
+    usedBytes: number;
+    cacheBytes: number;
+  }>;
+  openPersistentFolderInFiles: () => Promise<{
+    opened: boolean;
+    path?: string;
+    message?: string;
+  }>;
+  mediaGetStorageInfo: () => Promise<{
+    availableBytes: number;
+    usedBytes: number;
+    cacheBytes: number;
+    persistentPath: string;
+    cachePath: string;
+  }>;
+  mediaReadTextFile: (args: { path: string }) => Promise<{
+    exists: boolean;
+    content: string;
+    recoveredFromBackup?: boolean;
+    size?: number;
+  }>;
+  mediaWriteTextAtomic: (args: {
+    path: string;
+    content: string;
+  }) => Promise<{ ok: boolean; bytes: number }>;
+  mediaAppendTextLines: (args: {
+    path: string;
+    content: string;
+  }) => Promise<{ ok: boolean; bytes: number }>;
+  mediaReadBinaryFile: (args: { path: string }) => Promise<{
+    exists: boolean;
+    base64?: string;
+    size?: number;
+  }>;
+  mediaWriteBinaryAtomic: (args: {
+    path: string;
+    base64: string;
+  }) => Promise<{ ok: boolean; bytes: number }>;
+  mediaBeginBinaryWrite: (args: {
+    path: string;
+    expectedBytes?: number;
+  }) => Promise<{ sessionId: string }>;
+  mediaAppendBinaryChunk: (args: {
+    sessionId: string;
+    base64: string;
+  }) => Promise<{ ok: boolean; bytes: number }>;
+  mediaFinishBinaryWrite: (args: {
+    sessionId: string;
+    cancel?: boolean;
+  }) => Promise<{ ok: boolean }>;
+  mediaReadBinarySlice: (args: {
+    path: string;
+    offset: number;
+    length: number;
+  }) => Promise<{ base64: string; bytesRead: number }>;
+  mediaGetFileInfo: (args: { path: string }) => Promise<{
+    exists: boolean;
+    size: number;
+    lastModified?: number;
+  }>;
+  mediaListDir: (args: { path: string }) => Promise<{ entries: FolderEntryInfo[] }>;
+  mediaDeletePath: (args: { path: string }) => Promise<{
+    deleted: boolean;
+    existed: boolean;
+  }>;
+  cacheGetStats: () => Promise<{
+    cachePath: string;
+    cacheBytes: number;
+    fileCount: number;
+  }>;
+  cacheWriteFile: (args: {
+    key: string;
+    base64: string;
+  }) => Promise<{ ok: boolean; bytes: number }>;
+  cacheReadFile: (args: { key: string }) => Promise<{
+    exists: boolean;
+    base64?: string;
+    bytes?: number;
+  }>;
+  cacheDeletePrefix: (args: { prefix: string }) => Promise<{ deleted: boolean }>;
+  cacheEvictLru: (args: { maxBytes: number }) => Promise<{
+    ok: boolean;
+    evicted: number;
+    remainingBytes: number;
+  }>;
+  cacheClearAll: () => Promise<{ ok: boolean }>;
+  pickBookFiles: () => Promise<{
+    cancelled: boolean;
+    files: NativePickedBookFile[];
+  }>;
+  pickSourceFolder: () => Promise<{
+    cancelled: boolean;
+    uri?: string;
+    displayName?: string;
+  }>;
+  scanSourceFolder: (args: { treeUri: string; scanId?: string }) => Promise<{
+    scanId: string;
+    cancelled: boolean;
+    scannedDirs: number;
+    files: NativeScannedFolderFile[];
+  }>;
+  cancelFolderScan: (args: { scanId: string }) => Promise<{ ok: boolean }>;
+  checkExternalUriStatus: (args: { uri: string }) => Promise<ExternalUriStatusResult>;
+  computeUriFingerprint: (args: { uri: string }) => Promise<{
+    fingerprint: string;
+    size: number;
+  }>;
+  readExternalUriSlice: (args: {
+    uri: string;
+    offset: number;
+    length: number;
+  }) => Promise<{ base64: string; bytesRead: number }>;
+  readExternalUriBytes: (args: {
+    uri: string;
+    maxBytes?: number;
+  }) => Promise<{ base64: string; size: number }>;
+  deleteExternalDocumentUri: (args: { uri: string }) => Promise<{ deleted: boolean }>;
+  addListener: ((
     eventName: "folderTransferProgress",
     listenerFunc: (data: {
       current: number;
@@ -213,7 +384,16 @@ interface LibraryFolderNativePlugin {
       totalBytes: number;
       currentFile: string;
     }) => void
-  ) => Promise<{ remove: () => Promise<void> }>;
+  ) => Promise<{ remove: () => Promise<void> }>) &
+    ((
+      eventName: "folderScanProgress",
+      listenerFunc: (data: {
+        scanId: string;
+        scannedDirs: number;
+        foundCount: number;
+        currentDir: string;
+      }) => void
+    ) => Promise<{ remove: () => Promise<void> }>);
 }
 
 const LibraryFolderNative =
@@ -406,6 +586,180 @@ async function loadWebFsaHandle(): Promise<DirHandleLike | null> {
   } catch {
     return null;
   }
+}
+
+// ---------- Driver 0: Android Media Automatic Persistent Driver (WhatsApp-style) ----------
+
+function createAndroidMediaDriver(config: LibraryFolderConfig): FolderDriver {
+  return {
+    backend: "android-media",
+    displayName:
+      config.displayName || "Android/media/com.kitabsuno.app/KitabSuno",
+    persistentPath: config.path,
+    cachePath: config.cachePath,
+
+    async checkStatus() {
+      try {
+        const res = await LibraryFolderNative.openPersistentRoot();
+        return {
+          valid: res.ok,
+          reason: "ok",
+          displayName: res.displayName,
+          hasLibraryJson: res.hasLibraryJson,
+          hasBooksDir: res.hasBooksDir,
+          availableBytes: res.availableBytes,
+        };
+      } catch {
+        return { valid: false, reason: "not_found" };
+      }
+    },
+
+    async getStorageInfo() {
+      try {
+        return await LibraryFolderNative.mediaGetStorageInfo();
+      } catch (err) {
+        throw classifyPluginError(err);
+      }
+    },
+
+    async readText(relPath) {
+      try {
+        return await LibraryFolderNative.mediaReadTextFile({ path: relPath });
+      } catch {
+        return { exists: false, content: "" };
+      }
+    },
+
+    async writeTextAtomic(relPath, content) {
+      return await enqueuePathOp(`media:${relPath}`, async () => {
+        try {
+          return await LibraryFolderNative.mediaWriteTextAtomic({
+            path: relPath,
+            content,
+          });
+        } catch (err) {
+          throw classifyPluginError(err);
+        }
+      });
+    },
+
+    async appendTextLines(relPath, content) {
+      return await enqueuePathOp(`media:${relPath}`, async () => {
+        try {
+          return await LibraryFolderNative.mediaAppendTextLines({
+            path: relPath,
+            content,
+          });
+        } catch (err) {
+          throw classifyPluginError(err);
+        }
+      });
+    },
+
+    async readBinary(relPath) {
+      try {
+        const res = await LibraryFolderNative.mediaReadBinaryFile({ path: relPath });
+        if (!res.exists || !res.base64) return null;
+        return base64ToBytes(res.base64);
+      } catch {
+        return null;
+      }
+    },
+
+    async writeBinaryAtomic(relPath, bytes, mimeType) {
+      return await enqueuePathOp(`media:${relPath}`, async () => {
+        try {
+          if (bytes.length > 1024 * 1024) {
+            return await this.writeBinaryFromFileChunked(
+              relPath,
+              new Blob([new Uint8Array(bytes)], {
+                type: mimeType || "application/octet-stream",
+              }),
+              mimeType
+            );
+          }
+          return await LibraryFolderNative.mediaWriteBinaryAtomic({
+            path: relPath,
+            base64: bytesToBase64(bytes),
+          });
+        } catch (err) {
+          throw classifyPluginError(err);
+        }
+      });
+    },
+
+    async writeBinaryFromFileChunked(relPath, file, _mimeType, onProgress) {
+      return await enqueuePathOp(`media:${relPath}`, async () => {
+        let sessionId = "";
+        try {
+          const begin = await LibraryFolderNative.mediaBeginBinaryWrite({
+            path: relPath,
+            expectedBytes: file.size,
+          });
+          sessionId = begin.sessionId;
+          const CHUNK_SIZE = 512 * 1024;
+          let offset = 0;
+          while (offset < file.size) {
+            const end = Math.min(file.size, offset + CHUNK_SIZE);
+            const buf = await file.slice(offset, end).arrayBuffer();
+            await LibraryFolderNative.mediaAppendBinaryChunk({
+              sessionId,
+              base64: bytesToBase64(new Uint8Array(buf)),
+            });
+            offset = end;
+            onProgress?.(offset, file.size);
+          }
+          await LibraryFolderNative.mediaFinishBinaryWrite({
+            sessionId,
+            cancel: false,
+          });
+          return { ok: true, bytes: file.size };
+        } catch (err) {
+          if (sessionId) {
+            await LibraryFolderNative.mediaFinishBinaryWrite({
+              sessionId,
+              cancel: true,
+            }).catch(() => {});
+          }
+          throw classifyPluginError(err);
+        }
+      });
+    },
+
+    async readBinarySlice(relPath, offset, length) {
+      const res = await LibraryFolderNative.mediaReadBinarySlice({
+        path: relPath,
+        offset,
+        length,
+      });
+      return base64ToBytes(res.base64 || "");
+    },
+
+    async getFileInfo(relPath) {
+      try {
+        return await LibraryFolderNative.mediaGetFileInfo({ path: relPath });
+      } catch {
+        return { exists: false, size: 0 };
+      }
+    },
+
+    async listDir(relPath) {
+      try {
+        const res = await LibraryFolderNative.mediaListDir({ path: relPath });
+        return res.entries || [];
+      } catch {
+        return [];
+      }
+    },
+
+    async deletePath(relPath) {
+      try {
+        return await LibraryFolderNative.mediaDeletePath({ path: relPath });
+      } catch (err) {
+        throw classifyPluginError(err);
+      }
+    },
+  };
 }
 
 // ---------- Driver 1: Android SAF Driver ----------
@@ -1194,6 +1548,11 @@ export async function getActiveFolderDriver(): Promise<FolderDriver | null> {
   const cfg = loadFolderConfig();
   if (!cfg) return null;
 
+  if (cfg.backend === "android-media" && isNativeAndroid()) {
+    cachedDriver = createAndroidMediaDriver(cfg);
+    return cachedDriver;
+  }
+
   if (cfg.backend === "android-saf" && isNativeAndroid()) {
     cachedDriver = createAndroidSafDriver(cfg);
     return cachedDriver;
@@ -1238,6 +1597,98 @@ export async function getActiveFolderDriver(): Promise<FolderDriver | null> {
   }
 
   return null;
+}
+
+/**
+ * Add-on D1 + F: Zero-prompt WhatsApp-style automatic persistent root initialization.
+ * Never shows a folder picker at install or first launch.
+ */
+export async function ensurePersistentLibraryInitialized(): Promise<{
+  config: LibraryFolderConfig;
+  hasExistingLibrary: boolean;
+  availableBytes?: number;
+  persistentPath?: string;
+  cachePath?: string;
+}> {
+  const existing = loadFolderConfig();
+  if (isNativeAndroid()) {
+    // Keep SAF only if user intentionally configured SAF previously and it still has valid permission
+    if (existing?.backend === "android-saf" && existing.uri) {
+      try {
+        const status = await LibraryFolderNative.checkFolderStatus({
+          uri: existing.uri,
+          rootSubdir: existing.rootSubdir || "",
+        });
+        if (status.valid) {
+          cachedDriver = createAndroidSafDriver(existing);
+          return {
+            config: existing,
+            hasExistingLibrary: Boolean(status.hasLibraryJson || status.hasBooksDir),
+            availableBytes: status.availableBytes,
+          };
+        }
+      } catch {
+        // Fall through seamlessly to automatic Android/media/com.kitabsuno.app/KitabSuno/
+      }
+    }
+
+    const res = await LibraryFolderNative.openPersistentRoot();
+    const cfg: LibraryFolderConfig = {
+      backend: "android-media",
+      path: res.persistentPath,
+      cachePath: res.cachePath,
+      displayName: res.displayName,
+      configuredAt: existing?.configuredAt || Date.now(),
+    };
+    saveFolderConfig(cfg);
+    cachedDriver = createAndroidMediaDriver(cfg);
+    return {
+      config: cfg,
+      hasExistingLibrary: Boolean(res.hasLibraryJson || res.hasBooksDir),
+      availableBytes: res.availableBytes,
+      persistentPath: res.persistentPath,
+      cachePath: res.cachePath,
+    };
+  }
+
+  // If a test or web driver was explicitly injected, honor it
+  if (cachedDriver && existing) {
+    const status = await cachedDriver.checkStatus();
+    return {
+      config: existing,
+      hasExistingLibrary: Boolean(status.hasLibraryJson || status.hasBooksDir),
+      availableBytes: status.availableBytes,
+    };
+  }
+
+  if (existing && (existing.backend === "web-fsa" || existing.backend === "opfs")) {
+    const drv = await getActiveFolderDriver();
+    if (drv) {
+      const status = await drv.checkStatus();
+      if (status.valid) {
+        return {
+          config: existing,
+          hasExistingLibrary: Boolean(status.hasLibraryJson || status.hasBooksDir),
+          availableBytes: status.availableBytes,
+        };
+      }
+    }
+  }
+
+  const cfg: LibraryFolderConfig = {
+    backend: "opfs",
+    displayName: "KitabSuno Library (App Storage)",
+    configuredAt: Date.now(),
+  };
+  saveFolderConfig(cfg);
+  cachedDriver = null;
+  const driver = await getActiveFolderDriver();
+  const status = await driver?.checkStatus();
+  return {
+    config: cfg,
+    hasExistingLibrary: Boolean(status?.hasLibraryJson || status?.hasBooksDir),
+    availableBytes: status?.availableBytes,
+  };
 }
 
 export async function pickLibraryFolderInteractive(): Promise<{
@@ -1510,6 +1961,14 @@ export interface FolderBookMetaJson {
   originalExt?: string;
   fileSizeBytes?: number;
   contentHash?: string;
+  sourceUri?: string;
+  sourceUriPersisted?: boolean;
+  sourceUriAccess?: Book["sourceUriAccess"];
+  linkedFolderId?: string;
+  linkedFolderName?: string;
+  fingerprint?: string;
+  lastModified?: number;
+  canDeleteOriginal?: boolean;
   chapters?: Array<{ title: string; pageNumber: number }>;
   isSample?: boolean;
   isFinished?: boolean;
@@ -1552,10 +2011,25 @@ export interface FolderAnnotationsJson {
   updatedAt: number;
 }
 
+export interface FolderStateJson {
+  schemaVersion: number;
+  progress: ReadingProgress;
+  speed?: number;
+  voice?: { ur?: string; ar?: string; en?: string };
+  finished?: boolean;
+  bookmarks: number[];
+  bookmarkItems: PageBookmark[];
+  notes: BookNote[];
+  highlights: BookHighlight[];
+  customPronunciationWords: LearnedWordRule[];
+  updatedAt: number;
+}
+
 export interface LibraryManifestJson {
   schemaVersion: number;
   appVersion: string;
   updatedAt: number;
+  linkedFolders?: LinkedFolder[];
   books: Array<{
     id: string;
     title: string;
@@ -1567,7 +2041,16 @@ export interface LibraryManifestJson {
     updatedAt: number;
     contentHash?: string;
     fileSizeBytes?: number;
+    originalFileName?: string;
     originalExt?: string;
+    sourceUri?: string;
+    sourceUriPersisted?: boolean;
+    sourceUriAccess?: Book["sourceUriAccess"];
+    linkedFolderId?: string;
+    linkedFolderName?: string;
+    fingerprint?: string;
+    lastModified?: number;
+    canDeleteOriginal?: boolean;
     isFinished?: boolean;
     isSample?: boolean;
   }>;
@@ -1576,23 +2059,47 @@ export interface LibraryManifestJson {
   pendingDeletes?: PendingDeleteBatch[];
 }
 
-// ---------- Write-Through Persistence ----------
+export function loadLinkedFoldersLocal(): LinkedFolder[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(LINKED_FOLDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as LinkedFolder[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLinkedFoldersLocal(folders: LinkedFolder[]): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(LINKED_FOLDERS_KEY, JSON.stringify(folders));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+// ---------- Write-Through Persistence (Compact ocr.jsonl + Consolidated state.json) ----------
 
 export async function syncLibraryManifestToFolder(
   books: Book[],
   settings?: ReaderSettings,
-  pendingDeletes?: PendingDeleteBatch[]
+  pendingDeletes?: PendingDeleteBatch[],
+  linkedFolders?: LinkedFolder[]
 ): Promise<void> {
   const driver = await getActiveFolderDriver();
   if (!driver) return;
 
   const activePending = pendingDeletes ?? loadPendingDeletesLocal();
   const pendingIds = new Set(activePending.flatMap((b) => b.bookIds));
+  const activeFolders = linkedFolders ?? loadLinkedFoldersLocal();
 
   const manifest: LibraryManifestJson = {
     schemaVersion: LIBRARY_SCHEMA_VERSION,
     appVersion: LIBRARY_APP_VERSION,
     updatedAt: Date.now(),
+    linkedFolders: activeFolders,
     books: books
       .filter((b) => !pendingIds.has(b.id))
       .map((b) => ({
@@ -1606,7 +2113,16 @@ export async function syncLibraryManifestToFolder(
         updatedAt: b.updatedAt,
         contentHash: b.contentHash,
         fileSizeBytes: b.fileSizeBytes,
+        originalFileName: b.originalFileName,
         originalExt: inferOriginalExtension(b),
+        sourceUri: b.sourceUri,
+        sourceUriPersisted: b.sourceUriPersisted,
+        sourceUriAccess: b.sourceUriAccess,
+        linkedFolderId: b.linkedFolderId,
+        linkedFolderName: b.linkedFolderName,
+        fingerprint: b.fingerprint,
+        lastModified: b.lastModified,
+        canDeleteOriginal: b.canDeleteOriginal,
         isFinished: Boolean(b.isFinished),
         isSample: Boolean(b.isSample),
       })),
@@ -1635,11 +2151,19 @@ export async function syncBookMetaToFolder(book: Book): Promise<void> {
     coverRef,
     addedAt: book.createdAt,
     updatedAt: book.updatedAt,
-    hasOriginal: Boolean(book.hasFolderOriginal || book.hasStoredPdfBlob),
+    hasOriginal: Boolean(book.sourceUri || book.hasFolderOriginal || book.hasStoredPdfBlob),
     originalFileName: book.originalFileName || `${book.title}.${ext}`,
     originalExt: ext,
     fileSizeBytes: book.fileSizeBytes,
     contentHash: book.contentHash,
+    sourceUri: book.sourceUri,
+    sourceUriPersisted: book.sourceUriPersisted,
+    sourceUriAccess: book.sourceUriAccess,
+    linkedFolderId: book.linkedFolderId,
+    linkedFolderName: book.linkedFolderName,
+    fingerprint: book.fingerprint,
+    lastModified: book.lastModified,
+    canDeleteOriginal: book.canDeleteOriginal,
     chapters: book.chapters,
     isSample: book.isSample,
     isFinished: book.isFinished,
@@ -1650,30 +2174,80 @@ export async function syncBookMetaToFolder(book: Book): Promise<void> {
   );
 }
 
-export async function syncBookCoverToFolder(book: Book): Promise<void> {
-  if (!book.coverDataUrl) return;
-  const driver = await getActiveFolderDriver();
-  if (!driver) return;
-  const parsed = dataUrlToBytes(book.coverDataUrl);
+// ---------- Two-Tier Cover & Thumbnail Cache Helpers ----------
+
+const webMemoryCoverCache = new Map<string, string>();
+
+export async function writeCoverToCache(
+  bookId: string,
+  coverDataUrl?: string
+): Promise<void> {
+  if (!coverDataUrl) return;
+  webMemoryCoverCache.set(bookId, coverDataUrl);
+  const parsed = dataUrlToBytes(coverDataUrl);
   if (!parsed) return;
-  await driver.writeBinaryAtomic(
-    `covers/${book.id}.jpg`,
-    parsed.bytes,
-    parsed.mime
-  );
+  if (isNativeAndroid()) {
+    try {
+      await LibraryFolderNative.cacheWriteFile({
+        key: `covers/${bookId}.jpg`,
+        base64: bytesToBase64(parsed.bytes),
+      });
+      return;
+    } catch {
+      // Non-fatal cache write error
+    }
+  }
+  const driver = await getActiveFolderDriver();
+  if (driver && driver.backend !== "android-media") {
+    await driver
+      .writeBinaryAtomic(`covers/${bookId}.jpg`, parsed.bytes, parsed.mime)
+      .catch(() => {});
+  }
 }
 
-export async function syncBookPageOcrToFolder(
-  bookId: string,
-  page: BookPage,
-  primaryLanguage: LanguageCode = "mixed"
-): Promise<void> {
+export async function readCoverFromCache(
+  bookId: string
+): Promise<string | undefined> {
+  const mem = webMemoryCoverCache.get(bookId);
+  if (mem) return mem;
+  if (isNativeAndroid()) {
+    try {
+      const res = await LibraryFolderNative.cacheReadFile({
+        key: `covers/${bookId}.jpg`,
+      });
+      if (res.exists && res.base64) {
+        const url = `data:image/jpeg;base64,${res.base64}`;
+        webMemoryCoverCache.set(bookId, url);
+        return url;
+      }
+    } catch {
+      // Fallback to persistent folder legacy covers/
+    }
+  }
   const driver = await getActiveFolderDriver();
-  if (!driver) return;
+  if (driver) {
+    const legacy = await driver.readBinary(`covers/${bookId}.jpg`).catch(() => null);
+    if (legacy && legacy.length > 0) {
+      const url = bytesToDataUrl(legacy, "image/jpeg");
+      webMemoryCoverCache.set(bookId, url);
+      return url;
+    }
+  }
+  return undefined;
+}
+
+export async function syncBookCoverToFolder(book: Book): Promise<void> {
+  await writeCoverToCache(book.id, book.coverDataUrl);
+}
+
+function buildOcrPageJsonPayload(
+  page: BookPage,
+  primaryLanguage: LanguageCode
+): FolderPageOcrJson {
   const parsed = page.text?.trim()
     ? parseDocumentText(page.text, primaryLanguage)
     : { sentences: [] };
-  const payload: FolderPageOcrJson = {
+  return {
     pageNumber: page.pageNumber,
     text: page.text || "",
     sentences: parsed.sentences.map((s) => s.text),
@@ -1689,41 +2263,119 @@ export async function syncBookPageOcrToFolder(
     chapterTitle: page.chapterTitle,
     updatedAt: Date.now(),
   };
-  await driver.writeTextAtomic(
-    formatPageJsonRelPath(bookId, page.pageNumber),
-    JSON.stringify(payload, null, 2)
-  );
 }
 
-export async function syncBookProgressToFolder(
+function ocrRecordToBookPage(pj: FolderPageOcrJson): BookPage {
+  return {
+    pageNumber: pj.pageNumber,
+    text: pj.text || "",
+    chapterTitle: pj.chapterTitle,
+    isScanned: Boolean(pj.isScanned),
+    ocrStatus: pj.ocrStatus || "done",
+    ocrNotes: pj.ocrNotes,
+    ocrConfidence: pj.confidence,
+    ocrEngine: pj.engine,
+    ocrVersion: pj.version,
+    ocrDiagnostics: pj.diagnostics,
+    userEdited: pj.userEdited,
+    ocrWordBoxes: pj.boxes,
+  };
+}
+
+export async function writeAllOcrPagesJsonl(
   bookId: string,
-  progress: ReadingProgress,
-  settings?: ReaderSettings,
-  finished?: boolean
+  pages: BookPage[],
+  primaryLanguage: LanguageCode = "mixed"
 ): Promise<void> {
   const driver = await getActiveFolderDriver();
   if (!driver) return;
-  const payload: FolderProgressJson = {
-    pageIndex: progress.pageIndex ?? 0,
-    sentenceIndex: progress.sentenceIndex ?? 0,
-    wordIndexInSentence: progress.wordIndexInSentence ?? 0,
-    progressPct: progress.progressPct ?? 0,
-    speed: settings?.playbackRate,
-    voice: settings?.preferredVoices,
-    finished: Boolean(finished),
-    updatedAt: progress.updatedAt || Date.now(),
-  };
+  const lines = pages.map((pg) =>
+    JSON.stringify(buildOcrPageJsonPayload(pg, primaryLanguage))
+  );
   await driver.writeTextAtomic(
-    `books/${bookId}/progress.json`,
-    JSON.stringify(payload, null, 2)
+    `books/${bookId}/ocr.jsonl`,
+    lines.length > 0 ? `${lines.join("\n")}\n` : ""
   );
 }
 
-export async function syncBookAnnotationsToFolder(book: Book): Promise<void> {
+export async function readOcrPagesJsonl(
+  bookId: string
+): Promise<{ pages: BookPage[]; lineCount: number; skippedLines: number }> {
+  const driver = await getActiveFolderDriver();
+  if (!driver) return { pages: [], lineCount: 0, skippedLines: 0 };
+  const read = await driver.readText(`books/${bookId}/ocr.jsonl`);
+  if (!read.exists || !read.content.trim()) {
+    return { pages: [], lineCount: 0, skippedLines: 0 };
+  }
+  const pageMap = new Map<number, BookPage>();
+  const rawLines = read.content.split(/\r?\n/);
+  let lineCount = 0;
+  let skippedLines = 0;
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    lineCount++;
+    try {
+      const pj = JSON.parse(trimmed) as FolderPageOcrJson;
+      if (pj && typeof pj.pageNumber === "number") {
+        pageMap.set(pj.pageNumber, ocrRecordToBookPage(pj));
+      } else {
+        skippedLines++;
+      }
+    } catch {
+      skippedLines++;
+    }
+  }
+  const pages = Array.from(pageMap.values()).sort(
+    (a, b) => a.pageNumber - b.pageNumber
+  );
+  return { pages, lineCount, skippedLines };
+}
+
+export async function syncBookPageOcrToFolder(
+  bookId: string,
+  page: BookPage,
+  primaryLanguage: LanguageCode = "mixed"
+): Promise<void> {
+  const driver = await getActiveFolderDriver();
+  if (!driver) return;
+  const line = `${JSON.stringify(buildOcrPageJsonPayload(page, primaryLanguage))}\n`;
+  const relPath = `books/${bookId}/ocr.jsonl`;
+  if (typeof driver.appendTextLines === "function") {
+    await driver.appendTextLines(relPath, line);
+    return;
+  }
+  const existing = await driver.readText(relPath);
+  const nextContent = existing.exists
+    ? existing.content.endsWith("\n") || existing.content === ""
+      ? `${existing.content}${line}`
+      : `${existing.content}\n${line}`
+    : line;
+  await driver.writeTextAtomic(relPath, nextContent);
+}
+
+export async function syncBookStateToFolder(
+  book: Pick<
+    Book,
+    "id" | "lastRead" | "isFinished" | "bookmarks" | "bookmarkItems" | "notes" | "highlights"
+  >,
+  settings?: ReaderSettings
+): Promise<void> {
   const driver = await getActiveFolderDriver();
   if (!driver) return;
   const profile = loadAdaptiveProfile();
-  const payload: FolderAnnotationsJson = {
+  const payload: FolderStateJson = {
+    schemaVersion: LIBRARY_SCHEMA_VERSION,
+    progress: book.lastRead || {
+      pageIndex: 0,
+      sentenceIndex: 0,
+      wordIndexInSentence: 0,
+      progressPct: 0,
+      updatedAt: Date.now(),
+    },
+    speed: settings?.playbackRate,
+    voice: settings?.preferredVoices,
+    finished: Boolean(book.isFinished),
     bookmarks: book.bookmarks || [],
     bookmarkItems: book.bookmarkItems || [],
     notes: book.notes || [],
@@ -1732,9 +2384,64 @@ export async function syncBookAnnotationsToFolder(book: Book): Promise<void> {
     updatedAt: Date.now(),
   };
   await driver.writeTextAtomic(
-    `books/${book.id}/annotations.json`,
+    `books/${book.id}/state.json`,
     JSON.stringify(payload, null, 2)
   );
+}
+
+export async function syncBookProgressToFolder(
+  bookId: string,
+  progress: ReadingProgress,
+  settings?: ReaderSettings,
+  finished?: boolean,
+  bookSnapshot?: Book
+): Promise<void> {
+  const driver = await getActiveFolderDriver();
+  if (!driver) return;
+  if (bookSnapshot) {
+    await syncBookStateToFolder(
+      {
+        ...bookSnapshot,
+        lastRead: progress,
+        isFinished: finished ?? bookSnapshot.isFinished,
+      },
+      settings
+    );
+    return;
+  }
+  // Merge into existing state.json if present so annotations aren't lost
+  const existingRead = await driver.readText(`books/${bookId}/state.json`);
+  let existingState: Partial<FolderStateJson> = {};
+  if (existingRead.exists && existingRead.content.trim()) {
+    try {
+      existingState = JSON.parse(existingRead.content) as Partial<FolderStateJson>;
+    } catch {
+      existingState = {};
+    }
+  }
+  const profile = loadAdaptiveProfile();
+  const payload: FolderStateJson = {
+    schemaVersion: LIBRARY_SCHEMA_VERSION,
+    progress,
+    speed: settings?.playbackRate ?? existingState.speed,
+    voice: settings?.preferredVoices ?? existingState.voice,
+    finished: finished ?? existingState.finished ?? false,
+    bookmarks: existingState.bookmarks || [],
+    bookmarkItems: existingState.bookmarkItems || [],
+    notes: existingState.notes || [],
+    highlights: existingState.highlights || [],
+    customPronunciationWords:
+      existingState.customPronunciationWords || profile.wordRules || [],
+    updatedAt: progress.updatedAt || Date.now(),
+  };
+  await driver.writeTextAtomic(
+    `books/${bookId}/state.json`,
+    JSON.stringify(payload, null, 2)
+  );
+}
+
+export async function syncBookAnnotationsToFolder(book: Book): Promise<void> {
+  await syncBookStateToFolder(book);
 }
 
 export async function writeOriginalBookFileToFolder(
@@ -1770,6 +2477,7 @@ export async function syncFullBookToFolder(
   options?: {
     sourceFile?: Blob;
     sourceContentUri?: string;
+    copyOriginal?: boolean;
     onFileProgress?: (written: number, total: number) => void;
     onPageProgress?: (done: number, total: number) => void;
   }
@@ -1780,7 +2488,7 @@ export async function syncFullBookToFolder(
   const ext = inferOriginalExtension(book);
   let hasFolderOriginal = Boolean(book.hasFolderOriginal);
 
-  if (options?.sourceFile || options?.sourceContentUri) {
+  if (options?.copyOriginal && (options?.sourceFile || options?.sourceContentUri)) {
     const res = await writeOriginalBookFileToFolder(
       book.id,
       ext,
@@ -1802,23 +2510,13 @@ export async function syncFullBookToFolder(
 
   await syncBookMetaToFolder(enrichedBook);
   await syncBookCoverToFolder(enrichedBook);
-  await syncBookProgressToFolder(
+  await syncBookStateToFolder(enrichedBook);
+  await writeAllOcrPagesJsonl(
     enrichedBook.id,
-    enrichedBook.lastRead,
-    undefined,
-    enrichedBook.isFinished
+    enrichedBook.pages,
+    enrichedBook.primaryLanguage
   );
-  await syncBookAnnotationsToFolder(enrichedBook);
-
-  for (let i = 0; i < enrichedBook.pages.length; i++) {
-    const pg = enrichedBook.pages[i];
-    await syncBookPageOcrToFolder(
-      enrichedBook.id,
-      pg,
-      enrichedBook.primaryLanguage
-    );
-    options?.onPageProgress?.(i + 1, enrichedBook.pages.length);
-  }
+  options?.onPageProgress?.(enrichedBook.pages.length, enrichedBook.pages.length);
 
   return hasFolderOriginal;
 }
@@ -1875,6 +2573,7 @@ export interface FolderRestoreSummary {
   skippedItems: string[];
   rebuiltFromScan: boolean;
   restoredSettings?: Partial<ReaderSettings>;
+  restoredLinkedFolders?: LinkedFolder[];
   pendingDeletesFromManifest: PendingDeleteBatch[];
 }
 
@@ -1906,13 +2605,19 @@ export async function restoreLibraryFromFolder(
     rebuiltFromScan = true;
   }
 
-  // Restore adaptive learning rules if stored
   if (manifest?.adaptiveLearning) {
     try {
       saveAdaptiveProfile(manifest.adaptiveLearning);
     } catch {
       // Ignore
     }
+  }
+
+  const restoredLinkedFolders = Array.isArray(manifest?.linkedFolders)
+    ? manifest!.linkedFolders
+    : loadLinkedFoldersLocal();
+  if (Array.isArray(manifest?.linkedFolders)) {
+    saveLinkedFoldersLocal(manifest!.linkedFolders);
   }
 
   const bookDirs = await driver.listDir("books");
@@ -1969,60 +2674,89 @@ export async function restoreLibraryFromFolder(
         continue;
       }
 
-      // Check original file
       const ext =
         meta?.originalExt ||
         manifestFallback?.originalExt ||
         inferOriginalExtension({ sourceType });
       const origInfo = await driver.getFileInfo(getBookOriginalRelPath(bookId, ext));
+      const sourceUri = meta?.sourceUri || manifestFallback?.sourceUri;
 
-      // Load OCR pages
-      const ocrEntries = await driver.listDir(`books/${bookId}/ocr`);
-      const pageFiles = ocrEntries
-        .filter((e) => !e.isDir && /^page-\d+\.json$/i.test(e.name))
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-      const pages: BookPage[] = [];
-      for (const pf of pageFiles) {
-        const pRead = await driver.readText(`books/${bookId}/ocr/${pf.name}`);
-        if (!pRead.exists) continue;
-        try {
-          const pj = JSON.parse(pRead.content) as FolderPageOcrJson;
-          if (!pj || typeof pj.pageNumber !== "number") {
-            skippedItems.push(`books/${bookId}/ocr/${pf.name} (invalid page)`);
-            continue;
-          }
-          const resolvedStatus = pj.ocrStatus || "done";
-          if (resolvedStatus === "done" && pj.text) {
-            restoredOcrPages++;
-          }
-          pages.push({
-            pageNumber: pj.pageNumber,
-            text: pj.text || "",
-            chapterTitle: pj.chapterTitle,
-            isScanned: Boolean(pj.isScanned),
-            ocrStatus: resolvedStatus,
-            ocrNotes: pj.ocrNotes,
-            ocrConfidence: pj.confidence,
-            ocrEngine: pj.engine,
-            ocrVersion: pj.version,
-            ocrDiagnostics: pj.diagnostics,
-            userEdited: pj.userEdited,
-            ocrWordBoxes: pj.boxes,
-          });
-        } catch {
-          skippedItems.push(`books/${bookId}/ocr/${pf.name} (corrupt)`);
+      // Verify SAF URI readability when running on native Android
+      let sourceUriAccess =
+        meta?.sourceUriAccess ||
+        manifestFallback?.sourceUriAccess ||
+        (sourceUri ? "temporary" : undefined);
+      let sourceUriPersisted = Boolean(
+        meta?.sourceUriPersisted ?? manifestFallback?.sourceUriPersisted
+      );
+      let canDeleteOriginal = Boolean(
+        meta?.canDeleteOriginal ?? manifestFallback?.canDeleteOriginal
+      );
+      if (sourceUri && isNativeAndroid()) {
+        const uriStatus = await checkExternalUriStatusNative(sourceUri);
+        if (uriStatus.readable) {
+          sourceUriPersisted = uriStatus.persisted;
+          sourceUriAccess = uriStatus.persisted ? "persisted" : "temporary";
+          canDeleteOriginal = Boolean(uriStatus.canDeleteOriginal);
+        } else {
+          sourceUriAccess = "missing";
+          sourceUriPersisted = false;
         }
       }
 
-      pages.sort((a, b) => a.pageNumber - b.pageNumber);
+      // 1. Read compact ocr.jsonl first (Add-on D1), plus legacy ocr/page-*.json fallback
+      const pageMap = new Map<number, BookPage>();
+      const jsonlResult = await readOcrPagesJsonl(bookId);
+      for (const p of jsonlResult.pages) {
+        pageMap.set(p.pageNumber, p);
+        if (p.ocrStatus === "done" && p.text) {
+          restoredOcrPages++;
+        }
+      }
+      if (jsonlResult.skippedLines > 0) {
+        skippedItems.push(
+          `books/${bookId}/ocr.jsonl (${jsonlResult.skippedLines} partial lines)`
+        );
+      }
 
-      // Fill missing page placeholders up to declared pageCount so page indices stay valid
+      if (pageMap.size === 0) {
+        const ocrEntries = await driver.listDir(`books/${bookId}/ocr`);
+        const pageFiles = ocrEntries
+          .filter((e) => !e.isDir && /^page-\d+\.json$/i.test(e.name))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        for (const pf of pageFiles) {
+          const pRead = await driver.readText(`books/${bookId}/ocr/${pf.name}`);
+          if (!pRead.exists) continue;
+          try {
+            const pj = JSON.parse(pRead.content) as FolderPageOcrJson;
+            if (!pj || typeof pj.pageNumber !== "number") {
+              skippedItems.push(`books/${bookId}/ocr/${pf.name} (invalid page)`);
+              continue;
+            }
+            const bp = ocrRecordToBookPage(pj);
+            if (bp.ocrStatus === "done" && bp.text) {
+              restoredOcrPages++;
+            }
+            pageMap.set(bp.pageNumber, bp);
+          } catch {
+            skippedItems.push(`books/${bookId}/ocr/${pf.name} (corrupt)`);
+          }
+        }
+      }
+
+      const pages = Array.from(pageMap.values()).sort(
+        (a, b) => a.pageNumber - b.pageNumber
+      );
+
       const targetPageCount = Math.max(
         pages.length,
         meta?.pageCount || manifestFallback?.pageCount || 0
       );
-      if (targetPageCount > pages.length && origInfo.exists) {
+      if (
+        targetPageCount > pages.length &&
+        (origInfo.exists || (sourceUri && sourceUriAccess !== "missing"))
+      ) {
         const existingNums = new Set(pages.map((p) => p.pageNumber));
         for (let pn = 1; pn <= targetPageCount; pn++) {
           if (!existingNums.has(pn)) {
@@ -2037,7 +2771,7 @@ export async function restoreLibraryFromFolder(
         pages.sort((a, b) => a.pageNumber - b.pageNumber);
       }
 
-      if (pages.length === 0 && !origInfo.exists) {
+      if (pages.length === 0 && !origInfo.exists && !sourceUri) {
         skippedItems.push(`books/${bookId} (empty folder, no pages or file)`);
         continue;
       }
@@ -2050,7 +2784,7 @@ export async function restoreLibraryFromFolder(
         });
       }
 
-      // Load progress.json
+      // 2. Load consolidated state.json first, falling back to legacy progress.json + annotations.json
       let lastRead: ReadingProgress = {
         pageIndex: 0,
         sentenceIndex: 0,
@@ -2059,40 +2793,36 @@ export async function restoreLibraryFromFolder(
         updatedAt: meta?.updatedAt || Date.now(),
       };
       let isFinished = Boolean(meta?.isFinished || manifestFallback?.isFinished);
-      const progRead = await driver.readText(`books/${bookId}/progress.json`);
-      if (progRead.exists && progRead.content.trim()) {
-        try {
-          const pj = JSON.parse(progRead.content) as FolderProgressJson;
-          lastRead = {
-            pageIndex: pj.pageIndex ?? 0,
-            sentenceIndex: pj.sentenceIndex ?? 0,
-            wordIndexInSentence: pj.wordIndexInSentence ?? 0,
-            progressPct: pj.progressPct ?? 0,
-            updatedAt: pj.updatedAt || Date.now(),
-          };
-          if (pj.finished !== undefined) isFinished = Boolean(pj.finished);
-        } catch {
-          skippedItems.push(`books/${bookId}/progress.json (corrupt)`);
-        }
-      }
-
-      // Load annotations.json
       let bookmarks: number[] = [];
       let bookmarkItems: PageBookmark[] = [];
       let notes: BookNote[] = [];
       let highlights: BookHighlight[] = [];
-      const annRead = await driver.readText(`books/${bookId}/annotations.json`);
-      if (annRead.exists && annRead.content.trim()) {
+
+      const stateRead = await driver.readText(`books/${bookId}/state.json`);
+      if (stateRead.exists && stateRead.content.trim()) {
         try {
-          const aj = JSON.parse(annRead.content) as FolderAnnotationsJson;
-          bookmarks = Array.isArray(aj.bookmarks) ? aj.bookmarks : [];
-          bookmarkItems = Array.isArray(aj.bookmarkItems) ? aj.bookmarkItems : [];
-          notes = Array.isArray(aj.notes) ? aj.notes : [];
-          highlights = Array.isArray(aj.highlights) ? aj.highlights : [];
-          if (Array.isArray(aj.customPronunciationWords) && aj.customPronunciationWords.length > 0) {
+          const sj = JSON.parse(stateRead.content) as Partial<FolderStateJson>;
+          if (sj.progress) {
+            lastRead = {
+              pageIndex: sj.progress.pageIndex ?? 0,
+              sentenceIndex: sj.progress.sentenceIndex ?? 0,
+              wordIndexInSentence: sj.progress.wordIndexInSentence ?? 0,
+              progressPct: sj.progress.progressPct ?? 0,
+              updatedAt: sj.progress.updatedAt || sj.updatedAt || Date.now(),
+            };
+          }
+          if (sj.finished !== undefined) isFinished = Boolean(sj.finished);
+          bookmarks = Array.isArray(sj.bookmarks) ? sj.bookmarks : [];
+          bookmarkItems = Array.isArray(sj.bookmarkItems) ? sj.bookmarkItems : [];
+          notes = Array.isArray(sj.notes) ? sj.notes : [];
+          highlights = Array.isArray(sj.highlights) ? sj.highlights : [];
+          if (
+            Array.isArray(sj.customPronunciationWords) &&
+            sj.customPronunciationWords.length > 0
+          ) {
             const prof = loadAdaptiveProfile();
             const existingKeys = new Set(prof.wordRules.map((w) => w.cleanKey));
-            for (const rule of aj.customPronunciationWords) {
+            for (const rule of sj.customPronunciationWords) {
               if (rule?.cleanKey && !existingKeys.has(rule.cleanKey)) {
                 prof.wordRules.push(rule);
                 existingKeys.add(rule.cleanKey);
@@ -2101,16 +2831,55 @@ export async function restoreLibraryFromFolder(
             saveAdaptiveProfile(prof);
           }
         } catch {
-          skippedItems.push(`books/${bookId}/annotations.json (corrupt)`);
+          skippedItems.push(`books/${bookId}/state.json (corrupt)`);
+        }
+      } else {
+        const progRead = await driver.readText(`books/${bookId}/progress.json`);
+        if (progRead.exists && progRead.content.trim()) {
+          try {
+            const pj = JSON.parse(progRead.content) as FolderProgressJson;
+            lastRead = {
+              pageIndex: pj.pageIndex ?? 0,
+              sentenceIndex: pj.sentenceIndex ?? 0,
+              wordIndexInSentence: pj.wordIndexInSentence ?? 0,
+              progressPct: pj.progressPct ?? 0,
+              updatedAt: pj.updatedAt || Date.now(),
+            };
+            if (pj.finished !== undefined) isFinished = Boolean(pj.finished);
+          } catch {
+            skippedItems.push(`books/${bookId}/progress.json (corrupt)`);
+          }
+        }
+
+        const annRead = await driver.readText(`books/${bookId}/annotations.json`);
+        if (annRead.exists && annRead.content.trim()) {
+          try {
+            const aj = JSON.parse(annRead.content) as FolderAnnotationsJson;
+            bookmarks = Array.isArray(aj.bookmarks) ? aj.bookmarks : [];
+            bookmarkItems = Array.isArray(aj.bookmarkItems) ? aj.bookmarkItems : [];
+            notes = Array.isArray(aj.notes) ? aj.notes : [];
+            highlights = Array.isArray(aj.highlights) ? aj.highlights : [];
+            if (
+              Array.isArray(aj.customPronunciationWords) &&
+              aj.customPronunciationWords.length > 0
+            ) {
+              const prof = loadAdaptiveProfile();
+              const existingKeys = new Set(prof.wordRules.map((w) => w.cleanKey));
+              for (const rule of aj.customPronunciationWords) {
+                if (rule?.cleanKey && !existingKeys.has(rule.cleanKey)) {
+                  prof.wordRules.push(rule);
+                  existingKeys.add(rule.cleanKey);
+                }
+              }
+              saveAdaptiveProfile(prof);
+            }
+          } catch {
+            skippedItems.push(`books/${bookId}/annotations.json (corrupt)`);
+          }
         }
       }
 
-      // Load cover image
-      let coverDataUrl: string | undefined;
-      const coverBytes = await driver.readBinary(`covers/${bookId}.jpg`);
-      if (coverBytes && coverBytes.length > 0) {
-        coverDataUrl = bytesToDataUrl(coverBytes, "image/jpeg");
-      }
+      const coverDataUrl = await readCoverFromCache(bookId);
 
       const rawText = pages
         .filter((p) => p.text)
@@ -2142,9 +2911,18 @@ export async function restoreLibraryFromFolder(
         hasStoredPdfBlob: false,
         coverDataUrl,
         contentHash: meta?.contentHash || manifestFallback?.contentHash,
-        fileSizeBytes:
-          origInfo.exists ? origInfo.size : meta?.fileSizeBytes || manifestFallback?.fileSizeBytes,
-        originalFileName: meta?.originalFileName,
+        fingerprint: meta?.fingerprint || manifestFallback?.fingerprint,
+        lastModified: meta?.lastModified || manifestFallback?.lastModified,
+        sourceUri,
+        sourceUriPersisted,
+        sourceUriAccess,
+        linkedFolderId: meta?.linkedFolderId || manifestFallback?.linkedFolderId,
+        linkedFolderName: meta?.linkedFolderName || manifestFallback?.linkedFolderName,
+        canDeleteOriginal,
+        fileSizeBytes: origInfo.exists
+          ? origInfo.size
+          : meta?.fileSizeBytes || manifestFallback?.fileSizeBytes,
+        originalFileName: meta?.originalFileName || manifestFallback?.originalFileName,
         originalExt: ext,
       });
     } catch {
@@ -2158,7 +2936,8 @@ export async function restoreLibraryFromFolder(
     await syncLibraryManifestToFolder(
       restoredBooksList,
       manifest?.settings as ReaderSettings | undefined,
-      pendingDeletesFromManifest
+      pendingDeletesFromManifest,
+      restoredLinkedFolders
     ).catch(() => {});
   }
 
@@ -2169,6 +2948,7 @@ export async function restoreLibraryFromFolder(
     skippedItems,
     rebuiltFromScan,
     restoredSettings: manifest?.settings,
+    restoredLinkedFolders,
     pendingDeletesFromManifest,
   };
 }
@@ -2188,9 +2968,12 @@ export async function getFolderStorageSummary(
 ): Promise<{
   configured: boolean;
   displayName: string;
+  persistentPath?: string;
+  cachePath?: string;
   backend: LibraryFolderBackend;
   availableBytes: number;
   totalUsedBytes: number;
+  cacheBytes: number;
   perBook: FolderBookStorageBreakdown[];
 }> {
   const cfg = loadFolderConfig();
@@ -2202,6 +2985,7 @@ export async function getFolderStorageSummary(
       backend: "none",
       availableBytes: -1,
       totalUsedBytes: 0,
+      cacheBytes: 0,
       perBook: [],
     };
   }
@@ -2209,14 +2993,27 @@ export async function getFolderStorageSummary(
   const info = await driver.getStorageInfo().catch(() => ({
     availableBytes: -1,
     usedBytes: 0,
+    cacheBytes: 0,
+    persistentPath: cfg.path,
+    cachePath: cfg.cachePath,
+  }));
+
+  const cacheStats = await getAppCacheStats().catch(() => ({
+    cacheBytes: info.cacheBytes || 0,
+    cachePath: info.cachePath || cfg.cachePath || "",
+    fileCount: 0,
   }));
 
   const perBook: FolderBookStorageBreakdown[] = [];
   for (const book of books) {
     const ext = inferOriginalExtension(book);
     const orig = await driver.getFileInfo(getBookOriginalRelPath(book.id, ext));
-    const ocrFiles = await driver.listDir(`books/${book.id}/ocr`);
-    const ocrBytes = ocrFiles.reduce((s, f) => s + (f.size || 0), 0);
+    const jsonlInfo = await driver.getFileInfo(`books/${book.id}/ocr.jsonl`);
+    let ocrBytes = jsonlInfo.exists ? jsonlInfo.size : 0;
+    if (ocrBytes === 0) {
+      const ocrFiles = await driver.listDir(`books/${book.id}/ocr`);
+      ocrBytes = ocrFiles.reduce((s, f) => s + (f.size || 0), 0);
+    }
     const fallbackOcr =
       ocrBytes > 0
         ? ocrBytes
@@ -2235,9 +3032,12 @@ export async function getFolderStorageSummary(
   return {
     configured: true,
     displayName: driver.displayName,
+    persistentPath: info.persistentPath || cfg.path,
+    cachePath: cacheStats.cachePath || info.cachePath || cfg.cachePath,
     backend: driver.backend,
     availableBytes: info.availableBytes,
     totalUsedBytes: info.usedBytes,
+    cacheBytes: cacheStats.cacheBytes,
     perBook,
   };
 }
@@ -2392,83 +3192,63 @@ export async function executeTransactionalBookDelete(
     errors.push(err instanceof Error ? err.message : "IndexedDB delete failed");
   }
 
-  // Step 3: Folder cleanup (appOnly preserves original file safely in kept/, deleteFiles removes everything)
+  // Step 3: Add-on F cleanup
+  // - "appOnly" NEVER touches the user's original external file; deletes KitabSuno metadata, ocr.jsonl, state.json, cache.
+  // - "deleteFiles" deletes external original file via SAF ONLY if sourceUri + canDeleteOriginal are true.
   const driver = await getActiveFolderDriver();
   if (driver) {
     const ext = inferOriginalExtension(bookSnapshot);
     const origPath = getBookOriginalRelPath(bookId, ext);
 
-    if (mode === "appOnly") {
-      try {
-        await withRetries(async () => {
-          const origInfo = await driver.getFileInfo(origPath);
-          if (origInfo.exists && origInfo.size > 0) {
-            const keepRel = `kept/${sanitizeKeepFileName(
-              bookSnapshot.title,
-              bookId,
-              ext
-            )}`;
-            const keepExists = await driver.getFileInfo(keepRel);
-            if (!keepExists.exists) {
-              if (origInfo.size <= 32 * 1024 * 1024) {
-                const raw = await driver.readBinary(origPath);
-                if (raw) {
-                  await driver.writeBinaryAtomic(keepRel, raw);
-                }
-              } else {
-                // Stream large files in 2MB slices into kept/ before removing bookId folder
-                const CHUNK = 2 * 1024 * 1024;
-                const chunks: BlobPart[] = [];
-                for (let off = 0; off < origInfo.size; off += CHUNK) {
-                  const len = Math.min(CHUNK, origInfo.size - off);
-                  const slice = await driver.readBinarySlice(origPath, off, len);
-                  chunks.push(new Uint8Array(slice));
-                }
-                await driver.writeBinaryFromFileChunked(keepRel, new Blob(chunks));
-              }
-            }
-          }
-        }, 2);
-      } catch (err) {
-        failedSteps.push("keep_original_file");
-        errors.push(
-          err instanceof Error ? err.message : "Could not move original file to kept folder"
-        );
-      }
-    }
-
-    // Remove books/<bookId> directory only if appOnly succeeded in preserving original OR mode is deleteFiles
-    if (mode === "deleteFiles" || !failedSteps.includes("keep_original_file")) {
-      try {
-        await withRetries(async () => {
-          await driver.deletePath(`books/${bookId}`);
-          const checkMeta = await driver.getFileInfo(`books/${bookId}/meta.json`);
-          const checkOrig = await driver.getFileInfo(origPath);
-          if (checkMeta.exists || checkOrig.exists) {
-            throw new Error(`Folder files for ${bookId} still exist after delete.`);
-          }
-        }, 3);
-      } catch (err) {
-        failedSteps.push("folder_book_files");
-        errors.push(
-          err instanceof Error ? err.message : "Failed deleting book folder"
-        );
-      }
+    try {
+      await withRetries(async () => {
+        await driver.deletePath(`books/${bookId}`);
+        const checkMeta = await driver.getFileInfo(`books/${bookId}/meta.json`);
+        const checkOcr = await driver.getFileInfo(`books/${bookId}/ocr.jsonl`);
+        const checkOrig = await driver.getFileInfo(origPath);
+        if (checkMeta.exists || checkOcr.exists || checkOrig.exists) {
+          throw new Error(`Folder files for ${bookId} still exist after delete.`);
+        }
+      }, 3);
+    } catch (err) {
+      failedSteps.push("folder_book_files");
+      errors.push(
+        err instanceof Error ? err.message : "Failed deleting book metadata folder"
+      );
     }
 
     try {
       await withRetries(async () => {
         await driver.deletePath(`covers/${bookId}.jpg`);
-        const checkCover = await driver.getFileInfo(`covers/${bookId}.jpg`);
-        if (checkCover.exists) {
-          throw new Error(`Cover covers/${bookId}.jpg still exists.`);
-        }
-      }, 3);
+      }, 2);
+      await deleteBookCache(bookId);
     } catch (err) {
       failedSteps.push("folder_cover");
       errors.push(
-        err instanceof Error ? err.message : "Failed deleting cover file"
+        err instanceof Error ? err.message : "Failed deleting cover cache"
       );
+    }
+
+    if (
+      mode === "deleteFiles" &&
+      bookSnapshot.sourceUri &&
+      bookSnapshot.canDeleteOriginal
+    ) {
+      try {
+        const deletedOrig = await deleteExternalDocumentUriNative(
+          bookSnapshot.sourceUri
+        );
+        if (!deletedOrig) {
+          throw new Error("Could not delete the original file on device storage.");
+        }
+      } catch (err) {
+        failedSteps.push("delete_original_uri");
+        errors.push(
+          err instanceof Error
+            ? err.message
+            : "Could not delete the original file on device storage."
+        );
+      }
     }
 
     // Step 4: Update library.json
@@ -2508,13 +3288,285 @@ export async function deleteBookFolderOnly(bookId: string): Promise<void> {
   if (!driver) return;
   await driver.deletePath(`books/${bookId}`).catch(() => {});
   await driver.deletePath(`covers/${bookId}.jpg`).catch(() => {});
+  await deleteBookCache(bookId).catch(() => {});
 }
 
 export async function eraseLibraryFolderContents(): Promise<void> {
   const driver = await getActiveFolderDriver();
-  if (!driver) return;
-  await driver.deletePath("books").catch(() => {});
-  await driver.deletePath("covers").catch(() => {});
-  await driver.deletePath("library.json").catch(() => {});
+  if (driver) {
+    await driver.deletePath("books").catch(() => {});
+    await driver.deletePath("covers").catch(() => {});
+    await driver.deletePath("library.json").catch(() => {});
+  }
+  await clearAppCache().catch(() => {});
+  saveLinkedFoldersLocal([]);
 }
+
+// ---------- Add-on F: In-Place Native SAF, Relink & Cache Management Helpers ----------
+
+export async function openPersistentFolderInFilesNative(): Promise<{
+  opened: boolean;
+  path?: string;
+  message?: string;
+}> {
+  if (!isNativeAndroid()) {
+    return { opened: false, message: "Only available on Android" };
+  }
+  try {
+    return await LibraryFolderNative.openPersistentFolderInFiles();
+  } catch (err) {
+    return {
+      opened: false,
+      message: err instanceof Error ? err.message : "Could not open folder",
+    };
+  }
+}
+
+export async function getAppCacheStats(): Promise<{
+  cachePath: string;
+  cacheBytes: number;
+  fileCount: number;
+}> {
+  if (isNativeAndroid()) {
+    try {
+      return await LibraryFolderNative.cacheGetStats();
+    } catch {
+      return { cachePath: "", cacheBytes: 0, fileCount: 0 };
+    }
+  }
+  let bytes = 0;
+  for (const val of webMemoryCoverCache.values()) {
+    bytes += val.length;
+  }
+  return {
+    cachePath: "App Cache (Browser)",
+    cacheBytes: bytes,
+    fileCount: webMemoryCoverCache.size,
+  };
+}
+
+export async function deleteBookCache(bookId: string): Promise<void> {
+  webMemoryCoverCache.delete(bookId);
+  if (isNativeAndroid()) {
+    await LibraryFolderNative.cacheDeletePrefix({
+      prefix: `covers/${bookId}.jpg`,
+    }).catch(() => {});
+    await LibraryFolderNative.cacheDeletePrefix({
+      prefix: `pages/${bookId}`,
+    }).catch(() => {});
+  }
+}
+
+export async function pruneAppCacheLru(maxMb = 250): Promise<{
+  evicted: number;
+  remainingBytes: number;
+}> {
+  const maxBytes = Math.max(8, maxMb) * 1024 * 1024;
+  if (isNativeAndroid()) {
+    try {
+      const res = await LibraryFolderNative.cacheEvictLru({ maxBytes });
+      return { evicted: res.evicted, remainingBytes: res.remainingBytes };
+    } catch {
+      return { evicted: 0, remainingBytes: 0 };
+    }
+  }
+  return { evicted: 0, remainingBytes: 0 };
+}
+
+export async function clearAppCache(): Promise<void> {
+  webMemoryCoverCache.clear();
+  if (isNativeAndroid()) {
+    await LibraryFolderNative.cacheClearAll().catch(() => {});
+  }
+}
+
+export async function pickBookFilesNative(): Promise<{
+  cancelled: boolean;
+  files: NativePickedBookFile[];
+}> {
+  if (!isNativeAndroid()) {
+    return { cancelled: true, files: [] };
+  }
+  return await LibraryFolderNative.pickBookFiles();
+}
+
+export async function pickSourceFolderNative(): Promise<{
+  cancelled: boolean;
+  uri?: string;
+  displayName?: string;
+}> {
+  if (!isNativeAndroid()) {
+    return { cancelled: true };
+  }
+  return await LibraryFolderNative.pickSourceFolder();
+}
+
+export async function scanSourceFolderNative(
+  treeUri: string,
+  scanId: string,
+  onProgress?: (prog: {
+    scanId: string;
+    scannedDirs: number;
+    foundCount: number;
+    currentDir: string;
+  }) => void
+): Promise<{
+  scanId: string;
+  cancelled: boolean;
+  scannedDirs: number;
+  files: NativeScannedFolderFile[];
+}> {
+  if (!isNativeAndroid()) {
+    return { scanId, cancelled: false, scannedDirs: 0, files: [] };
+  }
+  let handle: { remove: () => Promise<void> } | null = null;
+  if (onProgress) {
+    handle = await LibraryFolderNative.addListener("folderScanProgress", (p) => {
+      if (!p.scanId || p.scanId === scanId) {
+        onProgress(p);
+      }
+    });
+  }
+  try {
+    return await LibraryFolderNative.scanSourceFolder({ treeUri, scanId });
+  } finally {
+    await handle?.remove().catch(() => {});
+  }
+}
+
+export async function cancelFolderScanNative(scanId: string): Promise<void> {
+  if (!isNativeAndroid()) return;
+  await LibraryFolderNative.cancelFolderScan({ scanId }).catch(() => {});
+}
+
+export async function checkExternalUriStatusNative(
+  uri: string
+): Promise<ExternalUriStatusResult> {
+  if (!isNativeAndroid() || !uri) {
+    return { readable: false, exists: false, persisted: false };
+  }
+  try {
+    return await LibraryFolderNative.checkExternalUriStatus({ uri });
+  } catch {
+    return { readable: false, exists: false, persisted: false };
+  }
+}
+
+export async function computeUriFingerprintNative(
+  uri: string
+): Promise<{ fingerprint: string; size: number }> {
+  if (!isNativeAndroid()) {
+    throw new Error("Native fingerprint requires Android.");
+  }
+  return await LibraryFolderNative.computeUriFingerprint({ uri });
+}
+
+export async function readExternalUriSliceNative(
+  uri: string,
+  offset: number,
+  length: number
+): Promise<Uint8Array> {
+  if (!isNativeAndroid()) {
+    throw new Error("External URI slice reads require Android.");
+  }
+  const res = await LibraryFolderNative.readExternalUriSlice({
+    uri,
+    offset,
+    length,
+  });
+  return base64ToBytes(res.base64 || "");
+}
+
+export async function readExternalUriBlobNative(
+  uri: string,
+  mimeType = "application/octet-stream",
+  maxBytes = 48 * 1024 * 1024
+): Promise<Blob | null> {
+  if (!isNativeAndroid() || !uri) return null;
+  try {
+    const res = await LibraryFolderNative.readExternalUriBytes({
+      uri,
+      maxBytes,
+    });
+    if (!res.base64) return null;
+    const bytes = base64ToBytes(res.base64);
+    return new Blob([new Uint8Array(bytes)], { type: mimeType });
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteExternalDocumentUriNative(
+  uri: string
+): Promise<boolean> {
+  if (!isNativeAndroid() || !uri) return false;
+  try {
+    const res = await LibraryFolderNative.deleteExternalDocumentUri({ uri });
+    return Boolean(res.deleted);
+  } catch {
+    return false;
+  }
+}
+
+export interface RelinkMatchCandidate {
+  uri: string;
+  name: string;
+  size: number;
+  lastModified: number;
+  canDeleteOriginal?: boolean;
+  fingerprint?: string;
+}
+
+export async function findRelinkMatch(
+  missingBook: Pick<Book, "originalFileName" | "fileSizeBytes" | "fingerprint" | "contentHash" | "title">,
+  candidates: RelinkMatchCandidate[],
+  computeCandidateFingerprint?: (uri: string) => Promise<string>
+): Promise<{ candidate: RelinkMatchCandidate; fingerprint?: string } | null> {
+  const expectedName = (missingBook.originalFileName || "").trim().toLowerCase();
+  const expectedSize = missingBook.fileSizeBytes || 0;
+  const expectedFp = missingBook.fingerprint || missingBook.contentHash;
+
+  // 1. Exact filename + exact size quick match
+  if (expectedName && expectedSize > 0) {
+    const exactNameSize = candidates.find(
+      (c) => c.name.trim().toLowerCase() === expectedName && c.size === expectedSize
+    );
+    if (exactNameSize) {
+      if (expectedFp && computeCandidateFingerprint) {
+        try {
+          const fp = exactNameSize.fingerprint || (await computeCandidateFingerprint(exactNameSize.uri));
+          if (fp === expectedFp) {
+            return { candidate: exactNameSize, fingerprint: fp };
+          }
+        } catch {
+          return { candidate: exactNameSize };
+        }
+      } else {
+        return { candidate: exactNameSize };
+      }
+    }
+  }
+
+  // 2. Match by identical file size + computed fingerprint across candidates (detects renamed files)
+  if (expectedFp && expectedSize > 0) {
+    const sameSize = candidates.filter((c) => c.size === expectedSize);
+    for (const c of sameSize) {
+      const fp =
+        c.fingerprint ||
+        (computeCandidateFingerprint ? await computeCandidateFingerprint(c.uri).catch(() => "") : "");
+      if (fp && fp === expectedFp) {
+        return { candidate: c, fingerprint: fp };
+      }
+    }
+  }
+
+  // 3. Fallback filename match when size was unavailable
+  if (expectedName && expectedSize === 0) {
+    const byName = candidates.find((c) => c.name.trim().toLowerCase() === expectedName);
+    if (byName) return { candidate: byName };
+  }
+
+  return null;
+}
+
 

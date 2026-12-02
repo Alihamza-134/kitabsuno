@@ -148,23 +148,52 @@ Add these 4 repository secrets in **GitHub → Settings → Secrets and variable
 
 > **Note:** Android refuses to update an APK in place if the signing certificate changes. Once your repository secrets are set, every CI APK (both debug and release) shares that single certificate so upgrades always install smoothly over older versions.
 
-## Permanent Library Folder & Android Auto Backup
+## Android Permissions & Privacy Guarantee
 
-KitabSuno uses Android's **Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`)** with persisted tree URI permissions (`takePersistableUriPermission`) — never `MANAGE_EXTERNAL_STORAGE` / all-files access. Your chosen shared folder (recommended: `Documents/KitabSuno`) acts as the **permanent source of truth** that survives app uninstall and reinstall:
+KitabSuno declares **zero tracking, zero analytics, zero ads, and zero network permissions**:
 
-```text
-KitabSuno/
-  library.json                     # Atomic manifest (schemaVersion, books index, settings, pendingDeletes)
-  books/<bookId>/book.<ext>        # Original PDF, EPUB, DOCX, TXT, or image (chunked >1 GB streaming)
-  books/<bookId>/meta.json         # Book title, author, language, pageCount, contentHash
-  books/<bookId>/progress.json     # Last read page, sentence, word, speed, voice, finished flag
-  books/<bookId>/annotations.json  # Bookmarks, notes, highlights, custom pronunciation words
-  books/<bookId>/ocr/page-0001.json# Per-page OCR text, sentences, confidence, engine, userEdited
-  covers/<bookId>.jpg              # Cached book cover image
+| Permission | Purpose |
+| --- | --- |
+| *(None)* `INTERNET` | **Not declared.** Impossible to transmit data off-device. |
+| *(None)* `MANAGE_EXTERNAL_STORAGE` | **Not declared.** Uses standard scoped `Android/media` + Android SAF picker. |
+| `CAMERA` (optional) | Scan book pages directly with the device camera. |
+| `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK` | Keep offline TTS read-aloud running with lock-screen media controls. |
+| `WAKE_LOCK` + `MODIFY_AUDIO_SETTINGS` | Prevent CPU sleep strictly during active playback and handle audio focus. |
+| `POST_NOTIFICATIONS` | Show interactive Play/Pause/Next/Prev/Stop lock-screen notification on Android 13+. |
+
+### Verify APK Integrity & Signing Fingerprint
+
+Every GitHub Actions build publishes `SHA256SUMS.txt` and `SIGNING_FINGERPRINT.txt`. Verify any downloaded APK before installing:
+
+```bash
+sha256sum -c SHA256SUMS.txt
+keytool -printcert -jarfile KitabSuno-*-release.apk
+# or with Android SDK build-tools:
+apksigner verify --print-certs KitabSuno-*-release.apk
 ```
 
-- **Atomic Write-Through & Crash Safety:** JSON and binary writes write `.tmp` first, flush to disk, rotate `.bak` recovery copies, and rename atomically. Interrupted writes and corrupted `library.json` files automatically fall back to `.bak` or rebuild cleanly by scanning `books/*/meta.json`.
-- **Android Auto Backup Scope:** `android/app/src/main/AndroidManifest.xml`, `res/xml/backup_rules.xml`, and `res/xml/data_extraction_rules.xml` restrict Android Auto Backup strictly to tiny `sharedpref` preferences (`android:allowBackup="true"`), explicitly excluding large book caches and databases.
+## WhatsApp-Style Persistent Storage & In-Place Reading (No Picker Required)
+
+KitabSuno **never** asks the user to choose a folder at install or first launch. Instead, on Android it automatically initializes two clean tiers:
+
+1. **Persistent Library Root** (`/storage/emulated/0/Android/media/com.kitabsuno.app/KitabSuno/` via `Context.getExternalMediaDirs()`):
+   - Preserved by Android across app uninstall & reinstall without requiring permissions.
+   - Automatically detected on reinstall (`Restoring your library...` progress screen) without prompting the user.
+```text
+KitabSuno/
+  library.json                   # Atomic index (schemaVersion, books, settings, linkedFolders)
+  books/<bookId>/meta.json       # Book metadata, sourceUri, fingerprint, cover path
+  books/<bookId>/ocr.jsonl       # Compact append-only JSONL OCR text per page + diagnostics
+  books/<bookId>/state.json      # Reading progress, bookmarks, notes, highlights
+  covers/<bookId>.jpg            # Cached cover thumbnail
+```
+2. **Managed Cache Tier** (`getExternalCacheDir()/KitabSunoCache/`):
+   - Stores temporary rendered page bitmaps & imported/shared copies within the configurable `cacheMaxMb` limit (LRU eviction + one-tap **Clear cache** in **Settings → Storage**).
+3. **In-Place Reading & Folder Linking (SAF)**:
+   - Books opened via **Choose file** or **Add folder** remain in place via persisted Storage Access Framework (`content://`) URIs and byte-range PDF streaming (`openPdfFromExternalUri`), avoiding duplicate large PDF copies.
+   - External files opened via **"Open with / Share to KitabSuno"** read in place by default (`keepSharedIntentCopy` is OFF by default).
+   - If a user moves or renames an external file, KitabSuno detects it by fingerprint and displays **"Linked file missing — tap to relink"**.
+   - **Non-Destructive Delete Default:** Removing a book deletes only KitabSuno's library metadata/cache by default (`appOnly`). Original device files are never deleted unless the source supports SAF deletion AND the user explicitly checks **"Also delete the original file from device storage"**.
 
 ## Installing Urdu Offline Voice on Android
 
@@ -173,24 +202,22 @@ KitabSuno/
 3. Open engine Settings (gear icon) → **Install voice data** → **Urdu (Pakistan)** and download the offline voice pack.
 4. Return to KitabSuno — the Urdu voice will be detected automatically.
 
-## Known On-Device Nastaliq Limitations
+## Urdu + Arabic OCR Quality, Diagnostics & Offline PC Training
 
-- **Scanned Urdu Nastaliq OCR Accuracy:** Tesseract LSTM (`urd.traineddata` fast) was trained primarily on printed Urdu fonts rather than multi-level calligraphic Nastaliq ligatures; crisp 300 DPI Naskh or modern book typography extracts accurately, whereas ornate overlapping Nastaliq scans may have word-level typos (editable directly per page via **Edit page text** and saved permanently to both IndexedDB and `books/<bookId>/ocr/page-XXXX.json`).
-- **Android Word-Level Highlighting (`onRangeStart`):** Some OEM Android TTS engines do not emit `onRangeStart` word offsets for `ur-PK` voices; when unsupported by the OS engine, KitabSuno cleanly highlights the active sentence rather than guessing word offsets with synthetic timers.
+- **Offline Tesseract Bundle (`gzip: false`):** Bundles uncompressed `urd.traineddata`, `ara.traineddata`, and `eng.traineddata` with `OEM.LSTM_ONLY` and zero external CDN requests.
+- **Watermark Masking & Strict RTL Routing:** Top/bottom scanner banners are pixel-masked before OCR, Urdu Nastaliq characters (`ٹ ڈ ڑ ں ہ ے گ چ پ ژ ک ی`) strictly lock routing to `urd+eng` (never `ara`), and Arabic Naskh / diacritics route to `ara+eng`.
+- **Quality Gate & Recovery:** Garbled/corrupted OCR outputs are marked `"low_quality"` with an explicit recovery banner (**Retry with other engine**, **Set language**, **Crop and retry**, **Edit text manually**) instead of letting TTS read gibberish aloud.
+- **On-Device Self-Test & Dictionary Learning:** **OCR Manager** includes **OCR Diagnostics** and an interactive **On-Device OCR Self-Test** computing live CER/WER on synthetic Urdu/Arabic/English/watermarked canvases. User edits save repeatable word corrections (exportable/importable as JSON in **Voices & Dictionary**) and anonymized training pairs.
+- **Offline PC / Colab Training Pipeline (`/training/`):** Users who wish to fine-tune `urd.traineddata` / `ara.traineddata` or benchmark CER/WER can run `training/build_dataset.py`, `training/train_tesstrain.sh`, and `training/eval_cer_wer.py` completely offline on PC/Colab (weights are never trained on-device).
 
-## Verification & QA Test Checklist
+## Verification & Android 10–14+ QA Matrix
 
-- [ ] **Permanent Folder Setup & Uninstall/Reinstall Restore**: Complete 4-step onboarding by choosing a shared folder (`Documents/KitabSuno`), import PDFs/OCR pages/notes/progress, uninstall KitabSuno, reinstall, select **"Restore my library"**, and confirm the summary displays restored books and OCR pages accurately.
-- [ ] **Corrupt Manifest & Partial Folder Resilience**: Corrupt or delete `library.json` and place one damaged `books/<bad>/meta.json`; run **Restore** or **Settings → Storage → Rebuild index** and confirm valid books recover while damaged items are skipped and reported.
-- [ ] **Lost Folder Permission & Change Folder**: Revoke folder permission or move the folder, launch KitabSuno, confirm the recovery banner preserves cached books and allows **Re-pick folder**; test **Settings → Storage → Change folder** (Move and Copy modes).
-- [ ] **Large File (>1 GB) Streaming & Duplicate Import**: Import a large PDF over 64 MB / 1 GB (streaming chunks + range slice reads) and re-import the same file to verify duplicate `contentHash` detection offers **Open existing** or **Import anyway**.
-- [ ] **Transactional Book Removal & 8-Second Undo**: Delete single, swiped, and multi-selected books using both **"Remove from app only (keep the file in my folder)"** (default) and **"Delete everything including the saved file"**; verify active TTS/notification stops, OCR worker cancels, **Undo** restores within 8s, killing app during the 8s window auto-commits pending deletes on next launch, and a deleted book can be cleanly re-imported without deleting unrelated books.
-- [ ] **Update APK Over Old Version**: Build two CI APKs with the same repository keystore secrets (`versionCode` N and N+1) and `adb install -r` the newer APK over the older one, verifying zero data loss.
-- [ ] **RTL & LTR Parity (`ur` / `en`)**: Switch App Language between `اردو (RTL)` and `English (LTR)` in Settings; confirm `html[dir]`, `.rtl-flip` back/next icons, margins, and book reading directions flip seamlessly without horizontal overflow.
-- [ ] **All 5 Theme Modes**: Test `Follow System`, `Light`, `Dark`, `Sepia`, and `AMOLED Black` across Library cards, Reader Text Mode, Original PDF frame, and Bottom Sheets; confirm AA contrast.
-- [ ] **Font Scaling up to 200% & Nastaliq Line Height**: Slide Font Size up to `200%` in Settings and verify Nastaliq reading text keeps `line-height >= 2.0`, zero clipped lines, and bottom controls remain reachable.
-- [ ] **Compact 360px Phone & Tablet Split Pane**: Verify zero overlapping buttons, >= 48px touch targets on 360px width, and automatic 2-pane library sidebar on `>= 900px` screens.
-- [ ] **100% Offline Verification**: Confirm `dist/` contains zero `/api/` routes and zero external Google Fonts/CDN URLs, and that PDF, DOCX, EPUB, TXT, Image Crop + OCR, TTS Playback, Search, Bookmarks/Notes/Highlights, and `.zip` Backup/Restore work offline.
+- [ ] **Zero-Picker Launch & Reinstall Restore (Android 10 / 11 / 12 / 13 / 14+)**: Install APK, verify no folder picker appears, import books + notes + edits, uninstall, reinstall, and verify `"Restoring your library..."` restores books, `ocr.jsonl`, and `state.json` automatically.
+- [ ] **In-Place File, Folder Linking & Relinking**: Use **Add folder** and **Choose file**, verify zero duplicate copies in cache, rename/move a linked file on device, confirm **"Linked file missing — tap to relink"** and **Relink all** restore access seamlessly.
+- [ ] **Non-Destructive Delete**: Delete a linked book and verify the default action removes only KitabSuno's entry/cache while keeping the original file intact on storage.
+- [ ] **Watermark Masking, Script Routing & Quality Gate**: Run OCR on watermarked Urdu Nastaliq, Arabic Naskh, and clean English scans; verify watermark headers are masked, Urdu is not misrouted to `ara`, garbled results raise the `"low_quality"` warning banner, and TTS refuses garbled auto-read.
+- [ ] **Release R8 / ProGuard Build & Signature Check**: Run GitHub Actions `Build Android APK & AAB`, verify `minifyEnabled true` + `shrinkResources true` release APK installs, JS bridges (`KitabSunoNativeTts`, `KitabSunoMedia`, `KitabSunoFileSaver`, `LibraryFolder`) all respond, and `SHA256SUMS.txt` / `SIGNING_FINGERPRINT.txt` match.
+- [ ] **RTL & LTR Parity (`ur` / `en`) + 5 Themes + 200% Font Scale**: Verify `html[dir]`, `.rtl-flip`, `Light`/`Dark`/`Sepia`/`AMOLED`/`System` themes, and Nastaliq `line-height >= 2.0` at 200% scaling.
 
 ## License
 

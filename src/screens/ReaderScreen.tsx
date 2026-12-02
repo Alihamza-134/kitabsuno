@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   Bookmark,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crop,
   FileText,
   Highlighter,
   Layers,
+  Link2,
   MoreVertical,
   Pencil,
   RefreshCw,
@@ -22,6 +25,8 @@ import type {
   HighlightColor,
   LineSpacingMode,
   MonolingualCode,
+  OcrEngineId,
+  OcrLanguageOverride,
   PageWidthMode,
   SentenceChunk,
   ThemeMode,
@@ -30,8 +35,11 @@ import type {
 import { getHighlightSwatchColor, useAppStore } from "../store/useAppStore";
 import { OriginalPageViewer } from "../components/OriginalPageViewer";
 import { BackgroundPageCanvas } from "../components/BackgroundPageCanvas";
+import { ImageCropModal } from "../components/ImageCropModal";
 import { ReaderPlayerSheet } from "../components/ReaderPlayerSheet";
 import { BottomSheet } from "../components/BottomSheet";
+import { openPdfForBook } from "../lib/pdfConfig";
+import { renderPdfPageToDataUrl } from "../lib/documentExtractor";
 import { parseDocumentText, preprocessSentencesForTts } from "../lib/textProcessor";
 import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
 import { isRtlLanguage, triggerHaptic } from "../lib/rtl";
@@ -64,6 +72,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const addHighlight = useAppStore((s) => s.addHighlight);
   const addNote = useAppStore((s) => s.addNote);
   const retryPageOcr = useAppStore((s) => s.retryPageOcr);
+  const relinkBookFile = useAppStore((s) => s.relinkBookFile);
   const updatePageText = useAppStore((s) => s.updatePageText);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
@@ -79,6 +88,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
     book &&
       (book.hasStoredPdfBlob ||
         book.hasFolderOriginal ||
+        Boolean(book.sourceUri && book.sourceUriAccess !== "missing") ||
         book.pages.some((p) => p.imageDataUrl))
   );
   const [viewMode, setViewMode] = useState<"original" | "text">(() =>
@@ -95,6 +105,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const [noteInput, setNoteInput] = useState("");
   const [editPageOpen, setEditPageOpen] = useState(false);
   const [editPageText, setEditPageText] = useState("");
+  const [enginePickerOpen, setEnginePickerOpen] = useState(false);
+  const [langPickerOpen, setLangPickerOpen] = useState(false);
+  const [readerCropUrl, setReaderCropUrl] = useState<string | null>(null);
+  const [preparingCrop, setPreparingCrop] = useState(false);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [pinchScale, setPinchScale] = useState(1);
 
@@ -341,6 +355,37 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
       ? Math.round((ocrStatus.donePages / ocrStatus.totalPages) * 100)
       : null;
 
+  const handleOpenCropForCurrentPage = async () => {
+    if (!book || !currentPage || preparingCrop) return;
+    if (currentPage.imageDataUrl) {
+      setReaderCropUrl(currentPage.imageDataUrl);
+      return;
+    }
+    setPreparingCrop(true);
+    try {
+      const managed = await openPdfForBook(book, book.originalExt || "pdf");
+      if (!managed) {
+        showToast(t(uiLang, "readerOcrError"), "error");
+        return;
+      }
+      try {
+        const pdfPage = await managed.pdf.getPage(currentPageNumber);
+        try {
+          const dataUrl = await renderPdfPageToDataUrl(pdfPage, 1900);
+          setReaderCropUrl(dataUrl);
+        } finally {
+          pdfPage.cleanup();
+        }
+      } finally {
+        await managed.destroy();
+      }
+    } catch {
+      showToast(t(uiLang, "readerOcrError"), "error");
+    } finally {
+      setPreparingCrop(false);
+    }
+  };
+
   return (
     <div className="relative h-dvh flex flex-col ks-surface overflow-hidden">
       {/* Top Floating Chrome */}
@@ -509,6 +554,22 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             </div>
           )}
 
+          {book.sourceUriAccess === "missing" && (
+            <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--ks-text)]">
+                {t(uiLang, "linkedFileMissingBadge")}
+              </span>
+              <button
+                type="button"
+                onClick={() => void relinkBookFile(book.id)}
+                className="min-h-[38px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center gap-1 shrink-0"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>{t(uiLang, "tapToRelink")}</span>
+              </button>
+            </div>
+          )}
+
           {currentPage.ocrStatus === "error" && (
             <div className="mb-4 ks-card p-4 flex items-center justify-between gap-3 border-[var(--ks-danger)]/40">
               <span className="text-xs text-[var(--ks-danger)] font-medium">
@@ -525,6 +586,156 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             </div>
           )}
 
+          {currentPage.ocrStatus === "low_quality" && (
+            <div className="mb-4 ks-card p-4 border-[var(--ks-warning)]/50 bg-[var(--ks-warning-soft)] space-y-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-[var(--ks-warning)] shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-1">
+                  <div className="text-xs font-bold text-[var(--ks-text)]">
+                    {t(uiLang, "ocrLowQualityTitle")}
+                  </div>
+                  <p className="text-[11px] text-[var(--ks-text-secondary)] leading-relaxed">
+                    {t(uiLang, "ocrLowQualityDesc")}
+                  </p>
+                  {currentPage.ocrDiagnostics?.failureReason && (
+                    <p className="text-[11px] font-mono-tabular text-[var(--ks-warning)]">
+                      {currentPage.ocrDiagnostics.failureReason}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLangPickerOpen(false);
+                    setEnginePickerOpen((v) => !v);
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+                  <span className="truncate">
+                    {t(uiLang, "ocrRetryOtherEngine")}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEnginePickerOpen(false);
+                    setLangPickerOpen((v) => !v);
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Type className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+                  <span className="truncate">{t(uiLang, "ocrSetLanguage")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={preparingCrop}
+                  onClick={() => void handleOpenCropForCurrentPage()}
+                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Crop className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+                  <span className="truncate">{t(uiLang, "ocrCropAndRetry")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditPageText(currentPage.text || "");
+                    setEditPageOpen(true);
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span className="truncate">
+                    {t(uiLang, "ocrEditManually")}
+                  </span>
+                </button>
+              </div>
+
+              {enginePickerOpen && (
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--ks-border)]">
+                  {(
+                    [
+                      ["tesseract-urdu-nastaliq", "ocrEngineUrduNastaliq"],
+                      ["tesseract-arabic-naskh", "ocrEngineArabicNaskh"],
+                      ["tesseract-per-line", "ocrEnginePerLine"],
+                      ["tesseract-eng", "ocrEngineEng"],
+                    ] as Array<
+                      [
+                        OcrEngineId,
+                        | "ocrEngineUrduNastaliq"
+                        | "ocrEngineArabicNaskh"
+                        | "ocrEnginePerLine"
+                        | "ocrEngineEng",
+                      ]
+                    >
+                  ).map(([eng, key]) => (
+                    <button
+                      key={eng}
+                      type="button"
+                      onClick={() => {
+                        setEnginePickerOpen(false);
+                        showToast(
+                          t(uiLang, "ocrEngineRetryingWith", {
+                            engine: t(uiLang, key),
+                          }),
+                          "info"
+                        );
+                        void retryPageOcr(book.id, currentPageNumber, {
+                          engine: eng,
+                        });
+                      }}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-[11px] font-semibold"
+                    >
+                      {t(uiLang, key)}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {langPickerOpen && (
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--ks-border)]">
+                  {(
+                    [
+                      ["auto", "langAuto"],
+                      ["ur", "langUrdu"],
+                      ["ar", "langArabic"],
+                      ["en", "langEnglish"],
+                      ["mixed", "langMixed"],
+                    ] as Array<
+                      [
+                        OcrLanguageOverride,
+                        "langAuto" | "langUrdu" | "langArabic" | "langEnglish" | "langMixed",
+                      ]
+                    >
+                  ).map(([langOpt, key]) => (
+                    <button
+                      key={langOpt}
+                      type="button"
+                      onClick={() => {
+                        setLangPickerOpen(false);
+                        updateSettings({ ocrLanguageOverride: langOpt });
+                        void retryPageOcr(book.id, currentPageNumber);
+                      }}
+                      className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold ${
+                        settings.ocrLanguageOverride === langOpt
+                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                          : "bg-[var(--ks-bg-elevated)] border-[var(--ks-border-strong)]"
+                      }`}
+                    >
+                      {t(uiLang, key)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Mode A: Original Page View with pinch-zoom wrapper */}
           {viewMode === "original" && canShowOriginal && (
             <div
@@ -534,6 +745,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               }}
             >
               <OriginalPageViewer
+                book={book}
                 bookId={book.id}
                 hasStoredPdfBlob={book.hasStoredPdfBlob}
                 hasFolderOriginal={book.hasFolderOriginal}
@@ -552,6 +764,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             <div className="relative rounded-[18px] bg-[var(--ks-bg-elevated)] border border-[var(--ks-border)] shadow-[var(--ks-shadow-card)] p-4 sm:p-7 overflow-hidden">
               {canShowOriginal && (
                 <BackgroundPageCanvas
+                  book={book}
                   bookId={book.id}
                   hasStoredPdfBlob={book.hasStoredPdfBlob}
                   hasFolderOriginal={book.hasFolderOriginal}
@@ -1219,6 +1432,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         closeLabel={t(uiLang, "close")}
       >
         <div className="space-y-4">
+          {currentPage.ocrDiagnostics && (
+            <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-2.5 text-[11px] font-mono-tabular text-[var(--ks-text-secondary)] flex flex-wrap gap-x-3 gap-y-1">
+              <span>
+                {t(uiLang, "ocrDebugEngine")}: {currentPage.ocrDiagnostics.chosenEngine}
+              </span>
+              <span>
+                {t(uiLang, "ocrDebugScore")}: {currentPage.ocrDiagnostics.qualityScore}
+              </span>
+              <span>
+                {t(uiLang, "ocrDebugConfidence")}:{" "}
+                {Math.round(currentPage.ocrDiagnostics.meanConfidence)}%
+              </span>
+            </div>
+          )}
           <textarea
             rows={10}
             dir="auto"
@@ -1240,6 +1467,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
           </button>
         </div>
       </BottomSheet>
+
+      <ImageCropModal
+        isOpen={Boolean(readerCropUrl)}
+        imageDataUrl={readerCropUrl || ""}
+        title={`${book.title} · p. ${currentPageNumber}`}
+        uiLanguage={uiLang}
+        onConfirm={(croppedUrl) => {
+          setReaderCropUrl(null);
+          void retryPageOcr(book.id, currentPageNumber, {
+            cropImageDataUrl: croppedUrl,
+          });
+        }}
+        onCancel={() => setReaderCropUrl(null)}
+      />
     </div>
   );
 };

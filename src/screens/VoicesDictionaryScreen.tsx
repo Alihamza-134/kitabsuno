@@ -1,11 +1,13 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
+  Download,
   ExternalLink,
   Plus,
   RefreshCw,
   Trash2,
+  Upload,
   Volume2,
 } from "lucide-react";
 import type { MonolingualCode, UnifiedVoiceOption } from "../types/book";
@@ -17,10 +19,18 @@ import {
   openDeviceTtsSettings,
 } from "../lib/ttsEngine";
 import {
+  addManualOcrCorrection,
+  exportAdaptiveDictionaryJson,
+  exportTrainingPairsBundleJson,
+  importAdaptiveDictionaryJson,
   learnWordPronunciationRule,
   loadAdaptiveProfile,
+  loadTrainingPairs,
+  removeOcrCorrection,
   removeWordRule,
+  setAutoApplyRepeatedFixes,
 } from "../lib/adaptiveLearning";
+import { saveBlobAsFile } from "../lib/storage";
 import { triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
 
@@ -98,10 +108,19 @@ export const VoicesDictionaryScreen: React.FC = () => {
 
   const { voiceStatus, checkingVoices, recheckVoices } = useDeviceVoices();
 
-  const [wordRules, setWordRules] = useState(() => loadAdaptiveProfile().wordRules);
+  const [adaptiveProfile, setAdaptiveProfile] = useState(() =>
+    loadAdaptiveProfile()
+  );
+  const [trainingPairCount] = useState(() => loadTrainingPairs().length);
+  const wordRules = adaptiveProfile.wordRules;
+  const ocrCorrections = adaptiveProfile.ocrCorrections;
+
   const [originalWord, setOriginalWord] = useState("");
   const [spokenAs, setSpokenAs] = useState("");
   const [forcedScript, setForcedScript] = useState<MonolingualCode>("ur");
+  const [ocrWrong, setOcrWrong] = useState("");
+  const [ocrCorrect, setOcrCorrect] = useState("");
+  const dictImportRef = useRef<HTMLInputElement | null>(null);
 
   const handlePreviewVoice = (voice: UnifiedVoiceOption) => {
     triggerHaptic("light");
@@ -124,7 +143,7 @@ export const VoicesDictionaryScreen: React.FC = () => {
       spokenAs: spokenAs.trim(),
       forcedScript,
     });
-    setWordRules(next.wordRules);
+    setAdaptiveProfile(next);
     setOriginalWord("");
     setSpokenAs("");
     void syncPronunciationDictionaryToFolder();
@@ -134,8 +153,68 @@ export const VoicesDictionaryScreen: React.FC = () => {
   const handleDeleteRule = (id: string) => {
     triggerHaptic("light");
     const next = removeWordRule(id);
-    setWordRules(next.wordRules);
+    setAdaptiveProfile(next);
     void syncPronunciationDictionaryToFolder();
+  };
+
+  const handleAddOcrFix = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ocrWrong.trim() || !ocrCorrect.trim()) return;
+    triggerHaptic("medium");
+    const next = addManualOcrCorrection(ocrWrong.trim(), ocrCorrect.trim());
+    setAdaptiveProfile(next);
+    setOcrWrong("");
+    setOcrCorrect("");
+    void syncPronunciationDictionaryToFolder();
+  };
+
+  const handleDeleteOcrFix = (id: string) => {
+    triggerHaptic("light");
+    const next = removeOcrCorrection(id);
+    setAdaptiveProfile(next);
+    void syncPronunciationDictionaryToFolder();
+  };
+
+  const handleExportDictionary = async () => {
+    const json = exportAdaptiveDictionaryJson();
+    await saveBlobAsFile(
+      "kitabsuno-dictionary.json",
+      new Blob([json], { type: "application/json;charset=utf-8" })
+    );
+  };
+
+  const handleExportTrainingPairs = async () => {
+    const json = exportTrainingPairsBundleJson();
+    await saveBlobAsFile(
+      "kitabsuno-training-pairs.json",
+      new Blob([json], { type: "application/json;charset=utf-8" })
+    );
+  };
+
+  const handleImportDictionary = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importAdaptiveDictionaryJson(text);
+      setAdaptiveProfile(loadAdaptiveProfile());
+      void syncPronunciationDictionaryToFolder();
+      showToast(
+        t(uiLang, "dictImportedToast", {
+          corrections: res.importedCorrections,
+          rules: res.importedWordRules,
+        }),
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Invalid dictionary JSON",
+        "error"
+      );
+    }
   };
 
   const handleTestRule = (text: string, script: MonolingualCode = "ur") => {
@@ -401,6 +480,136 @@ export const VoicesDictionaryScreen: React.FC = () => {
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Learned OCR Corrections & Offline PC Training Pairs (Add-on E) */}
+        <section className="space-y-3">
+          <h2 className="text-sm font-bold">{t(uiLang, "learnedOcrRulesTitle")}</h2>
+
+          <div className="ks-card p-4 space-y-3">
+            <label className="min-h-[48px] flex items-start justify-between gap-3 cursor-pointer">
+              <div className="min-w-0">
+                <div className="text-sm font-medium">
+                  {t(uiLang, "autoApplyFixesLabel")}
+                </div>
+                <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
+                  {t(uiLang, "autoApplyFixesHint")}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={adaptiveProfile.autoApplyRepeatedFixes}
+                onChange={(e) => {
+                  const next = setAutoApplyRepeatedFixes(e.target.checked);
+                  setAdaptiveProfile(next);
+                }}
+                className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
+              />
+            </label>
+
+            <form
+              onSubmit={handleAddOcrFix}
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[var(--ks-border)]"
+            >
+              <input
+                type="text"
+                dir="auto"
+                value={ocrWrong}
+                onChange={(e) => setOcrWrong(e.target.value)}
+                placeholder={t(uiLang, "ocrFixWrongPlaceholder")}
+                className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-sm"
+              />
+              <input
+                type="text"
+                dir="auto"
+                value={ocrCorrect}
+                onChange={(e) => setOcrCorrect(e.target.value)}
+                placeholder={t(uiLang, "ocrFixCorrectPlaceholder")}
+                className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-sm"
+              />
+              <button
+                type="submit"
+                disabled={!ocrWrong.trim() || !ocrCorrect.trim()}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t(uiLang, "dictAddBtn")}</span>
+              </button>
+            </form>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[var(--ks-border)]">
+              <button
+                type="button"
+                onClick={() => void handleExportDictionary()}
+                className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-4 h-4 text-[var(--ks-accent)]" />
+                <span>{t(uiLang, "exportDictBtn")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => dictImportRef.current?.click()}
+                className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Upload className="w-4 h-4 text-[var(--ks-accent)]" />
+                <span>{t(uiLang, "importDictBtn")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleExportTrainingPairs()}
+                className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-4 h-4 text-[var(--ks-accent)]" />
+                <span>
+                  {t(uiLang, "exportTrainingPairsBtn")} ({trainingPairCount})
+                </span>
+              </button>
+            </div>
+            <input
+              ref={dictImportRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => void handleImportDictionary(e)}
+            />
+            <p className="text-[11px] text-[var(--ks-text-muted)] leading-snug">
+              {t(uiLang, "noOnDeviceTrainingNote")}
+            </p>
+          </div>
+
+          {ocrCorrections.length === 0 ? (
+            <div className="ks-card p-5 text-center text-xs text-[var(--ks-text-muted)]">
+              {t(uiLang, "learnedOcrRulesEmpty")}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {ocrCorrections.slice(0, 40).map((fix) => (
+                <div
+                  key={fix.id}
+                  className="ks-card p-3 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold truncate">
+                      {fix.wrong} → {fix.correct}
+                    </div>
+                    <div className="text-xs text-[var(--ks-text-muted)]">
+                      {fix.source} · {fix.hits}x{fix.bookId ? " · book" : " · global"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteOcrFix(fix.id)}
+                    aria-label={t(uiLang, "delete")}
+                    className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text-muted)] hover:text-[var(--ks-danger)] shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               ))}
             </div>

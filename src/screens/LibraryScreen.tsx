@@ -5,7 +5,9 @@ import {
   Check,
   CheckCircle2,
   LayoutGrid,
+  Link2,
   List,
+  Loader2,
   Play,
   Plus,
   Search,
@@ -44,11 +46,20 @@ function getLangText(book: Book, uiLang: "ur" | "en"): string {
 export const LibraryScreen: React.FC = () => {
   const books = useAppStore((s) => s.books);
   const uiLang = useAppStore((s) => s.settings.uiLanguage);
+  const folderScanState = useAppStore((s) => s.folderScanState);
   const openBookInReader = useAppStore((s) => s.openBookInReader);
   const pushSubScreen = useAppStore((s) => s.pushSubScreen);
   const setAddSheetOpen = useAppStore((s) => s.setAddSheetOpen);
   const requestDeleteBooks = useAppStore((s) => s.requestDeleteBooks);
   const toggleBookFinished = useAppStore((s) => s.toggleBookFinished);
+  const relinkBookFile = useAppStore((s) => s.relinkBookFile);
+  const relinkAllMissingBooks = useAppStore((s) => s.relinkAllMissingBooks);
+  const cancelActiveFolderScan = useAppStore((s) => s.cancelActiveFolderScan);
+
+  const missingLinkedCount = useMemo(
+    () => books.filter((b) => b.sourceUriAccess === "missing").length,
+    [books]
+  );
 
   const [filter, setFilter] = useState<FilterKey>("all");
   const [sortBy, setSortBy] = useState<SortKey>("recent");
@@ -240,6 +251,55 @@ export const LibraryScreen: React.FC = () => {
       </header>
 
       <div className="px-4 pt-4 space-y-5 max-w-4xl mx-auto">
+        {folderScanState?.active && (
+          <div className="rounded-2xl border border-[var(--ks-accent)]/35 bg-[var(--ks-accent-soft)] p-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--ks-accent)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">
+                  {t(uiLang, "folderScanningTitle", {
+                    folder: folderScanState.folderName,
+                  })}
+                </div>
+                <div className="text-[11px] text-[var(--ks-text-secondary)] font-mono-tabular truncate">
+                  {t(uiLang, "folderScanningStats", {
+                    dirs: folderScanState.scannedDirs,
+                    found: folderScanState.foundCount,
+                    imported: folderScanState.importedCount,
+                  })}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void cancelActiveFolderScan()}
+              className="min-h-[38px] px-3 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold shrink-0"
+            >
+              {t(uiLang, "cancel")}
+            </button>
+          </div>
+        )}
+
+        {missingLinkedCount > 0 && (
+          <div className="rounded-2xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Link2 className="w-4 h-4 text-[var(--ks-warning)] shrink-0" />
+              <span className="text-xs font-semibold text-[var(--ks-text)]">
+                {t(uiLang, "relinkMissingBanner", { count: missingLinkedCount })}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("medium");
+                void relinkAllMissingBooks();
+              }}
+              className="min-h-[40px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold shrink-0"
+            >
+              {t(uiLang, "relinkAllBtn")}
+            </button>
+          </div>
+        )}
         {books.length === 0 ? (
           <div className="ks-card p-7 text-center space-y-4 mt-4">
             <div className="w-20 h-20 rounded-3xl bg-[var(--ks-accent-soft)] text-[var(--ks-accent)] flex items-center justify-center mx-auto">
@@ -398,62 +458,83 @@ export const LibraryScreen: React.FC = () => {
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {filteredBooks.map((book) => {
                     const isSelected = selectedIds.includes(book.id);
+                    const isMissingLink = book.sourceUriAccess === "missing";
                     const pct = book.isFinished
                       ? 100
                       : book.lastRead?.progressPct || 0;
                     return (
-                      <button
+                      <div
                         key={book.id}
-                        type="button"
-                        onPointerDown={() => handleCardPointerDown(book.id)}
-                        onPointerUp={clearLongPress}
-                        onPointerLeave={clearLongPress}
-                        onPointerCancel={clearLongPress}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          toggleSelect(book.id);
-                        }}
-                        onClick={() => {
-                          if (selectionMode) {
-                            toggleSelect(book.id);
-                          } else {
-                            triggerHaptic("light");
-                            openBookInReader(book.id);
-                          }
-                        }}
-                        className={`ks-card p-3 flex flex-col gap-2.5 text-start transition-transform active:scale-[0.98] relative ${
+                        className={`ks-card p-3 flex flex-col gap-2 relative ${
                           isSelected
                             ? "ring-2 ring-[var(--ks-accent)]"
                             : ""
                         }`}
                       >
-                        {isSelected && (
-                          <span className="absolute top-2 end-2 z-10 w-6 h-6 rounded-full bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] flex items-center justify-center">
-                            <Check className="w-3.5 h-3.5" />
-                          </span>
+                        <button
+                          type="button"
+                          onPointerDown={() => handleCardPointerDown(book.id)}
+                          onPointerUp={clearLongPress}
+                          onPointerLeave={clearLongPress}
+                          onPointerCancel={clearLongPress}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            toggleSelect(book.id);
+                          }}
+                          onClick={() => {
+                            if (selectionMode) {
+                              toggleSelect(book.id);
+                            } else {
+                              triggerHaptic("light");
+                              openBookInReader(book.id);
+                            }
+                          }}
+                          className="flex flex-col gap-2.5 text-start transition-transform active:scale-[0.98]"
+                        >
+                          {isSelected && (
+                            <span className="absolute top-2 end-2 z-10 w-6 h-6 rounded-full bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] flex items-center justify-center">
+                              <Check className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+
+                          <div className="flex items-start justify-between gap-2">
+                            <BookCoverThumb
+                              book={book}
+                              className="w-20 h-28 rounded-xl"
+                            />
+                            <ProgressRing pct={pct} size={36} />
+                          </div>
+
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-sm font-bold leading-snug line-clamp-2">
+                              {book.title}
+                            </div>
+                            <div className="text-[11px] text-[var(--ks-text-muted)] truncate">
+                              {getLangText(book, uiLang)} ·{" "}
+                              {book.sourceType.toUpperCase()}
+                              {isBookScanned(book)
+                                ? ` · ${t(uiLang, "scannedLabel")}`
+                                : ""}
+                            </div>
+                          </div>
+                        </button>
+
+                        {isMissingLink && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("selection");
+                              void relinkBookFile(book.id);
+                            }}
+                            className="min-h-[34px] px-2 py-1 rounded-lg bg-[var(--ks-warning-soft)] text-[var(--ks-warning)] text-[11px] font-semibold flex items-center gap-1 text-start"
+                          >
+                            <Link2 className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
+                              {t(uiLang, "linkedFileMissingBadge")}
+                            </span>
+                          </button>
                         )}
-
-                        <div className="flex items-start justify-between gap-2">
-                          <BookCoverThumb
-                            book={book}
-                            className="w-20 h-28 rounded-xl"
-                          />
-                          <ProgressRing pct={pct} size={36} />
-                        </div>
-
-                        <div className="space-y-1 min-w-0">
-                          <div className="text-sm font-bold leading-snug line-clamp-2">
-                            {book.title}
-                          </div>
-                          <div className="text-[11px] text-[var(--ks-text-muted)] truncate">
-                            {getLangText(book, uiLang)} ·{" "}
-                            {book.sourceType.toUpperCase()}
-                            {isBookScanned(book)
-                              ? ` · ${t(uiLang, "scannedLabel")}`
-                              : ""}
-                          </div>
-                        </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -520,6 +601,23 @@ export const LibraryScreen: React.FC = () => {
                             </div>
                             <ProgressRing pct={pct} size={36} />
                           </button>
+
+                          {book.sourceUriAccess === "missing" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic("selection");
+                                void relinkBookFile(book.id);
+                              }}
+                              aria-label={t(uiLang, "tapToRelink")}
+                              className="min-h-[38px] px-2.5 rounded-xl bg-[var(--ks-warning-soft)] text-[var(--ks-warning)] text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">
+                                {t(uiLang, "tapToRelink")}
+                              </span>
+                            </button>
+                          )}
 
                           {isSwiped && (
                             <div className="flex items-center gap-1 shrink-0">

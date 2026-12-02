@@ -6,12 +6,14 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
@@ -32,7 +34,6 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -47,7 +48,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
-    private static final int MAX_INCOMING_FILE_BYTES = 64 * 1024 * 1024;
+    private static final String[] SUPPORTED_INCOMING_EXTS = new String[] {
+        ".pdf", ".docx", ".epub", ".txt", ".jpg", ".jpeg", ".png", ".webp"
+    };
 
     private TextToSpeech nativeTts;
     private volatile boolean ttsReady = false;
@@ -209,12 +212,16 @@ public class MainActivity extends BridgeActivity {
 
     private void attachWebViewBridges() {
         try {
+            boolean isDebuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            WebView.setWebContentsDebuggingEnabled(isDebuggable);
             if (getBridge() == null) return;
             WebView webView = getBridge().getWebView();
             if (webView == null) return;
             WebSettings settings = webView.getSettings();
             if (settings != null) {
                 settings.setMediaPlaybackRequiresUserGesture(false);
+                settings.setAllowFileAccess(false);
+                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             }
             webView.addJavascriptInterface(new NativeTtsBridge(), "KitabSunoNativeTts");
             webView.addJavascriptInterface(new MediaBridge(), "KitabSunoMedia");
@@ -299,6 +306,52 @@ public class MainActivity extends BridgeActivity {
         return 6;
     }
 
+    private boolean isSafeIncomingUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if (!"content".equals(scheme) && !"file".equals(scheme)) {
+            return false;
+        }
+        String path = uri.getPath();
+        if (path != null) {
+            String lower = path.toLowerCase(Locale.US);
+            String pkg = getPackageName().toLowerCase(Locale.US);
+            if (lower.contains("/data/data/" + pkg)
+                || lower.contains("/data/user/") && lower.contains("/" + pkg + "/")
+                || lower.endsWith(".apk")
+                || lower.endsWith(".dex")
+                || lower.endsWith(".so")) {
+                return false;
+            }
+        }
+        if ("file".equals(scheme) && path != null) {
+            try {
+                File f = new File(path).getCanonicalFile();
+                File filesDir = getFilesDir().getCanonicalFile();
+                File cacheDir = getCacheDir().getCanonicalFile();
+                if (f.getPath().startsWith(filesDir.getPath()) || f.getPath().startsWith(cacheDir.getPath())) {
+                    return false;
+                }
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isSupportedIncomingDocument(String fileName, String mimeType) {
+        String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
+        for (String ext : SUPPORTED_INCOMING_EXTS) {
+            if (lowerName.endsWith(ext)) return true;
+        }
+        String lowerMime = mimeType != null ? mimeType.toLowerCase(Locale.US) : "";
+        return lowerMime.equals("application/pdf")
+            || lowerMime.equals("application/epub+zip")
+            || lowerMime.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            || lowerMime.startsWith("text/")
+            || lowerMime.startsWith("image/");
+    }
+
     private void handleIncomingIntent(Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
@@ -312,7 +365,7 @@ public class MainActivity extends BridgeActivity {
                 uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             }
         }
-        if (uri == null) return;
+        if (!isSafeIncomingUri(uri)) return;
 
         final Uri targetUri = uri;
         new Thread(() -> {
@@ -323,37 +376,67 @@ public class MainActivity extends BridgeActivity {
                 if (mimeType == null || mimeType.isEmpty()) {
                     mimeType = "application/octet-stream";
                 }
+                if (!isSupportedIncomingDocument(fileName, mimeType)) {
+                    return;
+                }
 
-                boolean tooLargeForBase64 = false;
-                byte[] bytes = null;
+                boolean persisted = false;
+                if ("content".equals(targetUri.getScheme())) {
+                    try {
+                        resolver.takePersistableUriPermission(
+                            targetUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        );
+                        persisted = true;
+                    } catch (Exception ignored) {
+                        persisted = false;
+                    }
+                }
+
+                long fileSize = 0L;
+                long lastModified = 0L;
+                boolean canDeleteOriginal = false;
+                if ("content".equals(targetUri.getScheme())) {
+                    try (Cursor cursor = resolver.query(targetUri, null, null, null, null)) {
+                        if (cursor != null && cursor.moveToFirst()) {
+                            int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                fileSize = cursor.getLong(sizeIdx);
+                            }
+                            int modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+                            if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+                                lastModified = cursor.getLong(modIdx);
+                            }
+                            int flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS);
+                            if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) {
+                                canDeleteOriginal =
+                                    (cursor.getInt(flagsIdx) & DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                } else if ("file".equals(targetUri.getScheme()) && targetUri.getPath() != null) {
+                    File f = new File(targetUri.getPath());
+                    if (f.isFile()) {
+                        fileSize = f.length();
+                        lastModified = f.lastModified();
+                    }
+                }
+
+                // Verify stream can actually be opened before passing to WebView
                 try (InputStream is = resolver.openInputStream(targetUri)) {
                     if (is == null) return;
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[16384];
-                    int total = 0;
-                    int read;
-                    while ((read = is.read(buf)) != -1) {
-                        total += read;
-                        if (total > MAX_INCOMING_FILE_BYTES) {
-                            tooLargeForBase64 = true;
-                            break;
-                        }
-                        baos.write(buf, 0, read);
-                    }
-                    if (!tooLargeForBase64) {
-                        bytes = baos.toByteArray();
-                    }
                 }
 
                 JSONObject payload = new JSONObject();
                 payload.put("name", fileName);
                 payload.put("mimeType", mimeType);
-                if (tooLargeForBase64) {
-                    payload.put("contentUri", targetUri.toString());
-                } else {
-                    String b64 = Base64.encodeToString(bytes != null ? bytes : new byte[0], Base64.NO_WRAP);
-                    payload.put("base64", b64);
-                }
+                payload.put("size", fileSize);
+                payload.put("contentUri", targetUri.toString());
+                payload.put("scheme", targetUri.getScheme() != null ? targetUri.getScheme() : "content");
+                payload.put("persisted", persisted);
+                payload.put("lastModified", lastModified);
+                payload.put("canDeleteOriginal", canDeleteOriginal);
 
                 String js =
                     "(function(p){" +

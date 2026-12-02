@@ -1,5 +1,6 @@
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import type { Book } from "../types/book";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -328,20 +329,158 @@ export async function openPdfFromFolder(
   return await openPdfFromBlob(blob, password);
 }
 
+class ExternalUriDataRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+  private readonly uri: string;
+  private readonly totalLength: number;
+  private aborted = false;
+
+  constructor(uri: string, totalLength: number, initialData: Uint8Array) {
+    super(totalLength, initialData, false);
+    this.uri = uri;
+    this.totalLength = totalLength;
+  }
+
+  override async requestDataRange(begin: number, end: number): Promise<void> {
+    if (this.aborted) return;
+    try {
+      const { readExternalUriSliceNative } = await import("./folderStorage");
+      const clampedBegin = Math.max(0, begin);
+      const clampedEnd = Math.min(this.totalLength, end);
+      const len = Math.max(0, clampedEnd - clampedBegin);
+      const slice = await readExternalUriSliceNative(this.uri, clampedBegin, len);
+      if (!this.aborted) {
+        this.onDataRange(clampedBegin, slice);
+      }
+    } catch {
+      this.onDataRange(begin, null);
+    }
+  }
+
+  override abort(): void {
+    this.aborted = true;
+  }
+}
+
+export async function openPdfFromExternalUri(
+  uri: string,
+  knownSize = 0,
+  password?: string
+): Promise<ManagedPdfDocument | null> {
+  if (!uri) return null;
+  const {
+    checkExternalUriStatusNative,
+    readExternalUriSliceNative,
+    readExternalUriBlobNative,
+  } = await import("./folderStorage");
+
+  let totalSize = knownSize;
+  if (totalSize <= 0) {
+    const status = await checkExternalUriStatusNative(uri);
+    if (!status.readable) return null;
+    totalSize = status.size || 0;
+  }
+
+  if (
+    totalSize > DIRECT_BUFFER_THRESHOLD_BYTES &&
+    typeof pdfjsLib.PDFDataRangeTransport === "function"
+  ) {
+    const initialSlice = await readExternalUriSliceNative(
+      uri,
+      0,
+      Math.min(totalSize, RANGE_CHUNK_BYTES)
+    );
+    const transport = new ExternalUriDataRangeTransport(
+      uri,
+      totalSize,
+      initialSlice
+    );
+    const loadingTask = pdfjsLib.getDocument({
+      range: transport,
+      rangeChunkSize: RANGE_CHUNK_BYTES,
+      ...(password ? { password } : {}),
+      ...getPdfAssetParams(),
+    });
+    try {
+      const pdf = await loadingTask.promise;
+      let disposed = false;
+      return {
+        pdf,
+        destroy: async () => {
+          if (disposed) return;
+          disposed = true;
+          transport.abort();
+          try {
+            await pdf.cleanup(false);
+          } catch {
+            // Ignore cleanup errors
+          }
+          try {
+            await loadingTask.destroy();
+          } catch {
+            // Ignore worker destroy errors
+          }
+        },
+      };
+    } catch (err) {
+      transport.abort();
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Ignore
+      }
+      const classified = classifyPdfOpenError(err);
+      if (classified instanceof PdfPasswordRequiredError) {
+        throw classified;
+      }
+    }
+  }
+
+  const blob = await readExternalUriBlobNative(
+    uri,
+    "application/pdf",
+    48 * 1024 * 1024
+  );
+  if (!blob || blob.size === 0) return null;
+  return await openPdfFromBlob(blob, password);
+}
+
 /**
- * Opens a PDF from IndexedDB fast cache first, falling back seamlessly
- * to SAF/Library Folder range-streaming (supporting >1 GB PDFs).
+ * Opens a PDF cleanly from:
+ * 1) In-place external SAF URI (Add-on F, zero copy, supports >1 GB PDFs)
+ * 2) IndexedDB temp/small cache blob (if cached)
+ * 3) Persistent library folder fallback
  */
 export async function openPdfForBook(
-  bookId: string,
+  bookOrId: Book | string,
   ext = "pdf",
   password?: string
 ): Promise<ManagedPdfDocument | null> {
+  const bookObj = typeof bookOrId === "string" ? null : bookOrId;
+  const bookId = typeof bookOrId === "string" ? bookOrId : bookOrId.id;
+  const resolvedExt = bookObj?.originalExt || ext;
+
+  if (bookObj?.sourceUri && bookObj.sourceUriAccess !== "missing") {
+    try {
+      const uriDoc = await openPdfFromExternalUri(
+        bookObj.sourceUri,
+        bookObj.fileSizeBytes || 0,
+        password
+      );
+      if (uriDoc) return uriDoc;
+    } catch (err) {
+      if (err instanceof PdfPasswordRequiredError) {
+        throw err;
+      }
+      // Fall through to cached blob / folder copy if available
+    }
+  }
+
   const { loadBookFileBlob } = await import("./storage");
   const blob = await loadBookFileBlob(bookId);
   if (blob && blob.size > 0) {
     return await openPdfFromBlob(blob, password);
   }
-  return await openPdfFromFolder(bookId, ext, password);
+  return await openPdfFromFolder(bookId, resolvedExt, password);
 }
+
 

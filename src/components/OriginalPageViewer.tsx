@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { Link2, Loader2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import type { Book } from "../types/book";
+import { useAppStore } from "../store/useAppStore";
+import { t } from "../i18n";
 import {
   pdfjsLib,
   openPdfForBook,
@@ -7,6 +10,7 @@ import {
 } from "../lib/pdfConfig";
 
 interface OriginalPageViewerProps {
+  book?: Book;
   bookId: string;
   hasStoredPdfBlob?: boolean;
   hasFolderOriginal?: boolean;
@@ -27,6 +31,7 @@ interface TextBox {
 }
 
 export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
+  book,
   bookId,
   hasStoredPdfBlob,
   hasFolderOriginal,
@@ -37,6 +42,8 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   activeSentenceText,
   activeWordText,
 }) => {
+  const uiLang = useAppStore((s) => s.settings.uiLanguage);
+  const relinkBookFile = useAppStore((s) => s.relinkBookFile);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
@@ -82,7 +89,12 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   }, [bookId]);
 
   useEffect(() => {
-    if ((!hasStoredPdfBlob && !hasFolderOriginal) || imageDataUrl) return;
+    const hasExternalSource = Boolean(
+      book?.sourceUri && book.sourceUriAccess !== "missing"
+    );
+    if ((!hasStoredPdfBlob && !hasFolderOriginal && !hasExternalSource) || imageDataUrl) {
+      return;
+    }
 
     const mySeq = ++renderSeqRef.current;
     let cancelled = false;
@@ -102,7 +114,10 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
-          const loaded = await openPdfForBook(bookId, originalExt || "pdf");
+          const loaded = await openPdfForBook(
+            book || bookId,
+            originalExt || "pdf"
+          );
           if (cancelled || mySeq !== renderSeqRef.current) {
             await loaded?.destroy().catch(() => {});
             return;
@@ -249,6 +264,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
       }
     };
   }, [
+    book,
     bookId,
     hasStoredPdfBlob,
     hasFolderOriginal,
@@ -392,7 +408,21 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           </div>
         )}
 
-        {renderError ? (
+        {book?.sourceUriAccess === "missing" ? (
+          <div className="p-8 text-center space-y-3 bg-white">
+            <p className="text-sm text-slate-700 font-medium">
+              {t(uiLang, "linkedFileMissingBadge")}
+            </p>
+            <button
+              type="button"
+              onClick={() => void relinkBookFile(bookId)}
+              className="min-h-[44px] px-4 rounded-xl bg-teal-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Link2 className="w-4 h-4" />
+              <span>{t(uiLang, "tapToRelink")}</span>
+            </button>
+          </div>
+        ) : renderError ? (
           <div className="p-8 text-center text-sm text-slate-600 bg-white">
             {renderError}
           </div>
