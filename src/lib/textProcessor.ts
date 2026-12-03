@@ -106,18 +106,36 @@ export function stripDiacriticsFromText(
 const KNOWN_KEEP_URL_RE =
   /^(?:https?:\/\/|www\.)\S+$|^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|pk|in|edu|gov|info|io|co\.uk|org\.pk)$/i;
 
+export interface SanitizeRtlReportItem {
+  text: string;
+  reason: string;
+  retained: boolean;
+}
+
+function isLikelyLegitLatinToken(tok: string): boolean {
+  if (!tok) return false;
+  if (KNOWN_KEEP_URL_RE.test(tok)) return true;
+  const bare = tok.replace(/[^A-Za-z0-9]/g, "");
+  if (!bare) return false;
+  if (/^\d+$/.test(bare)) return true;
+  const alpha = bare.replace(/[^A-Za-z]/g, "");
+  if (alpha.length >= 2 && /[aeiouyAEIOUY]/.test(alpha)) return true;
+  if (/^[A-Z]{2,6}$/.test(alpha) && !/^[AI]{1}$/.test(alpha)) return true;
+  return false;
+}
+
 /**
- * Cleans OCR output on Urdu/Arabic pages by stripping box-frame rule artifacts
- * (|, ], [, ¬, stray underscores/dashes) and embedded Latin hallucinations on
- * Arabic-script lines while leaving deliberate multi-word English phrases or URLs intact.
+ * Cleans box-frame rule artifacts on Urdu/Arabic OCR text and flags/strips only
+ * isolated stray noise without silently deleting real recognized words (including inline English words).
  */
-export function sanitizeRtlOcrText(
+export function sanitizeRtlOcrTextWithReport(
   text: string,
   options: { stripLatinNoise?: boolean; repairReversed?: boolean } = {}
-): string {
-  if (!text) return "";
-  const stripLatinNoise = options.stripLatinNoise !== false;
+): { text: string; flaggedItems: SanitizeRtlReportItem[] } {
+  if (!text) return { text: "", flaggedItems: [] };
+  const stripLatinNoise = options.stripLatinNoise === true;
   const shouldRepairReversed = options.repairReversed === true;
+  const flaggedItems: SanitizeRtlReportItem[] = [];
   const normalized = normalizeArabicPresentationForms(text).replace(
     /\r\n/g,
     "\n"
@@ -125,34 +143,61 @@ export function sanitizeRtlOcrText(
 
   const cleanedLines = normalized.split("\n").map((line) => {
     let out = (shouldRepairReversed ? repairReversedRtlLine(line) : line)
-      // Remove box-frame borders & stray rule glyphs from boxed side-headings / footnotes
-      .replace(/[|│┃║¦¬¤§\[\]{}]+/g, " ")
-      .replace(/(?:^|\s)[_=~\\/<>*^`]{1,}(?=\s|$)/g, " ")
-      .replace(/(?:\s*[-=~_*•·«»+]{1,3}\s*){3,}/g, " ");
+      .replace(/[|│┃¦¬¤§]+/g, " ")
+      .replace(/(?:^|\s)[\[\]]+(?=\s|$)/g, " ")
+      .replace(/(?:^|\s)[_=~\\/<>*^`]{2,}(?=\s|$)/g, " ")
+      .replace(/(?:\s*[-=~_*•·+]{1,3}\s*){3,}/g, " ");
 
     const rtlCount = (
       out.match(/[\u0600-\u06FF\u0750-\u077F]/g) || []
     ).length;
     const latinCount = (out.match(/[A-Za-z]/g) || []).length;
 
-    if (stripLatinNoise && rtlCount >= 3 && rtlCount >= latinCount) {
-      // Remove isolated Latin hallucination tokens embedded inside Urdu/Arabic lines,
-      // and strip stray Latin characters glued onto valid multi-letter RTL words instead of dropping the word.
+    if (rtlCount >= 3 && rtlCount >= latinCount) {
+      // Never delete real multi-letter English words (e.g. "Charter of Democracy");
+      // clean glued 1-2 char Latin noise on RTL tokens and flag any suspicious artifacts.
       out = out
         .split(/\s+/)
         .map((tok) => {
           if (!tok) return "";
-          if (KNOWN_KEEP_URL_RE.test(tok)) return tok;
           const bareLatin = tok.replace(/[^A-Za-z]/g, "");
           const bareRtl = tok.replace(/[^\u0600-\u06FF]/g, "");
-          if (bareLatin.length > 0 && bareRtl.length === 0) {
-            return "";
+          if (stripLatinNoise && bareLatin.length > 0 && bareRtl.length === 0) {
+            if (isLikelyLegitLatinToken(tok)) {
+              return tok;
+            }
+            if (bareLatin.length <= 1) {
+              flaggedItems.push({
+                text: tok,
+                reason: "isolated_1char_latin_artifact",
+                retained: false,
+              });
+              return "";
+            }
+            // Keep suspicious 2+ char token intact instead of silently deleting user words; mark for debug
+            flaggedItems.push({
+              text: tok,
+              reason: "suspicious_latin_in_rtl_line",
+              retained: true,
+            });
+            return tok;
           }
           if (bareLatin.length > 0 && bareRtl.length > 0) {
             if (bareRtl.length >= 2 && bareLatin.length <= 2) {
-              return tok.replace(/[A-Za-z]/g, "");
+              const cleaned = tok.replace(/[A-Za-z]/g, "");
+              flaggedItems.push({
+                text: tok,
+                reason: "glued_latin_suffix_trimmed",
+                retained: true,
+              });
+              return cleaned;
             }
-            return "";
+            flaggedItems.push({
+              text: tok,
+              reason: "mixed_script_token",
+              retained: true,
+            });
+            return tok;
           }
           return tok;
         })
@@ -160,21 +205,28 @@ export function sanitizeRtlOcrText(
         .join(" ");
     }
 
-    // Strip isolated single-symbol junk or isolated stray punctuation between Arabic words
     out = out
-      .replace(/\s+[,.'"`^~]+(?=\s|$)/g, " ")
-      .replace(/^[,.'"`^~|]+\s+/g, "")
+      .replace(/\s+[`^~|]+(?=\s|$)/g, " ")
       .replace(/\s{2,}/g, " ")
       .trim();
 
     return out;
   });
 
-  return cleanedLines
+  const joined = cleanedLines
     .filter((l, idx, arr) => l.length > 0 || (idx > 0 && idx < arr.length - 1))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+
+  return { text: joined, flaggedItems };
+}
+
+export function sanitizeRtlOcrText(
+  text: string,
+  options: { stripLatinNoise?: boolean; repairReversed?: boolean } = {}
+): string {
+  return sanitizeRtlOcrTextWithReport(text, options).text;
 }
 
 /**
@@ -344,20 +396,115 @@ const ALIF_MAQSURA_MAP: Record<string, string> = {
   مصطفی: "مصطفى",
 };
 
+const URDU_NUM_0_99: string[] = [
+  "صفر", "ایک", "دو", "تین", "چار", "پانچ", "چھ", "سات", "آٹھ", "نو",
+  "دس", "گیارہ", "بارہ", "تیرہ", "چودہ", "پندرہ", "سولہ", "سترہ", "اٹھارہ", "انیس",
+  "بیس", "اکیس", "بائیس", "تئیس", "چوبیس", "پچیس", "چھبیس", "ستائیس", "اٹھائیس", "انتیس",
+  "تیس", "اکتیس", "بتیس", "تینتیس", "چونتیس", "پینتیس", "چھتیس", "سینتیس", "اڑتیس", "انتالیس",
+  "چالیس", "اکتالیس", "بیالیس", "تینتالیس", "چوالیس", "پینتالیس", "چھیالیس", "سینتالیس", "اڑتالیس", "انچاس",
+  "پچاس", "اکیاون", "باون", "ترپن", "چون", "پچپن", "چھپن", "ستاون", "اٹھاون", "انسٹھ",
+  "ساٹھ", "اکسٹھ", "باسٹھ", "تریسٹھ", "چونسٹھ", "پینسٹھ", "چھیاسٹھ", "سڑسٹھ", "اڑسٹھ", "انہتر",
+  "ستر", "اکہتر", "بہتر", "تہتر", "چوہتر", "پچہتر", "چھہتر", "ستتر", "اٹھہتر", "اناسی",
+  "اسی", "اکیاسی", "بیاسی", "تراسی", "چوراسی", "پچاسی", "چھیاسی", "ستاسی", "اٹھاسی", "نواسی",
+  "نوے", "اکانوے", "بانوے", "ترانوے", "چورانوے", "پچانوے", "چھیانوے", "ستانوے", "اٹھانوے", "ننانوے",
+];
+
+function integerToUrduWords(n: number): string {
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > 9999999) {
+    return String(n);
+  }
+  if (n < 100) return URDU_NUM_0_99[n];
+  const parts: string[] = [];
+  let rem = n;
+  if (rem >= 100000) {
+    const lakhs = Math.floor(rem / 100000);
+    rem %= 100000;
+    parts.push(`${integerToUrduWords(lakhs)} لاکھ`);
+  }
+  if (rem >= 1000) {
+    const thousands = Math.floor(rem / 1000);
+    rem %= 1000;
+    parts.push(`${integerToUrduWords(thousands)} ہزار`);
+  }
+  if (rem >= 100) {
+    const hundreds = Math.floor(rem / 100);
+    rem %= 100;
+    parts.push(`${URDU_NUM_0_99[hundreds]} سو`);
+  }
+  if (rem > 0) {
+    parts.push(URDU_NUM_0_99[rem]);
+  }
+  return parts.join(" ");
+}
+
+const ARABIC_ONES = ["", "واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثماية", "تسعة"];
+const ARABIC_TENS = ["", "عشرة", "عشرون", "ثلاثون", "أربعون", "خمسون", "ستون", "سبعون", "ثمانون", "تسعون"];
+
+function integerToArabicWords(n: number): string {
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > 99999) {
+    return String(n);
+  }
+  if (n === 0) return "صفر";
+  if (n === 10) return "عشرة";
+  if (n === 11) return "أحد عشر";
+  if (n === 12) return "اثنا عشر";
+  if (n >= 13 && n <= 19) return `${ARABIC_ONES[n - 10].replace("ثماية", "ثمانية")} عشر`;
+  if (n < 10) return ARABIC_ONES[n].replace("ثماية", "ثمانية");
+  if (n < 100) {
+    const u = n % 10;
+    const t = Math.floor(n / 10);
+    return u === 0 ? ARABIC_TENS[t] : `${ARABIC_ONES[u].replace("ثماية", "ثمانية")} و${ARABIC_TENS[t]}`;
+  }
+  const parts: string[] = [];
+  let rem = n;
+  if (rem >= 1000) {
+    const th = Math.floor(rem / 1000);
+    rem %= 1000;
+    parts.push(th === 1 ? "ألف" : th === 2 ? "ألفان" : `${integerToArabicWords(th)} آلاف`);
+  }
+  if (rem >= 100) {
+    const h = Math.floor(rem / 100);
+    rem %= 100;
+    const hNames = ["", "مائة", "مائتان", "ثلاثمائة", "أربعمائة", "خمسمائة", "ستمائة", "سبعمائة", "ثمانمائة", "تسعمائة"];
+    parts.push(hNames[h]);
+  }
+  if (rem > 0) parts.push(integerToArabicWords(rem));
+  return parts.join(" و");
+}
+
+function expandHonorificsAndAbbreviations(
+  text: string,
+  target: "ur" | "ar"
+): string {
+  const salla = target === "ur" ? "صلی اللہ علیہ وسلم" : "صلى الله عليه وسلم";
+  const alayh = target === "ur" ? "علیہ السلام" : "عليه السلام";
+  const rahim = target === "ur" ? "رحمۃ اللہ علیہ" : "رحمه الله";
+  const radhi = target === "ur" ? "رضی اللہ عنہ" : "رضي الله عنه";
+  const radhiHa = target === "ur" ? "رضی اللہ عنہا" : "رضي الله عنها";
+  const radhiHum = target === "ur" ? "رضی اللہ عنہم" : "رضي الله عنهم";
+
+  return text
+    .replace(/\uFDFA/g, salla)
+    .replace(/\u0610/g, salla)
+    .replace(/\u0611/g, alayh)
+    .replace(/\u0612/g, rahim)
+    .replace(/\u0613/g, radhi)
+    .replace(/\u0614/g, target === "ur" ? "" : "تخلص")
+    .replace(/\uFDFB/g, target === "ur" ? "جل جلالہ" : "جل جلاله")
+    .replace(/\(\s*(?:ص|صلعم|صلی\s*اللہ\s*علیہ\s*وسلم)\s*\)/g, ` ${salla} `)
+    .replace(/\(\s*ع\s*\)/g, ` ${alayh} `)
+    .replace(/\(\s*(?:رح|رحمہ)\s*\)/g, ` ${rahim} `)
+    .replace(/\(\s*رض\s*\)/g, ` ${radhi} `)
+    .replace(/(?:^|\s)رضی\s*اللہ\s*عنہا(?=\s|$|[۔،])/g, ` ${radhiHa}`)
+    .replace(/(?:^|\s)رضی\s*اللہ\s*عنہم(?=\s|$|[۔،])/g, ` ${radhiHum}`)
+    .replace(/\b(?:ڈاکٹر|Dr\.)\s*/gi, target === "ur" ? "ڈاکٹر " : "الدكتور ");
+}
+
 export function normalizeArabicForTts(
   text: string,
   stripDiacritics = false
 ): string {
-  let out = normalizeArabicPresentationForms(text)
-    .replace(/\u0610/g, "صلى الله عليه وسلم")
-    .replace(/\u0611/g, "عليه السلام")
-    .replace(/\u0612/g, "رحمه الله")
-    .replace(/\u0613/g, "رضي الله عنه")
-    .replace(/\u0614/g, "تخلص")
-    .replace(/\(\s*ص\s*\)/g, "صلى الله عليه وسلم")
-    .replace(/\(\s*ع\s*\)/g, "عليه السلام")
-    .replace(/\(\s*رح\s*\)/g, "رحمه الله")
-    .replace(/\(\s*رض\s*\)/g, "رضي الله عنه");
+  let out = expandHonorificsAndAbbreviations(normalizeArabicPresentationForms(text), "ar");
   out = normalizeArabicUrduVariants(out, "ar");
 
   out = out.replace(/[\u0600-\u06FF]+/g, (word) => {
@@ -369,12 +516,12 @@ export function normalizeArabicForTts(
   });
 
   if (stripDiacritics) {
-    // Preserve essential shadda + word-final tanwin even when noisy vowel marks are trimmed
     out = stripDiacriticsFromText(out, true);
   }
   out = normalizeIndicDigitsToAscii(out)
-    .replace(/(\d{3,4})\s*ھـ?/g, "$1 هجري")
+    .replace(/(\d{3,4})\s*ھـ?/g, (_, y) => `${integerToArabicWords(Number(y))} هجري`)
     .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, "$1، $2")
+    .replace(/(?<!\d)\d{1,5}(?!\d)/g, (d) => integerToArabicWords(Number(d)))
     .replace(/(?:^|\s)(?:—+|–+|-{2,})(?=\s|$)/g, "، ")
     .replace(/([.,!?،۔؟؛:])(?=\S)/g, "$1 ");
   return out.replace(/\s+/g, " ").trim();
@@ -908,16 +1055,8 @@ export function normalizeSegmentTextForLanguage(
     return normalizeArabicForTts(base, stripDiacritics);
   }
   if (lang === "ur") {
-    base = base
-      .replace(/\u0610/g, "صلی اللہ علیہ وسلم")
-      .replace(/\u0611/g, "علیہ السلام")
-      .replace(/\u0612/g, "رحمۃ اللہ علیہ")
-      .replace(/\u0613/g, "رضی اللہ عنہ")
-      .replace(/\(\s*ص\s*\)/g, "صلی اللہ علیہ وسلم")
-      .replace(/\(\s*ع\s*\)/g, "علیہ السلام")
-      .replace(/\(\s*رح\s*\)/g, "رحمۃ اللہ علیہ")
-      .replace(/\(\s*رض\s*\)/g, "رضی اللہ عنہ")
-      // Izafat on final choti he (ۂ / ہ + hamza) reads clearer as زیر in Urdu TTS
+    base = expandHonorificsAndAbbreviations(base, "ur")
+      // Izafat on final choti he / ye reads clearer as زیر in Urdu TTS
       .replace(/\u06C1\u0654(?=\s|$)/g, "\u06C1\u0650")
       .replace(/[\u06CC\u06D2]\u0654(?=\s|$)/g, "\u06CC\u0650");
     base = normalizeArabicUrduVariants(base, "ur");
@@ -926,11 +1065,13 @@ export function normalizeSegmentTextForLanguage(
       base = stripDiacriticsFromText(base, true);
     }
     base = normalizeIndicDigitsToAscii(base)
-      .replace(/(\d{3,4})\s*ء(?=\s|$|[.,،۔؟!؛:])/g, "$1 عیسوی")
-      .replace(/(\d{3,4})\s*[\u06BE\u06C1](?=\s|$|[.,،۔؟!؛:])/g, "$1 ہجری")
-      .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, "$1، $2")
+      .replace(/(\d{3,4})\s*ء(?=\s|$|[.,،۔؟!؛:])/g, (_, y) => `${integerToUrduWords(Number(y))} عیسوی`)
+      .replace(/(\d{3,4})\s*[\u06BE\u06C1](?=\s|$|[.,،۔؟!؛:])/g, (_, y) => `${integerToUrduWords(Number(y))} ہجری`)
+      .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, (_, a, b) => `${integerToUrduWords(Number(a))}، ${integerToUrduWords(Number(b))}`)
+      .replace(/(?<!\d)\d{1,6}(?!\d)/g, (d) => integerToUrduWords(Number(d)))
       .replace(/(?:^|\s)(?:—+|–+|-{2,})(?=\s|$)/g, "، ")
-      .replace(/([۔؟؛،:!])(?=\S)/g, "$1 ");
+      .replace(/([۔؟؛])(?=\S)/g, "$1 ")
+      .replace(/([،,:!])(?=\S)/g, "$1 ");
     return base.replace(/\s+/g, " ").trim();
   }
   if (stripDiacritics) {

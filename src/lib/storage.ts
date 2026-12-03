@@ -21,6 +21,14 @@ import {
   syncFullBookToFolder,
   syncLibraryManifestToFolder,
 } from "./folderStorage";
+import {
+  deleteBookPageImages,
+  putPersistedPageImageDataUrl,
+  clearAllPageImageCache,
+} from "./pageImageCache";
+import { hasSessionFileBlob } from "./pdfConfig";
+
+const IDB_BLOB_PURGE_KEY = "kitabsuno_idb_blobs_purged_v27";
 
 export const MAX_IDB_BLOB_BYTES = 80 * 1024 * 1024;
 const DB_NAME = "KitabSunoDB";
@@ -339,20 +347,67 @@ function getSampleBooks(): Book[] {
   ];
 }
 
+export function stripLargeBlobsFromBook(book: Book): {
+  book: Book;
+  hadInlineImages: boolean;
+} {
+  let hadInlineImages = false;
+  const pages = book.pages.map((p) => {
+    if (p.imageDataUrl) {
+      hadInlineImages = true;
+      void putPersistedPageImageDataUrl(
+        book.id,
+        p.pageNumber,
+        p.imageDataUrl,
+        "orig"
+      ).catch(() => {});
+      const rest = { ...p };
+      delete rest.imageDataUrl;
+      return rest;
+    }
+    return p;
+  });
+
+  if (!hadInlineImages && !book.hasStoredPdfBlob) {
+    return { book, hadInlineImages: false };
+  }
+
+  return {
+    hadInlineImages: true,
+    book: {
+      ...book,
+      hasStoredPdfBlob: false,
+      pages,
+    },
+  };
+}
+
 function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
   if (book.isSample) {
     return { book, changed: false };
   }
 
   let changed = false;
-  const repairedPages = book.pages.map((p) => {
+  const stripped = stripLargeBlobsFromBook(book);
+  if (stripped.hadInlineImages) {
+    changed = true;
+  }
+  const baseBook = stripped.book;
+  const hasReadablePdfSource = Boolean(
+    baseBook.hasFolderOriginal ||
+      baseBook.sourceUri ||
+      hasSessionFileBlob(baseBook.id)
+  );
+
+  const repairedPages = baseBook.pages.map((p) => {
     const raw = p.text || "";
     const cleaned = !p.isScanned ? cleanPdfExtractedText(raw) : raw;
 
     if (
       !p.isScanned &&
       p.ocrStatus === "done" &&
-      book.hasStoredPdfBlob &&
+      baseBook.sourceType === "pdf" &&
+      hasReadablePdfSource &&
       (isLikelyOcrGibberish(cleaned) || isSparseOrWatermarkText(cleaned))
     ) {
       changed = true;
@@ -367,10 +422,10 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
     const isPreV4UneditedScanned =
       p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 4;
     const canReOcr = Boolean(
-      book.hasStoredPdfBlob ||
-      book.sourceUri ||
-      book.hasFolderOriginal ||
-      p.imageDataUrl
+      baseBook.sourceUri ||
+        baseBook.hasFolderOriginal ||
+        hasSessionFileBlob(baseBook.id) ||
+        baseBook.sourceType === "image"
     );
     const hasOutdatedWordBoxes =
       isPreV4UneditedScanned &&
@@ -394,8 +449,8 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
                 : p.ocrConfidence
               : 52,
           languageHint:
-            book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
-              ? book.primaryLanguage
+            baseBook.primaryLanguage === "ur" || baseBook.primaryLanguage === "ar"
+              ? baseBook.primaryLanguage
               : undefined,
         });
         return (
@@ -457,23 +512,24 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
     ? detectLanguage(nextRawText, hasScanned ? "mixed" : undefined)
     : hasScanned
       ? "mixed"
-      : book.primaryLanguage;
+      : baseBook.primaryLanguage;
 
   if (
-    nextRawText !== (book.rawText || "") ||
-    nextPrimaryLanguage !== book.primaryLanguage
+    nextRawText !== (baseBook.rawText || "") ||
+    nextPrimaryLanguage !== baseBook.primaryLanguage
   ) {
     changed = true;
   }
 
   if (!changed) {
-    return { book, changed: false };
+    return { book: baseBook, changed: false };
   }
 
   return {
     changed: true,
     book: {
-      ...book,
+      ...baseBook,
+      hasStoredPdfBlob: false,
       pages: repairedPages,
       rawText: nextRawText,
       primaryLanguage: nextPrimaryLanguage,
@@ -515,6 +571,17 @@ export async function getAllBooks(): Promise<Book[]> {
       Promise.all(repairedToPersist.map((b) => saveBook(b))).catch(() => {});
     }
 
+    // One-time cleanup: purge any legacy binary PDF blobs from IndexedDB STORE_BOOK_FILES
+    try {
+      if (!localStorage.getItem(IDB_BLOB_PURGE_KEY)) {
+        const tx = db.transaction(STORE_BOOK_FILES, "readwrite");
+        tx.objectStore(STORE_BOOK_FILES).clear();
+        localStorage.setItem(IDB_BLOB_PURGE_KEY, "1");
+      }
+    } catch {
+      // Ignore cleanup errors on restricted/mocked IDB
+    }
+
     return books.sort((a, b) => b.updatedAt - a.updatedAt);
   } catch {
     return getSampleBooks();
@@ -522,48 +589,55 @@ export async function getAllBooks(): Promise<Book[]> {
 }
 
 export async function saveBook(book: Book): Promise<void> {
+  const { book: sanitized } = stripLargeBlobsFromBook(book);
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_BOOKS, "readwrite");
     const store = tx.objectStore(STORE_BOOKS);
-    const req = store.put(book);
+    const req = store.put(sanitized);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
   });
 }
 
 export async function saveBookFileBlob(
-  bookId: string,
-  fileBlob: Blob
+  _bookId: string,
+  _fileBlob: Blob
 ): Promise<void> {
-  if (fileBlob.size > MAX_IDB_BLOB_BYTES) {
-    throw new Error("FILE_EXCEEDS_IDB_CACHE_LIMIT");
-  }
-  const db = await openDB();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_BOOK_FILES, "readwrite");
-    const store = tx.objectStore(STORE_BOOK_FILES);
-    const req = store.put({ bookId, fileBlob });
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+  // No-op: PDF blobs are never stored inside IndexedDB (Fix Pack H).
 }
 
-export async function loadBookFileBlob(bookId: string): Promise<Blob | null> {
+export async function loadBookFileBlob(_bookId: string): Promise<Blob | null> {
+  return null;
+}
+
+export async function inspectIndexedDbBlobUsage(): Promise<{
+  storedBlobCount: number;
+  inlineImageCount: number;
+}> {
   try {
     const db = await openDB();
-    return await new Promise<Blob | null>((resolve, reject) => {
+    const storedBlobCount = await new Promise<number>((resolve) => {
       const tx = db.transaction(STORE_BOOK_FILES, "readonly");
-      const store = tx.objectStore(STORE_BOOK_FILES);
-      const req = store.get(bookId);
-      req.onsuccess = () => {
-        const res = req.result as { bookId: string; fileBlob: Blob } | undefined;
-        resolve(res?.fileBlob || null);
-      };
-      req.onerror = () => reject(req.error);
+      const req = tx.objectStore(STORE_BOOK_FILES).count();
+      req.onsuccess = () => resolve(req.result || 0);
+      req.onerror = () => resolve(0);
     });
+    const books = await new Promise<Book[]>((resolve) => {
+      const tx = db.transaction(STORE_BOOKS, "readonly");
+      const req = tx.objectStore(STORE_BOOKS).getAll();
+      req.onsuccess = () => resolve((req.result as Book[]) || []);
+      req.onerror = () => resolve([]);
+    });
+    let inlineImageCount = 0;
+    for (const b of books) {
+      for (const p of b.pages || []) {
+        if (p.imageDataUrl) inlineImageCount += 1;
+      }
+    }
+    return { storedBlobCount, inlineImageCount };
   } catch {
-    return null;
+    return { storedBlobCount: 0, inlineImageCount: 0 };
   }
 }
 
@@ -583,11 +657,20 @@ export async function updateBookPagesPatch(
         resolve();
         return;
       }
-      existing.pages = existing.pages.map((p) =>
-        updatedPagesMap.has(p.pageNumber)
-          ? { ...p, ...updatedPagesMap.get(p.pageNumber)! }
-          : p
-      );
+      existing.pages = existing.pages.map((p) => {
+        if (!updatedPagesMap.has(p.pageNumber)) return p;
+        const patch = { ...updatedPagesMap.get(p.pageNumber)! };
+        if (patch.imageDataUrl) {
+          void putPersistedPageImageDataUrl(
+            bookId,
+            p.pageNumber,
+            patch.imageDataUrl,
+            "orig"
+          ).catch(() => {});
+          delete patch.imageDataUrl;
+        }
+        return { ...p, ...patch };
+      });
       if (primaryLanguage) {
         existing.primaryLanguage = primaryLanguage;
       }
@@ -605,6 +688,7 @@ export async function updateBookPagesPatch(
         .join("\n\n")
         .slice(0, 1200);
       existing.rawText = preview;
+      existing.hasStoredPdfBlob = false;
       existing.updatedAt = Date.now();
       const putReq = store.put(existing);
       putReq.onsuccess = () => resolve();
@@ -612,6 +696,70 @@ export async function updateBookPagesPatch(
     };
     getReq.onerror = () => reject(getReq.error);
   });
+}
+
+const pendingIncrementalSaves = new Map<
+  string,
+  {
+    pages: Map<number, BookPage>;
+    primaryLanguage?: Book["primaryLanguage"];
+    timer: ReturnType<typeof setTimeout> | null;
+  }
+>();
+
+export function scheduleIncrementalPageSave(
+  bookId: string,
+  pagePatch: BookPage,
+  primaryLanguage?: Book["primaryLanguage"],
+  delayMs = 350
+): void {
+  const cleanPatch = { ...pagePatch };
+  if (cleanPatch.imageDataUrl) {
+    void putPersistedPageImageDataUrl(
+      bookId,
+      cleanPatch.pageNumber,
+      cleanPatch.imageDataUrl,
+      "orig"
+    ).catch(() => {});
+    delete cleanPatch.imageDataUrl;
+  }
+
+  let entry = pendingIncrementalSaves.get(bookId);
+  if (!entry) {
+    entry = {
+      pages: new Map(),
+      primaryLanguage,
+      timer: null,
+    };
+    pendingIncrementalSaves.set(bookId, entry);
+  }
+  entry.pages.set(cleanPatch.pageNumber, cleanPatch);
+  if (primaryLanguage) {
+    entry.primaryLanguage = primaryLanguage;
+  }
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer);
+  }
+  entry.timer = setTimeout(() => {
+    void flushIncrementalPageSaves(bookId);
+  }, delayMs);
+}
+
+export async function flushIncrementalPageSaves(bookId?: string): Promise<void> {
+  const keys = bookId ? [bookId] : Array.from(pendingIncrementalSaves.keys());
+  for (const id of keys) {
+    const entry = pendingIncrementalSaves.get(id);
+    if (!entry) continue;
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+    }
+    pendingIncrementalSaves.delete(id);
+    if (entry.pages.size > 0) {
+      await updateBookPagesPatch(id, entry.pages, entry.primaryLanguage).catch(
+        () => {}
+      );
+    }
+  }
 }
 
 export async function updateBookProgress(
@@ -665,6 +813,8 @@ export async function verifyBookRemovedFromIndexedDb(
 }
 
 export async function deleteBook(bookId: string): Promise<void> {
+  pendingIncrementalSaves.delete(bookId);
+  await deleteBookPageImages(bookId).catch(() => {});
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([STORE_BOOKS, STORE_BOOK_FILES], "readwrite");
@@ -1121,9 +1271,9 @@ export async function importLibraryBackupZip(
       continue;
     }
 
-    // Restore associated original binary if bundled (supports both legacy .pdf and .<ext>)
+    // Restore associated original binary if bundled (folder cache only — never store PDF blob in IDB)
     const ext = inferOriginalExtension(book);
-    let hasPdf = Boolean(book.hasStoredPdfBlob);
+    const hasPdf = false;
     let hasFolderOriginal = Boolean(book.hasFolderOriginal);
     const fileEntry =
       zip.file(`files/${book.id}.${ext}`) || zip.file(`files/${book.id}.pdf`);
@@ -1136,16 +1286,7 @@ export async function importLibraryBackupZip(
           ? "application/pdf"
           : "application/octet-stream";
       restoredBlob = new Blob([new Uint8Array(bytes)], { type: mime });
-      if (book.sourceType === "pdf") {
-        try {
-          await saveBookFileBlob(book.id, restoredBlob);
-          hasPdf = true;
-        } catch {
-          hasPdf = false;
-        }
-      }
     } else if (!existingIds.has(book.id)) {
-      hasPdf = false;
       hasFolderOriginal = false;
     }
 
@@ -1275,6 +1416,8 @@ export async function eraseAllUserData(): Promise<void> {
     // Ignore IndexedDB deletion error
   }
 
+  pendingIncrementalSaves.clear();
+  await clearAllPageImageCache().catch(() => {});
   try {
     if (typeof caches !== "undefined") {
       const names = await caches.keys();

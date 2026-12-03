@@ -279,16 +279,71 @@ export const VoicesDictionaryScreen: React.FC = () => {
             )}
           </div>
 
-          {!voiceStatus.hasUrduVoice && (
-            <div className="ks-card p-3.5 border-amber-500/40 bg-amber-500/10 space-y-2">
-              <div className="text-xs font-bold">
-                {t(uiLang, "urduVoiceMissingTitle")}
-              </div>
-              <p className="text-xs text-[var(--ks-text-secondary)] whitespace-pre-line">
-                {t(uiLang, "urduVoiceMissingSteps")}
-              </p>
+          {/* Offline Urdu & Arabic Voice Check + Install Guide */}
+          <div className="ks-card p-3.5 space-y-2.5 border-[var(--ks-border-strong)]">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span
+                className={`px-2.5 py-1 rounded-lg border ${
+                  voiceStatus.hasUrduVoice
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                {t(uiLang, "langUrdu")}:{" "}
+                {voiceStatus.hasUrduVoice
+                  ? t(uiLang, "voiceReady")
+                  : t(uiLang, "voiceMissing")}
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-lg border ${
+                  voiceStatus.hasArabicVoice
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                {t(uiLang, "langArabic")}:{" "}
+                {voiceStatus.hasArabicVoice
+                  ? t(uiLang, "voiceReady")
+                  : t(uiLang, "voiceMissing")}
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-lg border ${
+                  voiceStatus.hasEnglishVoice
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                {t(uiLang, "langEnglish")}:{" "}
+                {voiceStatus.hasEnglishVoice
+                  ? t(uiLang, "voiceReady")
+                  : t(uiLang, "voiceMissing")}
+              </span>
             </div>
-          )}
+
+            {(!voiceStatus.hasUrduVoice || !voiceStatus.hasArabicVoice) && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5">
+                <div className="text-xs font-bold">
+                  {t(uiLang, "voiceInstallGuideTitle")}
+                </div>
+                <p className="text-xs text-[var(--ks-text-secondary)] whitespace-pre-line leading-relaxed">
+                  {t(uiLang, "voiceInstallGuideBody")}
+                </p>
+                {voiceStatus.isAndroid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic("light");
+                      openDeviceTtsSettings();
+                    }}
+                    className="mt-1 min-h-[40px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <span>{t(uiLang, "voiceOpenSettingsBtn")}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           {voiceStatus.voices.length === 0 ? (
             <div className="ks-card p-6 text-center text-sm text-[var(--ks-text-muted)]">

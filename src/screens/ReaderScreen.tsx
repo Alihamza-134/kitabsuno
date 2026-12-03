@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   Bookmark,
+  Bug,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   Highlighter,
   Layers,
   Link2,
+  Loader2,
   MoreVertical,
   Pencil,
   RefreshCw,
@@ -38,7 +40,11 @@ import { BackgroundPageCanvas } from "../components/BackgroundPageCanvas";
 import { ImageCropModal } from "../components/ImageCropModal";
 import { ReaderPlayerSheet } from "../components/ReaderPlayerSheet";
 import { BottomSheet } from "../components/BottomSheet";
-import { openPdfForBook } from "../lib/pdfConfig";
+import { hasSessionFileBlob, openPdfForBook } from "../lib/pdfConfig";
+import {
+  getCachedPageEntry,
+  getPersistedPageImageDataUrl,
+} from "../lib/pageImageCache";
 import { renderPdfPageToDataUrl } from "../lib/documentExtractor";
 import { parseDocumentText, preprocessSentencesForTts } from "../lib/textProcessor";
 import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
@@ -59,6 +65,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const subScreen = useAppStore((s) => s.subScreen);
   const settings = useAppStore((s) => s.settings);
   const playback = useAppStore((s) => s.playback);
+  const pendingTtsRequest = useAppStore((s) => s.pendingTtsRequest);
   const ocrStatus = useAppStore((s) => s.ocrStatuses[bookId]);
   const uiLang = settings.uiLanguage;
   const uiIsRtl = isRtlLanguage(uiLang);
@@ -77,6 +84,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
 
+  const handleToggleMaskDebug = useCallback(() => {
+    const current = useAppStore.getState().settings.showMaskDebugOverlay;
+    updateSettings({ showMaskDebugOverlay: !current });
+  }, [updateSettings]);
+
   const currentPageNumber =
     subScreen?.type === "reader" && subScreen.bookId === bookId
       ? subScreen.pageNumber || (book?.lastRead?.pageIndex ?? 0) + 1
@@ -87,10 +99,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const canShowOriginal = Boolean(
     book &&
       (book.sourceType === "pdf" ||
-        book.hasStoredPdfBlob ||
+        book.sourceType === "image" ||
+        hasSessionFileBlob(book.id) ||
         book.hasFolderOriginal ||
-        Boolean(book.sourceUri && book.sourceUriAccess !== "missing") ||
-        book.pages.some((p) => p.imageDataUrl))
+        Boolean(book.sourceUri && book.sourceUriAccess !== "missing"))
   );
   const [viewMode, setViewMode] = useState<"original" | "text">(() =>
     canShowOriginal && settings.preferredViewMode === "original"
@@ -100,6 +112,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const [showChrome, setShowChrome] = useState(true);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [typographyOpen, setTypographyOpen] = useState(false);
+  const [ocrDebugOpen, setOcrDebugOpen] = useState(false);
   const [wordTarget, setWordTarget] = useState<SelectedWordTarget | null>(null);
   const [noteSheetTarget, setNoteSheetTarget] =
     useState<SelectedWordTarget | null>(null);
@@ -227,6 +240,22 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   }, [book, currentPageNumber]);
 
   const isBookmarked = Boolean(book?.bookmarks?.includes(currentPageNumber));
+
+  const lowConfidenceWordSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const box of currentPage?.ocrWordBoxes || []) {
+      if (box.lowConfidence && box.text) {
+        set.add(box.text.trim().toLowerCase());
+      }
+    }
+    return set;
+  }, [currentPage?.ocrWordBoxes]);
+
+  const isWaitingForTts = Boolean(
+    pendingTtsRequest &&
+      pendingTtsRequest.bookId === bookId &&
+      pendingTtsRequest.pageNumber === currentPageNumber
+  );
 
   if (!book || !currentPage) return null;
 
@@ -363,12 +392,17 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
 
   const handleOpenCropForCurrentPage = async () => {
     if (!book || !currentPage || preparingCrop) return;
-    if (currentPage.imageDataUrl) {
-      setReaderCropUrl(currentPage.imageDataUrl);
-      return;
-    }
     setPreparingCrop(true);
     try {
+      const cachedDataUrl = await getPersistedPageImageDataUrl(
+        book.id,
+        currentPageNumber,
+        "orig"
+      );
+      if (cachedDataUrl) {
+        setReaderCropUrl(cachedDataUrl);
+        return;
+      }
       const managed = await openPdfForBook(book, book.originalExt || "pdf");
       if (!managed) {
         showToast(t(uiLang, "readerOcrError"), "error");
@@ -535,19 +569,32 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         <div className={`${widthClass} mx-auto relative`}>
           {/* OCR Scanning Shimmer or Error Retry Card */}
           {(currentPage.ocrStatus === "pending" ||
-            currentPage.ocrStatus === "processing") && (
+            currentPage.ocrStatus === "processing" ||
+            isWaitingForTts) && (
             <div className="mb-4 ks-card p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ks-accent)]">
                 <span className="flex items-center gap-2">
-                  <ScanText className="w-4 h-4 animate-pulse" />
-                  {currentPage.ocrStatus === "processing"
-                    ? t(uiLang, "readerOcrScanning")
-                    : t(uiLang, "readerOcrPending")}
+                  {currentPage.ocrStatus === "processing" || isWaitingForTts ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <ScanText className="w-4 h-4 animate-pulse shrink-0" />
+                  )}
+                  <span>
+                    {isWaitingForTts
+                      ? t(uiLang, "ttsWaitingForOcr", {
+                          page: currentPageNumber,
+                        })
+                      : currentPage.ocrStatus === "processing"
+                        ? t(uiLang, "readingPageProgress", {
+                            page: currentPageNumber,
+                          })
+                        : t(uiLang, "readerOcrPending")}
+                  </span>
                 </span>
                 <button
                   type="button"
                   onClick={() => void retryPageOcr(book.id, currentPageNumber)}
-                  className="text-xs font-semibold underline"
+                  className="text-xs font-semibold underline shrink-0"
                 >
                   {t(uiLang, "readerRetryOcr")}
                 </button>
@@ -559,6 +606,38 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               </div>
             </div>
           )}
+
+          {currentPage.ocrDiagnostics?.possiblyIncomplete &&
+            currentPage.ocrStatus === "done" && (
+              <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/45 bg-[var(--ks-warning-soft)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-[var(--ks-warning)] shrink-0" />
+                  <span className="text-xs font-semibold text-[var(--ks-text)] truncate">
+                    {t(uiLang, "ocrIncompleteBadge", {
+                      coverage: Math.round(
+                        (currentPage.ocrDiagnostics.coverageRatio ?? 0) * 100
+                      ),
+                    })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setOcrDebugOpen(true)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-[11px] font-semibold"
+                  >
+                    {t(uiLang, "ocrDebugToggle")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void retryPageOcr(book.id, currentPageNumber)}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold"
+                  >
+                    {t(uiLang, "readerRetryOcr")}
+                  </button>
+                </div>
+              </div>
+            )}
 
           {book.sourceUriAccess === "missing" && (
             <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3 flex items-center justify-between gap-2">
@@ -751,22 +830,19 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               }}
             >
               <OriginalPageViewer
-                book={book}
                 bookId={book.id}
-                hasStoredPdfBlob={book.hasStoredPdfBlob}
+                bookTitle={book.title}
+                sourceType={book.sourceType}
+                sourceUri={book.sourceUri}
+                sourceUriAccess={book.sourceUriAccess}
                 hasFolderOriginal={book.hasFolderOriginal}
                 originalExt={book.originalExt}
                 pageNumber={currentPageNumber}
-                imageDataUrl={currentPage.imageDataUrl}
                 isScanned={currentPage.isScanned}
                 ocrWordBoxes={currentPage.ocrWordBoxes}
                 maskedBands={currentPage.ocrDiagnostics?.maskedBands}
                 showMaskDebugOverlay={Boolean(settings.showMaskDebugOverlay)}
-                onToggleMaskDebug={() =>
-                  updateSettings({
-                    showMaskDebugOverlay: !settings.showMaskDebugOverlay,
-                  })
-                }
+                onToggleMaskDebug={handleToggleMaskDebug}
                 activeSentenceText={activeSentence?.text}
                 activeWordText={activeWord?.text}
               />
@@ -778,13 +854,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             <div className="relative rounded-[18px] bg-[var(--ks-bg-elevated)] border border-[var(--ks-border)] shadow-[var(--ks-shadow-card)] p-4 sm:p-7 overflow-hidden">
               {canShowOriginal && (
                 <BackgroundPageCanvas
-                  book={book}
                   bookId={book.id}
-                  hasStoredPdfBlob={book.hasStoredPdfBlob}
+                  sourceType={book.sourceType}
+                  sourceUri={book.sourceUri}
+                  sourceUriAccess={book.sourceUriAccess}
                   hasFolderOriginal={book.hasFolderOriginal}
                   originalExt={book.originalExt}
                   pageNumber={currentPageNumber}
-                  imageDataUrl={currentPage.imageDataUrl}
                 />
               )}
 
@@ -922,6 +998,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                                   isSentActive &&
                                   activeWordIdx >= 0 &&
                                   w.wordIndexInSentence === activeWordIdx;
+                                const isLowConf =
+                                  lowConfidenceWordSet.size > 0 &&
+                                  lowConfidenceWordSet.has(
+                                    (w.cleanText || w.text).toLowerCase()
+                                  );
 
                                 return (
                                   <React.Fragment key={w.id}>
@@ -946,7 +1027,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                                             }
                                           : undefined
                                       }
-                                      className="word-token px-0.5 select-text"
+                                      className={`word-token px-0.5 select-text ${
+                                        isLowConf && !isWordActive
+                                          ? "border-b border-dotted border-amber-500/80"
+                                          : ""
+                                      }`}
                                     >
                                       {w.text}
                                     </span>{" "}
@@ -971,23 +1056,26 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         <div className="fixed bottom-0 inset-x-0 z-30 pointer-events-none ks-fade-enter">
           <div className="max-w-2xl mx-auto pointer-events-auto space-y-2 pb-1">
             {/* Floating page badge/preview when dragging scrubber */}
-            {scrubPage !== null && (
-              <div className="flex justify-center">
-                <div className="rounded-2xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-[var(--ks-shadow-float)] px-3.5 py-2 flex items-center gap-2.5">
-                  {book.pages[scrubPage - 1]?.imageDataUrl && (
-                    <img
-                      src={book.pages[scrubPage - 1].imageDataUrl}
-                      alt=""
-                      className="w-8 h-11 object-cover rounded border border-[var(--ks-border)]"
-                    />
-                  )}
-                  <span className="text-xs font-semibold font-mono-tabular">
-                    {t(uiLang, "readerScrubPage", { page: scrubPage })} /{" "}
-                    {book.pages.length}
-                  </span>
+            {scrubPage !== null && (() => {
+              const cachedThumb = getCachedPageEntry(book.id, scrubPage, "orig");
+              return (
+                <div className="flex justify-center">
+                  <div className="rounded-2xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-[var(--ks-shadow-float)] px-3.5 py-2 flex items-center gap-2.5">
+                    {cachedThumb?.objectUrl && (
+                      <img
+                        src={cachedThumb.objectUrl}
+                        alt=""
+                        className="w-8 h-11 object-cover rounded border border-[var(--ks-border)]"
+                      />
+                    )}
+                    <span className="text-xs font-semibold font-mono-tabular">
+                      {t(uiLang, "readerScrubPage", { page: scrubPage })} /{" "}
+                      {book.pages.length}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Page Scrubber Row (Prev / Slider / Next) */}
             {book.pages.length > 1 && (
@@ -1312,6 +1400,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               {t(uiLang, "readerRetryOcr")}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setOcrDebugOpen(true);
+            }}
+            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
+          >
+            <Bug className="w-5 h-5 text-[var(--ks-accent)]" />
+            <span className="text-sm font-medium">
+              {t(uiLang, "ocrDebugTitle")}
+            </span>
+          </button>
         </div>
       </BottomSheet>
 
@@ -1525,6 +1627,150 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             {t(uiLang, "save")}
           </button>
         </div>
+      </BottomSheet>
+
+      {/* Per-Page OCR Debug Drawer */}
+      <BottomSheet
+        isOpen={ocrDebugOpen}
+        onClose={() => setOcrDebugOpen(false)}
+        title={`${t(uiLang, "ocrDebugTitle")} · p.${currentPageNumber}`}
+        closeLabel={t(uiLang, "close")}
+      >
+        {!currentPage.ocrDiagnostics ? (
+          <p className="text-xs text-[var(--ks-text-muted)] py-4">
+            {t(uiLang, "ocrDebugNoData")}
+          </p>
+        ) : (
+          (() => {
+            const diag = currentPage.ocrDiagnostics!;
+            const covPct =
+              diag.coverageRatio !== undefined
+                ? `${Math.round(diag.coverageRatio * 100)}% (${diag.recognizedLines ?? 0}/${diag.expectedLineBands ?? 0})`
+                : "—";
+            return (
+              <div className="space-y-3 text-xs pb-2">
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3">
+                  <div>
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugEngine")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      {diag.chosenEngine}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugModel")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      {diag.chosenModel}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugLanguage")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      {diag.chosenLanguage || "auto"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugConfidence")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      {Math.round(diag.meanConfidence)}% ({t(uiLang, "ocrDebugScore")}: {diag.qualityScore})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugCoverage")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      {covPct}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugElapsed")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      {diag.elapsedMs ? `${diag.elapsedMs} ms` : "—"}
+                      {diag.workerSlots ? ` · ${diag.workerSlots}w` : ""}
+                    </span>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugSettings")}:{" "}
+                    </span>
+                    <span className="font-mono-tabular font-semibold">
+                      PSM {diag.psm || "auto"} · {diag.enhanceMode || "natural"} ·{" "}
+                      {diag.pageWidthPx || "?"}×{diag.pageHeightPx || "?"}
+                    </span>
+                  </div>
+                </div>
+
+                {lowConfidenceWordSet.size > 0 && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                    {t(uiLang, "ocrDebugRetainedLowConf")} ({lowConfidenceWordSet.size})
+                  </p>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                    {t(uiLang, "ocrDebugDropped")} ({(diag.droppedOrFlaggedItems || []).length})
+                  </div>
+                  {(diag.droppedOrFlaggedItems || []).length === 0 ? (
+                    <p className="text-[11px] text-[var(--ks-text-muted)]">
+                      None
+                    </p>
+                  ) : (
+                    <div className="max-h-32 overflow-y-auto space-y-1 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-2">
+                      {(diag.droppedOrFlaggedItems || []).map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <span dir="auto" className="font-medium break-words">
+                            [{item.stage}] {item.text}
+                          </span>
+                          <span className="shrink-0 font-mono-tabular text-[var(--ks-text-muted)]">
+                            {item.retained ? "kept" : "dropped"} · {item.reason}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugRawText")}
+                    </div>
+                    <pre
+                      dir="auto"
+                      className="max-h-36 overflow-y-auto rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg)] p-2 text-[11px] whitespace-pre-wrap break-words font-sans"
+                    >
+                      {diag.rawOcrText || "—"}
+                    </pre>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                      {t(uiLang, "ocrDebugFinalText")}
+                    </div>
+                    <pre
+                      dir="auto"
+                      className="max-h-36 overflow-y-auto rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg)] p-2 text-[11px] whitespace-pre-wrap break-words font-sans"
+                    >
+                      {diag.finalText || currentPage.text || "—"}
+                    </pre>
+                  </div>
+                </div>
+              </div>
+            );
+          })()
+        )}
       </BottomSheet>
 
       <ImageCropModal

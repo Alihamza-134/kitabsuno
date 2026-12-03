@@ -800,8 +800,9 @@ export class HybridTtsController {
         this.activeSentenceIdx = idx;
         this.activeVoiceLanguage = this.sentences[idx].language;
         this.emitState();
-        // Pre-queue the very next sentence immediately so transitions have zero gap
+        // Pre-queue the next 2 sentences immediately so transitions have zero gap
         this.enqueueNextNativeSentence(session, idx + 1);
+        this.enqueueNextNativeSentence(session, idx + 2);
         break;
       }
       idx++;

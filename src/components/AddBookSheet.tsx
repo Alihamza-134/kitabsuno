@@ -10,6 +10,7 @@ import { BottomSheet } from "./BottomSheet";
 import { useAppStore } from "../store/useAppStore";
 import { t } from "../i18n";
 import { triggerHaptic } from "../lib/rtl";
+import { useRegisterBackDismiss } from "../lib/backNavigation";
 
 export const AddBookSheet: React.FC = () => {
   const isOpen = useAppStore((s) => s.addSheetOpen);
@@ -22,6 +23,8 @@ export const AddBookSheet: React.FC = () => {
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteBody, setPasteBody] = useState("");
+
+  useRegisterBackDismiss(isOpen && pasteMode, () => setPasteMode(false));
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);

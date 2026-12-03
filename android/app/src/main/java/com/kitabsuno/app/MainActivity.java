@@ -7,6 +7,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -231,6 +233,7 @@ public class MainActivity extends BridgeActivity {
             webView.addJavascriptInterface(new NativeTtsBridge(), "KitabSunoNativeTts");
             webView.addJavascriptInterface(new MediaBridge(), "KitabSunoMedia");
             webView.addJavascriptInterface(new FileSaverBridge(), "KitabSunoFileSaver");
+            webView.addJavascriptInterface(new AppBridge(), "KitabSunoAppBridge");
 
             getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
                 @Override
@@ -770,6 +773,38 @@ public class MainActivity extends BridgeActivity {
                     }
                     return true;
                 }
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    private class AppBridge {
+        @JavascriptInterface
+        public String getAppInfoJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                PackageManager pm = getPackageManager();
+                String pkg = getPackageName();
+                PackageInfo info = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ? pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                    : pm.getPackageInfo(pkg, 0);
+                long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+                obj.put("packageName", pkg);
+                obj.put("versionName", info.versionName != null ? info.versionName : "2.1.27");
+                obj.put("versionCode", versionCode);
+            } catch (Exception ignored) {
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public boolean minimizeApp() {
+            try {
+                runOnUiThread(() -> moveTaskToBack(true));
+                return true;
             } catch (Exception ignored) {
                 return false;
             }

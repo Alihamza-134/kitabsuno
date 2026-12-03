@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { AlertCircle, Eye, EyeOff, Lock, X } from "lucide-react";
 import type { UiLanguage } from "../types/book";
 import { t } from "../lib/i18n";
+import { useRegisterBackDismiss } from "../lib/backNavigation";
 
 interface PdfPasswordModalProps {
   isOpen: boolean;
@@ -20,6 +21,7 @@ export const PdfPasswordModal: React.FC<PdfPasswordModalProps> = ({
   onUnlock,
   onCancel,
 }) => {
+  useRegisterBackDismiss(isOpen, onCancel);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 

@@ -25,15 +25,17 @@ import {
   deleteBook,
   eraseAllUserData,
   getAllBooks,
-  loadBookFileBlob,
   loadImportErrorLogs,
   loadSettings,
   saveBook,
-  saveBookFileBlob,
   saveSettings,
   updateBookProgress,
   verifyBookRemovedFromIndexedDb,
 } from "../lib/storage";
+import {
+  getPersistedPageImageDataUrl,
+  putPersistedPageImageDataUrl,
+} from "../lib/pageImageCache";
 import {
   createBookFromText,
   createInstantBookFromFile,
@@ -149,6 +151,12 @@ interface AppStoreState {
   } | null;
   toast: { id: number; message: string; tone: "info" | "success" | "error" } | null;
   playback: PlaybackState;
+  pendingTtsRequest: {
+    bookId: string;
+    pageNumber: number;
+    sentenceIndex: number;
+    wordIndex: number;
+  } | null;
   ocrStatuses: Record<string, OcrSchedulerStatus>;
   legalRoute: "privacy" | "terms" | null;
   importErrorLogs: ImportErrorLogEntry[];
@@ -300,6 +308,8 @@ let mediaActionUnsub: (() => void) | null = null;
 let lifecycleListenersBound = false;
 let lastProgressSavedAt = 0;
 let lastFolderProgressSavedAt = 0;
+let lastManifestSyncAt = 0;
+let manifestSyncTimer: number | null = null;
 
 const UNDO_WINDOW_MS = 8000;
 const pendingDeleteTimers = new Map<string, number>();
@@ -704,21 +714,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           size = options.sessionFile.size;
         }
 
-        // For web/local <= 32MB PDFs without a persistent content:// URI, cache blob in background
-        let hasStoredPdfBlob = Boolean(current.hasStoredPdfBlob);
-        if (
-          options?.sessionFile &&
-          !current.sourceUri &&
-          current.sourceType === "pdf" &&
-          options.sessionFile.size <= 32 * 1024 * 1024
-        ) {
-          try {
-            await saveBookFileBlob(current.id, options.sessionFile);
-            hasStoredPdfBlob = true;
-          } catch {
-            hasStoredPdfBlob = false;
-          }
-        }
+        const hasStoredPdfBlob = false;
 
         // Optional shared-intent cache copy ONLY when temporary AND user explicitly opted in (OFF by default)
         let sourceUriAccess = current.sourceUriAccess;
@@ -908,6 +904,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       sleepTimerMode: "off",
       sleepTimerEndsAt: null,
     },
+    pendingTtsRequest: null,
     ocrStatuses: {},
     legalRoute: (() => {
       if (typeof window === "undefined") return null;
@@ -1642,6 +1639,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const targetTitle = get().cropPrompt?.title || "Scanned Page";
       const now = Date.now();
       const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+      await putPersistedPageImageDataUrl(bookId, 1, croppedDataUrl, "orig").catch(() => false);
       const instantBook: Book = {
         id: bookId,
         title: targetTitle,
@@ -1655,10 +1653,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             text: "",
             isScanned: true,
             ocrStatus: "pending",
-            imageDataUrl: croppedDataUrl,
           },
         ],
         rawText: "",
+        hasStoredPdfBlob: false,
         coverDataUrl: croppedDataUrl,
         previewStatus: "ready",
         backgroundStatus: "idle",
@@ -1695,7 +1693,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           );
         }
         if (get().settings.autoOcr) {
-          await get().retryPageOcr(bookId, 1);
+          await get().retryPageOcr(bookId, 1, { cropImageDataUrl: croppedDataUrl });
         }
       })();
     },
@@ -1799,6 +1797,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ctrl.setCursorSilently(targetSentence, -1);
       }
 
+      const isWaitingOcrForAutoPlay =
+        Boolean(options?.autoPlay) &&
+        !isLowQualityBlocked &&
+        sentences.length === 0 &&
+        Boolean(pgObj?.isScanned) &&
+        (pgObj?.ocrStatus === "pending" || pgObj?.ocrStatus === "processing");
+
       set((prev) => ({
         playback: {
           ...prev.playback,
@@ -1806,13 +1811,31 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           pageNumber: bounded,
           sentences,
         },
+        pendingTtsRequest: isWaitingOcrForAutoPlay
+          ? {
+              bookId,
+              pageNumber: bounded,
+              sentenceIndex: options?.sentenceIndex ?? 0,
+              wordIndex: 0,
+            }
+          : null,
         subScreen:
           prev.subScreen?.type === "reader" && prev.subScreen.bookId === bookId
             ? { ...prev.subScreen, pageNumber: bounded }
             : prev.subScreen,
       }));
 
-      if (pgObj?.isScanned && pgObj.ocrStatus !== "done" && pgObj.ocrStatus !== "low_quality") {
+      // Unconditionally notify OCR scheduler of the active reading page so it preempts & prioritizes immediately
+      const existingSched = ocrSchedulers.get(bookId);
+      if (existingSched) {
+        existingSched.prioritizePage(bounded);
+      } else if (
+        book.sourceType === "pdf" &&
+        (st.settings.autoOcr || isWaitingOcrForAutoPlay) &&
+        book.pages.some(
+          (p) => p.isScanned && p.ocrStatus !== "done" && p.ocrStatus !== "low_quality"
+        )
+      ) {
         const sched = st.ensureOcrScheduler(bookId, bounded);
         sched?.prioritizePage(bounded);
       }
@@ -1821,6 +1844,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         get().showToast(
           t(st.settings.uiLanguage, "ocrTtsBlockedLowQuality"),
           "error"
+        );
+      } else if (isWaitingOcrForAutoPlay) {
+        get().showToast(
+          t(st.settings.uiLanguage, "readingPageProgress", { page: String(bounded) }),
+          "info"
         );
       } else if (options?.autoPlay && sentences.length > 0) {
         set((prev) => ({
@@ -1876,20 +1904,43 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       const ctrl = getOrCreateTtsController();
-      if (sentences.length === 0) {
-        if (currentBook) {
-          const rebuilt = buildSentencesForPage(
-            currentBook,
-            pageNumber,
-            st.settings.stripDiacriticsForSpeech
-          );
+      if (sentences.length === 0 && currentBook) {
+        const rebuilt = buildSentencesForPage(
+          currentBook,
+          pageNumber,
+          st.settings.stripDiacriticsForSpeech
+        );
+        if (rebuilt.length > 0) {
+          sentences = rebuilt;
           ctrl.setSentences(rebuilt, false);
           set((prev) => ({
             playback: { ...prev.playback, sentences: rebuilt },
           }));
+        } else if (
+          currentPage?.isScanned &&
+          (currentPage.ocrStatus === "pending" || currentPage.ocrStatus === "processing")
+        ) {
+          set({
+            pendingTtsRequest: {
+              bookId: activeBookId,
+              pageNumber,
+              sentenceIndex: 0,
+              wordIndex: 0,
+            },
+          });
+          const sched =
+            ocrSchedulers.get(activeBookId) ||
+            st.ensureOcrScheduler(activeBookId, pageNumber);
+          sched?.prioritizePage(pageNumber);
+          get().showToast(
+            t(st.settings.uiLanguage, "ttsWaitingForOcr"),
+            "info"
+          );
+          return;
         }
       }
       set((prev) => ({
+        pendingTtsRequest: null,
         playback: { ...prev.playback, hasActiveSession: true },
       }));
       ctrl.togglePlayPause();
@@ -1912,10 +1963,34 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         pageNumber,
         st.settings.stripDiacriticsForSpeech
       );
-      if (sentences.length === 0) return;
+      if (sentences.length === 0) {
+        if (
+          targetPage?.isScanned &&
+          (targetPage.ocrStatus === "pending" || targetPage.ocrStatus === "processing")
+        ) {
+          set({
+            pendingTtsRequest: {
+              bookId,
+              pageNumber,
+              sentenceIndex,
+              wordIndex,
+            },
+          });
+          const sched =
+            ocrSchedulers.get(bookId) ||
+            st.ensureOcrScheduler(bookId, pageNumber);
+          sched?.prioritizePage(pageNumber);
+          get().showToast(
+            t(st.settings.uiLanguage, "ttsWaitingForOcr"),
+            "info"
+          );
+        }
+        return;
+      }
       const ctrl = getOrCreateTtsController();
       ctrl.setSentences(sentences, false);
       set((prev) => ({
+        pendingTtsRequest: null,
         playback: {
           ...prev.playback,
           activeBookId: bookId,
@@ -1944,6 +2019,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         sleepTimerInterval = null;
       }
       set((prev) => ({
+        pendingTtsRequest: null,
         playback: {
           ...prev.playback,
           hasActiveSession: false,
@@ -2004,14 +2080,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       let totalBytes = 0;
       for (const b of targets) {
-        let size =
+        const size =
           b.fileSizeBytes ||
           b.pages.reduce((s, p) => s + (p.text?.length || 0) * 2, 0) +
             (b.coverDataUrl?.length || 0);
-        if (!b.fileSizeBytes && b.hasStoredPdfBlob) {
-          const blob = await loadBookFileBlob(b.id);
-          if (blob) size += blob.size;
-        }
         totalBytes += size;
       }
 
@@ -2242,10 +2314,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       const trimmed = nextText.trim();
       if (trimmed && page.text !== trimmed) {
+        const cachedCropUrl =
+          (await getPersistedPageImageDataUrl(bookId, pageNumber, "orig").catch(
+            () => null
+          )) || undefined;
         learnFromPageEditDiff(page.text || "", trimmed, {
           bookId,
           pageNumber,
-          imageCropDataUrl: page.imageDataUrl,
+          imageCropDataUrl: cachedCropUrl,
           language: book.primaryLanguage,
           engine: page.ocrEngine,
         });
@@ -2422,10 +2498,115 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           book,
           mapOcrSpeed(settings.ocrQuality),
           {
+            onPageUpdated: (
+              savedPage: BookPage,
+              primaryLanguage: LanguageCode
+            ) => {
+              // Targeted update: mutate ONLY the updated book and ONLY the single page index cleanly
+              set((prev) => ({
+                books: prev.books.map((b) => {
+                  if (b.id !== bookId) return b;
+                  const pIdx = b.pages.findIndex(
+                    (pg) => pg.pageNumber === savedPage.pageNumber
+                  );
+                  if (pIdx === -1) return b;
+                  const nextPages = [...b.pages];
+                  nextPages[pIdx] = savedPage;
+                  return {
+                    ...b,
+                    pages: nextPages,
+                    primaryLanguage,
+                    updatedAt: Date.now(),
+                  };
+                }),
+              }));
+
+              const cur = get();
+              const updatedBook = cur.books.find((b) => b.id === bookId);
+              if (updatedBook && hasPersistentStorageDriver()) {
+                const nowMs = Date.now();
+                if (nowMs - lastManifestSyncAt >= 5000) {
+                  lastManifestSyncAt = nowMs;
+                  void syncBookMetaToFolder(updatedBook).catch(() => {});
+                  void syncLibraryManifestToFolder(
+                    cur.books,
+                    cur.settings
+                  ).catch(() => {});
+                } else if (typeof window !== "undefined") {
+                  if (manifestSyncTimer !== null) {
+                    window.clearTimeout(manifestSyncTimer);
+                  }
+                  manifestSyncTimer = window.setTimeout(() => {
+                    manifestSyncTimer = null;
+                    lastManifestSyncAt = Date.now();
+                    const latest = get();
+                    const latestBook = latest.books.find((b) => b.id === bookId);
+                    if (latestBook) {
+                      void syncBookMetaToFolder(latestBook).catch(() => {});
+                      void syncLibraryManifestToFolder(
+                        latest.books,
+                        latest.settings
+                      ).catch(() => {});
+                    }
+                  }, 5000);
+                }
+              }
+
+              // Refresh playback sentences & auto-start TTS if waiting for this page's OCR
+              const pendingReq = cur.pendingTtsRequest;
+              const isActivePage =
+                cur.playback.activeBookId === bookId &&
+                cur.playback.pageNumber === savedPage.pageNumber;
+
+              if (updatedBook && isActivePage) {
+                const rebuilt =
+                  savedPage.ocrStatus === "low_quality" && !savedPage.userEdited
+                    ? []
+                    : buildSentencesForPage(
+                        updatedBook,
+                        savedPage.pageNumber,
+                        cur.settings.stripDiacriticsForSpeech
+                      );
+
+                const shouldAutoPlay =
+                  pendingReq &&
+                  pendingReq.bookId === bookId &&
+                  pendingReq.pageNumber === savedPage.pageNumber;
+
+                if (shouldAutoPlay && savedPage.ocrStatus === "done" && rebuilt.length > 0) {
+                  const ctrl = getOrCreateTtsController();
+                  ctrl.setSentences(rebuilt, false);
+                  set((prev) => ({
+                    pendingTtsRequest: null,
+                    playback: {
+                      ...prev.playback,
+                      sentences: rebuilt,
+                      hasActiveSession: true,
+                    },
+                  }));
+                  ctrl.playFrom(pendingReq.sentenceIndex, pendingReq.wordIndex);
+                } else if (shouldAutoPlay && savedPage.ocrStatus === "low_quality") {
+                  set({ pendingTtsRequest: null });
+                  get().showToast(
+                    t(cur.settings.uiLanguage, "ocrTtsBlockedLowQuality"),
+                    "error"
+                  );
+                } else if (
+                  cur.playback.sentences.length === 0 &&
+                  rebuilt.length > 0
+                ) {
+                  ttsController?.setSentences(rebuilt, false);
+                  set((prev) => ({
+                    playback: { ...prev.playback, sentences: rebuilt },
+                  }));
+                }
+              }
+            },
             onPagesUpdated: (
               pages: BookPage[],
               primaryLanguage: LanguageCode
             ) => {
+              // Used strictly for batch reset / cancel synchronization
               set((prev) => ({
                 books: prev.books.map((b) =>
                   b.id === bookId
@@ -2433,33 +2614,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                     : b
                 ),
               }));
-              const cur = get();
-              const updatedBook = cur.books.find((b) => b.id === bookId);
-              if (updatedBook && hasPersistentStorageDriver()) {
-                void syncBookMetaToFolder(updatedBook).catch(() => {});
-                void syncLibraryManifestToFolder(
-                  cur.books,
-                  cur.settings
-                ).catch(() => {});
-              }
-              if (
-                cur.playback.activeBookId === bookId &&
-                cur.playback.sentences.length === 0
-              ) {
-                if (updatedBook) {
-                  const s = buildSentencesForPage(
-                    updatedBook,
-                    cur.playback.pageNumber,
-                    cur.settings.stripDiacriticsForSpeech
-                  );
-                  if (s.length > 0) {
-                    ttsController?.setSentences(s, false);
-                    set((prev) => ({
-                      playback: { ...prev.playback, sentences: s },
-                    }));
-                  }
-                }
-              }
             },
             onStatusChange: (status) => {
               set((prev) => ({
@@ -2515,13 +2669,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const page = book.pages.find((p) => p.pageNumber === pageNumber);
       if (!page) return;
 
+      const cachedImgUrl =
+        options?.cropImageDataUrl ||
+        (await getPersistedPageImageDataUrl(bookId, pageNumber, "orig").catch(
+          () => undefined
+        ));
+
       const shouldRunDirect =
-        (book.sourceType === "image" && Boolean(page.imageDataUrl)) ||
+        (book.sourceType === "image" && Boolean(cachedImgUrl || book.coverDataUrl)) ||
         Boolean(options?.cropImageDataUrl) ||
         Boolean(options?.engine);
 
       if (shouldRunDirect) {
-        let imgUrl = options?.cropImageDataUrl || page.imageDataUrl;
+        let imgUrl = cachedImgUrl || (book.sourceType === "image" ? book.coverDataUrl : undefined);
         if (!imgUrl && book.sourceType === "pdf") {
           const sched = ocrSchedulers.get(bookId);
           if (sched) {

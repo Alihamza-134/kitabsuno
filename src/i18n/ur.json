@@ -232,7 +232,7 @@
   "backupImported": "بیک اپ سے {count} کتابیں بحال ہو گئیں",
   "privacyPolicy": "رازداری کی پالیسی",
   "termsOfUse": "استعمال کی شرائط",
-  "appVersionLabel": "ورژن 2.1.24 · مکمل آف لائن",
+  "appVersionLabel": "ورژن {version} · مکمل آف لائن",
   "wordPronunciationSaved": "تلفظ لغت میں محفوظ ہو گیا",
   "highlightSaved": "ہائی لائٹ محفوظ ہو گئی",
   "noteSaved": "نوٹ محفوظ ہو گیا",
@@ -343,5 +343,16 @@
   "ocrSelfTestSummary": "اوسط CER {cer}% · اوسط WER {wer}% · واٹر مارک صفائی: {wm}",
   "ocrLowQualityTextHidden": "غلط الفاظ پڑھنے یا سننے سے بچانے کے لیے کم معیار والا OCR متن چھپایا گیا ہے۔",
   "ocrShowRawDraft": "خام مسودہ دیکھیں",
-  "ocrHideRawDraft": "خام مسودہ چھپائیں"
+  "ocrHideRawDraft": "خام مسودہ چھپائیں",
+  "pressBackAgainToExit": "باہر نکلنے کے لیے دوبارہ بیک دبائیں",
+  "readingPageProgress": "صفحہ {page} پڑھا جا رہا ہے...",
+  "ttsWaitingForOcr": "صفحہ {page} پڑھا جا رہا ہے... متن تیار ہوتے ہی آڈیو خودکار شروع ہو جائے گی۔",
+  "ocrIncompleteBadge": "ممکنہ طور پر نامکمل ({coverage}%)",
+  "ocrDebugCoverage": "متن کی کوریج",
+  "ocrDebugDropped": "نشان زد / ہٹائے گئے حصے",
+  "ocrDebugSettings": "OCR ترتیبات",
+  "ocrDebugRetainedLowConf": "کم اعتماد والے الفاظ محفوظ رکھے گئے اور نشان زد ہیں",
+  "voiceInstallGuideTitle": "اعلیٰ معیار کی آف لائن اردو / عربی آوازیں انسٹال کرنے کا طریقہ",
+  "voiceInstallGuideBody": "اینڈرائیڈ ٹیکسٹ ٹو اسپیچ سیٹنگز -> Preferred engine -> Speech Services by Google -> Install voice data کھولیں اور اردو (پاکستان) اور عربی ڈاؤن لوڈ کریں۔",
+  "voiceOpenSettingsBtn": "اینڈرائیڈ TTS سیٹنگز کھولیں"
 }

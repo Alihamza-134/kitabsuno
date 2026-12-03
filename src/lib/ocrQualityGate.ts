@@ -563,3 +563,103 @@ export function scoreOcrQuality(
     failureReasons,
   };
 }
+
+export interface OcrCoverageEvaluation {
+  coverageRatio: number; // 0..1
+  expectedLineBands: number;
+  recognizedLines: number;
+  possiblyIncomplete: boolean;
+  missingRegions: Array<{ y0Pct: number; y1Pct: number }>;
+}
+
+/**
+ * Compares image pixel ink bands (`lineBands`) against recognized OCR blocks/lines
+ * to detect missing vertical regions (e.g. bottom half omitted by layout segmentation).
+ */
+export function evaluateOcrCoverage(input: {
+  lineBands: Array<{ y0: number; y1: number }>;
+  blocks: Array<{
+    bbox: { x0: number; y0: number; x1: number; y1: number };
+    lines?: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }>;
+  }>;
+  pageHeightPx: number;
+  text: string;
+}): OcrCoverageEvaluation {
+  const pageH = Math.max(1, input.pageHeightPx);
+  const bands = (input.lineBands || []).filter((b) => b.y1 > b.y0);
+  const expectedLineBands = bands.length;
+
+  const recognizedBoxes: Array<{ y0: number; y1: number }> = [];
+  for (const b of input.blocks || []) {
+    if (b.lines && b.lines.length > 0) {
+      for (const l of b.lines) {
+        if (l.text.trim()) recognizedBoxes.push({ y0: l.bbox.y0, y1: l.bbox.y1 });
+      }
+    } else {
+      recognizedBoxes.push({ y0: b.bbox.y0, y1: b.bbox.y1 });
+    }
+  }
+  const recognizedLines = Math.max(
+    recognizedBoxes.length,
+    (input.text || "").split("\n").filter((l) => l.trim().length > 0).length
+  );
+
+  if (expectedLineBands === 0) {
+    return {
+      coverageRatio: recognizedLines > 0 ? 1 : 0,
+      expectedLineBands: 0,
+      recognizedLines,
+      possiblyIncomplete: false,
+      missingRegions: [],
+    };
+  }
+
+  let matchedBands = 0;
+  const missingBands: Array<{ y0Pct: number; y1Pct: number }> = [];
+
+  for (const band of bands) {
+    const normY0 = Math.max(0, Math.min(1, band.y0 / pageH));
+    const normY1 = Math.max(normY0, Math.min(1, band.y1 / pageH));
+    const pad = 0.015;
+    const hit = recognizedBoxes.some(
+      (rb) => Math.min(normY1 + pad, rb.y1) > Math.max(normY0 - pad, rb.y0)
+    );
+    if (hit) {
+      matchedBands++;
+    } else {
+      missingBands.push({
+        y0Pct: Number((normY0 * 100).toFixed(1)),
+        y1Pct: Number((normY1 * 100).toFixed(1)),
+      });
+    }
+  }
+
+  const bandMatchRatio = matchedBands / expectedLineBands;
+  const lineCountRatio = Math.min(1, recognizedLines / expectedLineBands);
+  const coverageRatio = Number(
+    Math.max(bandMatchRatio, Math.min(1, (bandMatchRatio * 0.65) + (lineCountRatio * 0.35))).toFixed(3)
+  );
+
+  // Merge adjacent missing bands into contiguous vertical regions
+  const missingRegions: Array<{ y0Pct: number; y1Pct: number }> = [];
+  for (const m of missingBands) {
+    const prev = missingRegions[missingRegions.length - 1];
+    if (prev && m.y0Pct - prev.y1Pct <= 4.5) {
+      prev.y1Pct = Math.max(prev.y1Pct, m.y1Pct);
+    } else {
+      missingRegions.push({ ...m });
+    }
+  }
+
+  const possiblyIncomplete =
+    (expectedLineBands >= 5 && coverageRatio < 0.68) ||
+    (expectedLineBands >= 8 && recognizedLines < expectedLineBands * 0.52);
+
+  return {
+    coverageRatio,
+    expectedLineBands,
+    recognizedLines,
+    possiblyIncomplete,
+    missingRegions,
+  };
+}

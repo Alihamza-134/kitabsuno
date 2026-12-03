@@ -232,7 +232,7 @@
   "backupImported": "Imported {count} books from backup",
   "privacyPolicy": "Privacy Policy",
   "termsOfUse": "Terms of Use",
-  "appVersionLabel": "Version 2.1.24 · 100% Offline",
+  "appVersionLabel": "Version {version} · 100% Offline",
   "wordPronunciationSaved": "Saved to pronunciation dictionary",
   "highlightSaved": "Highlight saved",
   "noteSaved": "Note saved",
@@ -343,5 +343,16 @@
   "ocrSelfTestSummary": "Avg CER {cer}% · Avg WER {wer}% · Watermark clean: {wm}",
   "ocrLowQualityTextHidden": "Low-quality OCR output is hidden so garbled text is never shown or read aloud.",
   "ocrShowRawDraft": "Preview raw draft",
-  "ocrHideRawDraft": "Hide raw draft"
+  "ocrHideRawDraft": "Hide raw draft",
+  "pressBackAgainToExit": "Press back again to exit",
+  "readingPageProgress": "Reading page {page}...",
+  "ttsWaitingForOcr": "Reading page {page}... Audio will start automatically once text is ready.",
+  "ocrIncompleteBadge": "Possibly incomplete ({coverage}%)",
+  "ocrDebugCoverage": "Text Coverage",
+  "ocrDebugDropped": "Dropped / Flagged Items",
+  "ocrDebugSettings": "OCR Settings",
+  "ocrDebugRetainedLowConf": "Low-confidence words kept & underlined (never deleted)",
+  "voiceInstallGuideTitle": "How to install high-quality offline Urdu / Arabic voices",
+  "voiceInstallGuideBody": "Open Android Text-to-Speech settings -> Preferred engine -> Speech Services by Google -> Install voice data -> download Urdu (Pakistan) & Arabic.",
+  "voiceOpenSettingsBtn": "Open Android TTS Settings"
 }

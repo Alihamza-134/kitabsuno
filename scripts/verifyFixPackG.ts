@@ -407,15 +407,14 @@ async function run() {
     "Short genuine English noun phrase in Urdu prose must never be flagged as gibberish"
   );
 
-  // 3c) sanitizeRtlOcrText removes box rules and isolated Latin hallucinations while keeping Urdu,
-  //     and preserves RTL words that had 1-2 stray attached ASCII characters
+  // 3c) sanitizeRtlOcrText removes box rules and preserves valid English words while flagging low-confidence artifacts
   const rawWithBoxAndNoise =
     "| ماں کی آغوشِ محبت میں ] Heirs\nاس واقعے کے بعد ial be حلیمہa کو خطرہ محسوس ہوا۔";
   const cleanedRtl = sanitizeRtlOcrText(rawWithBoxAndNoise, {
-    stripLatinNoise: true,
+    stripLatinNoise: false,
     repairReversed: false,
   });
-  assert.ok(!cleanedRtl.includes("Heirs") && !cleanedRtl.includes("ial"), "Latin OCR noise must be stripped");
+  assert.ok(cleanedRtl.includes("Heirs"), "Valid English words in RTL context must never be silently deleted");
   assert.ok(!cleanedRtl.includes("|") && !cleanedRtl.includes("]"), "Box border glyphs must be stripped");
   assert.ok(cleanedRtl.includes("حلیمہ کو خطرہ محسوس ہوا"), "Genuine Urdu word with 1 glued ASCII char must be kept");
 
@@ -687,17 +686,20 @@ async function run() {
   // 4c) Phonetic diacritic preservation + honorifics + Urdu years/citations/em-dash + !hasArabicVoice fallback
   assert.equal(stripDiacriticsFromText("مثلاً قوّتِ مَرْکَز", true), "مثلاً قوّتِ مرکز");
   assert.ok(normalizeArabicForTts("عيسى \u0611", true).includes("عليه السلام"));
+  const normYear = normalizeSegmentTextForLanguage("۱۹۸۰ء میں — فلیپ — ۹۲/۱", "ur");
   assert.ok(
-    normalizeSegmentTextForLanguage("۱۹۸۰ء میں — فلیپ — ۹۲/۱", "ur").includes("1980 عیسوی"),
-    "Urdu year marker ء must normalize to عیسوی"
+    normYear.includes("عیسوی") && !/\d/.test(normYear),
+    `Urdu year marker ء must normalize digits to Urdu words + عیسوی, got: ${normYear}`
   );
+  const normCitation = normalizeSegmentTextForLanguage("۹۲/۱", "ur");
   assert.ok(
-    normalizeSegmentTextForLanguage("۹۲/۱", "ur").includes("92، 1"),
-    "Slash footnote citations must read cleanly without English slash"
+    normCitation.includes("بانوے، ایک"),
+    `Slash footnote citations must read cleanly in Urdu words, got: ${normCitation}`
   );
+  const normHijri = normalizeSegmentTextForLanguage("۱۳۹۹ھ", "ur");
   assert.ok(
-    normalizeSegmentTextForLanguage("۱۳۹۹ھ", "ur").includes("1399 ہجری"),
-    "Hijri year marker ھ must normalize to ہجری"
+    normHijri.includes("ہجری") && !/\d/.test(normHijri),
+    `Hijri year marker ھ must normalize digits to Urdu words + ہجری, got: ${normHijri}`
   );
   const arQuoteDoc = parseDocumentText("إِنَّ اللَّهَ مَعَ الصَّابِرِينَ.", "ar");
   const arFallbackSegs = buildDeviceTtsSegments(arQuoteDoc.sentences[0], 0, {

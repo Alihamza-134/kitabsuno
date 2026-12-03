@@ -98,6 +98,15 @@ export interface OcrWordBox {
   topPct: number;
   widthPct: number;
   heightPct: number;
+  confidence?: number;
+  lowConfidence?: boolean;
+}
+
+export interface OcrFlaggedItem {
+  stage?: string;
+  text: string;
+  reason: string;
+  retained: boolean;
 }
 
 export interface OcrDiagnostics {
@@ -120,6 +129,15 @@ export interface OcrDiagnostics {
   watermarkMasked: boolean;
   maskedBands?: OcrMaskedBand[];
   skippedLines?: string[];
+  droppedOrFlaggedItems?: OcrFlaggedItem[];
+  coverageRatio?: number;
+  expectedLineBands?: number;
+  recognizedLines?: number;
+  possiblyIncomplete?: boolean;
+  psm?: number;
+  preprocessScale?: number;
+  enhanceMode?: string;
+  workerSlots?: number;
   rawOcrText?: string;
   finalText?: string;
   elapsedMs?: number;

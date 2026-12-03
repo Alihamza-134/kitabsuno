@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, Crop, RotateCw, RotateCcw, X } from "lucide-react";
 import type { UiLanguage } from "../types/book";
 import { t } from "../lib/i18n";
+import { useRegisterBackDismiss } from "../lib/backNavigation";
 
 interface CropBox {
   x: number; // 0..1 normalized
@@ -31,6 +32,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  useRegisterBackDismiss(isOpen, onCancel);
   const [rotation, setRotation] = useState(0);
   const [rotatedDataUrl, setRotatedDataUrl] = useState(imageDataUrl);
   const [crop, setCrop] = useState<CropBox>({ x: 0.04, y: 0.04, w: 0.92, h: 0.92 });

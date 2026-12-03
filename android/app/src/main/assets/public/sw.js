@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "cc24ba16414de7c7fa3e2c9510d915a5"
   }, {
     "url": "index.html",
-    "revision": "d0a9f8cbf5c58f56011cb0402b7a0c08"
+    "revision": "71f101e51f2063fea95d613d8e7a9107"
   }, {
     "url": "icon.svg",
     "revision": "dd59ad80e22f058b279c50bd072ed6e4"
@@ -179,13 +179,22 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/src-Bx_ykhIx.js",
+    "url": "assets/web-D4njPWXN.js",
+    "revision": null
+  }, {
+    "url": "assets/src-BnpN0GIk.js",
+    "revision": null
+  }, {
+    "url": "assets/pdf.worker.min-UqOn5EDC.js",
     "revision": null
   }, {
     "url": "assets/pdf.worker.min-CIqJB0yW.mjs",
     "revision": null
   }, {
     "url": "assets/ocrPreprocess.worker-Dby2YxM3.js",
+    "revision": null
+  }, {
+    "url": "assets/ocrPreprocess.worker-4x9ho87K.js",
     "revision": null
   }, {
     "url": "assets/inter-vietnamese-700-normal-DlLaEgI2.woff2",
@@ -356,10 +365,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/inter-cyrillic-400-normal-HOLc17fK.woff",
     "revision": null
   }, {
-    "url": "assets/index-zC4Yv3eI.js",
+    "url": "assets/index-rt0dQvUL.css",
     "revision": null
   }, {
-    "url": "assets/index-BiDF1uOb.css",
+    "url": "assets/index-6rkIlBUf.js",
     "revision": null
   }, {
     "url": "assets/aistudio/page26_50f7e17a.png",

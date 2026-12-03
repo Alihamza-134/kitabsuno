@@ -8,7 +8,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { Book, OcrMaskedBand, OcrWordBox } from "../types/book";
+import type {
+  BookSourceType,
+  OcrMaskedBand,
+  OcrWordBox,
+  SourceUriAccess,
+} from "../types/book";
 import { useAppStore } from "../store/useAppStore";
 import { t } from "../i18n";
 import {
@@ -24,15 +29,22 @@ import {
   withTimeout,
   type ManagedPdfDocument,
 } from "../lib/pdfConfig";
+import {
+  getCachedPageEntry,
+  getPersistedPageImageObjectUrl,
+  putMemoryPageImageBlob,
+  viewerProfiler,
+} from "../lib/pageImageCache";
 
-interface OriginalPageViewerProps {
-  book?: Book;
+export interface OriginalPageViewerProps {
   bookId: string;
-  hasStoredPdfBlob?: boolean;
+  bookTitle?: string;
+  sourceType: BookSourceType;
+  sourceUri?: string;
+  sourceUriAccess?: SourceUriAccess;
   hasFolderOriginal?: boolean;
   originalExt?: string;
   pageNumber: number;
-  imageDataUrl?: string;
   isScanned?: boolean;
   ocrWordBoxes?: OcrWordBox[];
   maskedBands?: OcrMaskedBand[];
@@ -44,14 +56,22 @@ interface OriginalPageViewerProps {
 
 type TextBox = HighlightTextBox;
 
-export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
-  book,
+async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  if (typeof canvas.toBlob !== "function") return null;
+  return await new Promise<Blob | null>((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.9);
+  });
+}
+
+const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
   bookId,
-  hasStoredPdfBlob,
+  bookTitle,
+  sourceType,
+  sourceUri,
+  sourceUriAccess,
   hasFolderOriginal,
   originalExt,
   pageNumber,
-  imageDataUrl,
   isScanned,
   ocrWordBoxes,
   maskedBands,
@@ -60,6 +80,8 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   activeSentenceText,
   activeWordText,
 }) => {
+  viewerProfiler.recordOriginalRender();
+
   const uiLang = useAppStore((s) => s.settings.uiLanguage);
   const relinkBookFile = useAppStore((s) => s.relinkBookFile);
   const retryBookPreview = useAppStore((s) => s.retryBookPreview);
@@ -69,10 +91,13 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
+  const paintedPageKeyRef = useRef<string>("");
+  const lastImageSrcRef = useRef<string | null>(null);
   const renderSeqRef = useRef(0);
 
   const [zoom, setZoom] = useState(1);
   const [containerWidth, setContainerWidth] = useState(0);
+  const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
   const [isRendering, setIsRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -88,8 +113,8 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
       if (w > 0) {
         if (timer !== null) window.clearTimeout(timer);
         timer = window.setTimeout(() => {
-          setContainerWidth((prev) => (Math.abs(prev - w) > 12 ? w : prev));
-        }, 140);
+          setContainerWidth((prev) => (Math.abs(prev - w) > 16 ? w : prev));
+        }, 160);
       }
     });
     ro.observe(el);
@@ -110,29 +135,174 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
     };
   }, [bookId]);
 
+  // Image books: load stable ObjectURL from rebuildable cache
   useEffect(() => {
-    const hasExternalSource = Boolean(
-      book?.sourceUri && book.sourceUriAccess !== "missing"
-    );
-    const isPdfSource = !book || book.sourceType === "pdf";
-    const hasAnySource =
-      Boolean(hasStoredPdfBlob) ||
-      Boolean(hasFolderOriginal) ||
-      hasExternalSource ||
-      isPdfSource;
-
-    if (imageDataUrl || !hasAnySource) {
+    if (sourceType !== "image") {
+      if (lastImageSrcRef.current !== null) {
+        lastImageSrcRef.current = null;
+        setImageObjectUrl(null);
+      }
       return;
     }
+
+    let cancelled = false;
+    setRenderError(null);
+    const immediate = getCachedPageEntry(bookId, pageNumber, "orig")?.objectUrl;
+    if (immediate) {
+      if (lastImageSrcRef.current !== immediate) {
+        lastImageSrcRef.current = immediate;
+        viewerProfiler.recordSrcChange();
+        setImageObjectUrl(immediate);
+      }
+      setIsRendering(false);
+      return;
+    }
+
+    setIsRendering(true);
+    void getPersistedPageImageObjectUrl(bookId, pageNumber, "orig").then((url) => {
+      if (cancelled) return;
+      if (url) {
+        if (lastImageSrcRef.current !== url) {
+          lastImageSrcRef.current = url;
+          viewerProfiler.recordSrcChange();
+          setImageObjectUrl(url);
+        }
+        setIsRendering(false);
+      } else {
+        setIsRendering(false);
+        setRenderError(
+          "Cached page image was cleared. Tap Retry or re-import the photo."
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId, pageNumber, sourceType, retryNonce]);
+
+  // PDF books: progressive canvas paint backed by ObjectURL LRU cache so page re-visits & OCR updates never flash
+  useEffect(() => {
+    if (sourceType === "image") return;
+    const hasExternalSource = Boolean(
+      sourceUri && sourceUriAccess !== "missing"
+    );
+    const hasAnySource =
+      sourceType === "pdf" || Boolean(hasFolderOriginal) || hasExternalSource;
+    if (!hasAnySource) return;
+
+    const scaleBucket = String(Math.round(zoom * 100));
+    const pageIdentity = `${bookId}:${pageNumber}:${scaleBucket}`;
+    const alreadyPaintedSamePage =
+      paintedPageKeyRef.current.startsWith(`${bookId}:${pageNumber}:`);
 
     const mySeq = ++renderSeqRef.current;
     let cancelled = false;
     let activeRenderTask: pdfjsLib.RenderTask | null = null;
 
     const renderPage = async () => {
-      setIsRendering(true);
+      const canvas = canvasRef.current;
+      const container = containerRef.current;
+
+      // Fast path: paint cached high-res bitmap immediately with zero white flash
+      const cached = getCachedPageEntry(bookId, pageNumber, scaleBucket);
+      if (cached && canvas && container) {
+        const img = new Image();
+        const painted = await new Promise<boolean>((resolve) => {
+          img.onload = () => {
+            if (cancelled || mySeq !== renderSeqRef.current) {
+              resolve(false);
+              return;
+            }
+            const measuredWidth = containerWidth || container.clientWidth || 640;
+            const displayW = Math.round(Math.max(280, measuredWidth - 2) * zoom);
+            const aspect =
+              img.naturalHeight / Math.max(1, img.naturalWidth);
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            canvas.style.width = `${displayW}px`;
+            canvas.style.height = `${Math.round(displayW * aspect)}px`;
+            const ctx = canvas.getContext("2d", { alpha: false });
+            if (ctx) {
+              ctx.fillStyle = "#FFFFFF";
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0);
+            }
+            paintedPageKeyRef.current = pageIdentity;
+            viewerProfiler.recordCanvasRedraw();
+            setIsRendering(false);
+            resolve(true);
+          };
+          img.onerror = () => resolve(false);
+          img.src = cached.objectUrl;
+        });
+
+        if (painted && !cancelled && mySeq === renderSeqRef.current) {
+          // Ensure text overlay boxes exist if native PDF
+          if (!isScanned) {
+            try {
+              if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
+                const loaded = await openPdfForBook(
+                  { id: bookId, sourceUri, sourceUriAccess, originalExt } as never,
+                  originalExt || "pdf"
+                );
+                if (loaded && !cancelled) {
+                  managedPdfRef.current = loaded;
+                  loadedBookIdRef.current = bookId;
+                }
+              }
+              const pdf = managedPdfRef.current?.pdf;
+              if (pdf && !cancelled && mySeq === renderSeqRef.current) {
+                const p = await pdf.getPage(pageNumber);
+                try {
+                  const baseVp = p.getViewport({ scale: 1.0 });
+                  const measuredW = containerWidth || container.clientWidth || 640;
+                  const cssScale =
+                    (Math.max(280, measuredW - 2) / Math.max(1, baseVp.width)) * zoom;
+                  const displayVp = p.getViewport({ scale: cssScale });
+                  const textContent = await p.getTextContent();
+                  const boxes: TextBox[] = [];
+                  for (const item of textContent.items) {
+                    if (!("str" in item) || !item.str.trim()) continue;
+                    const tx = pdfjsLib.Util.transform(
+                      displayVp.transform,
+                      item.transform
+                    );
+                    const fontHeight =
+                      Math.hypot(tx[2], tx[3]) || item.height * cssScale || 12;
+                    const itemWidth = Math.max(6, (item.width || 10) * cssScale);
+                    const left = tx[4];
+                    const top = tx[5] - fontHeight * 0.85;
+                    boxes.push({
+                      str: item.str.trim(),
+                      leftPct: (left / displayVp.width) * 100,
+                      topPct: (top / displayVp.height) * 100,
+                      widthPct: (itemWidth / displayVp.width) * 100,
+                      heightPct: ((fontHeight * 1.15) / displayVp.height) * 100,
+                    });
+                  }
+                  if (!cancelled && mySeq === renderSeqRef.current) {
+                    setTextBoxes(boxes);
+                  }
+                } finally {
+                  p.cleanup();
+                }
+              }
+            } catch {
+              // Non-fatal text-box overlay hydration failure
+            }
+          }
+          return;
+        }
+      }
+
+      if (!alreadyPaintedSamePage) {
+        setIsRendering(true);
+      }
       setRenderError(null);
-      setTextBoxes([]);
+      if (!alreadyPaintedSamePage) {
+        setTextBoxes([]);
+      }
 
       let activePage: pdfjsLib.PDFPageProxy | null = null;
       let stage1Canvas: HTMLCanvasElement | null = null;
@@ -145,7 +315,10 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
             managedPdfRef.current = null;
           }
           const loaded = await withTimeout(
-            openPdfForBook(book || bookId, originalExt || "pdf"),
+            openPdfForBook(
+              { id: bookId, sourceUri, sourceUriAccess, originalExt } as never,
+              originalExt || "pdf"
+            ),
             PDF_OPEN_TIMEOUT_MS,
             "open original PDF"
           );
@@ -159,7 +332,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
             setRenderError(msg);
             logImportError({
               bookId,
-              title: book?.title || bookId,
+              title: bookTitle || bookId,
               step: "viewer_open_pdf",
               message: msg,
             });
@@ -180,55 +353,59 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         activePage = page;
         if (cancelled || mySeq !== renderSeqRef.current) return;
 
-        const canvas = canvasRef.current;
-        const container = containerRef.current;
-        if (!canvas || !container) return;
+        const targetCanvas = canvasRef.current;
+        const targetContainer = containerRef.current;
+        if (!targetCanvas || !targetContainer) return;
 
         const baseViewport = page.getViewport({ scale: 1.0 });
-        const measuredWidth = containerWidth || container.clientWidth || 640;
+        const measuredWidth =
+          containerWidth || targetContainer.clientWidth || 640;
         const availableWidth = Math.max(280, measuredWidth - 2);
         const cssScale =
           (availableWidth / Math.max(1, baseViewport.width)) * zoom;
         const displayViewport = page.getViewport({ scale: cssScale });
 
-        // Stage 1: Fast low-res immediate paint so Page 1 / page turns appear cleanly under 1s
+        // Stage 1: Fast low-res immediate paint when changing pages
         const fastScale = Math.min(cssScale, 0.55);
-        const fastViewport = page.getViewport({ scale: fastScale });
-        stage1Canvas = document.createElement("canvas");
-        stage1Canvas.width = Math.max(1, Math.round(fastViewport.width));
-        stage1Canvas.height = Math.max(1, Math.round(fastViewport.height));
-        const s1Ctx = stage1Canvas.getContext("2d", { alpha: false });
-        if (s1Ctx) {
-          s1Ctx.fillStyle = "#FFFFFF";
-          s1Ctx.fillRect(0, 0, stage1Canvas.width, stage1Canvas.height);
-          activeRenderTask = page.render({
-            canvasContext: s1Ctx,
-            viewport: fastViewport,
-            canvas: stage1Canvas,
-            background: "#FFFFFF",
-          });
-          await withTimeout(
-            activeRenderTask.promise,
-            PDF_PAGE_OP_TIMEOUT_MS,
-            `fast preview page ${pageNumber}`
-          );
-          if (cancelled || mySeq !== renderSeqRef.current) return;
+        if (!alreadyPaintedSamePage) {
+          const fastViewport = page.getViewport({ scale: fastScale });
+          stage1Canvas = document.createElement("canvas");
+          stage1Canvas.width = Math.max(1, Math.round(fastViewport.width));
+          stage1Canvas.height = Math.max(1, Math.round(fastViewport.height));
+          const s1Ctx = stage1Canvas.getContext("2d", { alpha: false });
+          if (s1Ctx) {
+            s1Ctx.fillStyle = "#FFFFFF";
+            s1Ctx.fillRect(0, 0, stage1Canvas.width, stage1Canvas.height);
+            activeRenderTask = page.render({
+              canvasContext: s1Ctx,
+              viewport: fastViewport,
+              canvas: stage1Canvas,
+              background: "#FFFFFF",
+            });
+            await withTimeout(
+              activeRenderTask.promise,
+              PDF_PAGE_OP_TIMEOUT_MS,
+              `fast preview page ${pageNumber}`
+            );
+            if (cancelled || mySeq !== renderSeqRef.current) return;
 
-          canvas.width = stage1Canvas.width;
-          canvas.height = stage1Canvas.height;
-          canvas.style.width = `${Math.round(displayViewport.width)}px`;
-          canvas.style.height = `${Math.round(displayViewport.height)}px`;
-          const vCtx1 = canvas.getContext("2d", { alpha: false });
-          if (vCtx1) {
-            vCtx1.fillStyle = "#FFFFFF";
-            vCtx1.fillRect(0, 0, canvas.width, canvas.height);
-            vCtx1.drawImage(stage1Canvas, 0, 0);
+            targetCanvas.width = stage1Canvas.width;
+            targetCanvas.height = stage1Canvas.height;
+            targetCanvas.style.width = `${Math.round(displayViewport.width)}px`;
+            targetCanvas.style.height = `${Math.round(displayViewport.height)}px`;
+            const vCtx1 = targetCanvas.getContext("2d", { alpha: false });
+            if (vCtx1) {
+              vCtx1.fillStyle = "#FFFFFF";
+              vCtx1.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+              vCtx1.drawImage(stage1Canvas, 0, 0);
+            }
+            paintedPageKeyRef.current = pageIdentity;
+            viewerProfiler.recordCanvasRedraw();
+            setIsRendering(false);
           }
-          // Preview is now visible — hide spinner immediately before sharpening
-          setIsRendering(false);
+          stage1Canvas.width = 0;
+          stage1Canvas.height = 0;
         }
-        stage1Canvas.width = 0;
-        stage1Canvas.height = 0;
 
         // Stage 2: Crisp DPR upgrade in background
         const desiredDpr = Math.min(2.0, window.devicePixelRatio || 1.5);
@@ -254,7 +431,11 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           );
         }
 
-        if (effectiveScale > fastScale * 1.15 && !cancelled && mySeq === renderSeqRef.current) {
+        if (
+          (alreadyPaintedSamePage || effectiveScale > fastScale * 1.15) &&
+          !cancelled &&
+          mySeq === renderSeqRef.current
+        ) {
           const renderViewport = page.getViewport({ scale: effectiveScale });
           offscreen = document.createElement("canvas");
           offscreen.width = Math.max(1, Math.round(renderViewport.width));
@@ -278,16 +459,27 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
 
             if (cancelled || mySeq !== renderSeqRef.current) return;
 
-            canvas.width = offscreen.width;
-            canvas.height = offscreen.height;
-            canvas.style.width = `${Math.round(displayViewport.width)}px`;
-            canvas.style.height = `${Math.round(displayViewport.height)}px`;
+            targetCanvas.width = offscreen.width;
+            targetCanvas.height = offscreen.height;
+            targetCanvas.style.width = `${Math.round(displayViewport.width)}px`;
+            targetCanvas.style.height = `${Math.round(displayViewport.height)}px`;
 
-            const visibleCtx = canvas.getContext("2d", { alpha: false });
+            const visibleCtx = targetCanvas.getContext("2d", { alpha: false });
             if (visibleCtx) {
               visibleCtx.fillStyle = "#FFFFFF";
-              visibleCtx.fillRect(0, 0, canvas.width, canvas.height);
+              visibleCtx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
               visibleCtx.drawImage(offscreen, 0, 0);
+            }
+            paintedPageKeyRef.current = pageIdentity;
+            viewerProfiler.recordCanvasRedraw();
+
+            // Cache rendered bitmap into bounded ObjectURL LRU for instant blink-free revisit
+            const blob = await canvasToBlob(offscreen);
+            if (blob && !cancelled) {
+              putMemoryPageImageBlob(bookId, pageNumber, blob, scaleBucket, {
+                width: offscreen.width,
+                height: offscreen.height,
+              });
             }
           }
         }
@@ -325,12 +517,13 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         }
       } catch (err) {
         if (cancelled || mySeq !== renderSeqRef.current) return;
-        const msg = err instanceof Error ? err.message : "Could not render PDF page.";
+        const msg =
+          err instanceof Error ? err.message : "Could not render PDF page.";
         if (!msg.toLowerCase().includes("cancel")) {
           setRenderError(msg);
           logImportError({
             bookId,
-            title: `${book?.title || bookId} (p.${pageNumber})`,
+            title: `${bookTitle || bookId} (p.${pageNumber})`,
             step: "viewer_render_page",
             message: msg,
           });
@@ -361,15 +554,16 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         // Ignore
       }
     };
+    // Deliberately exclude isScanned/ocrWordBoxes/book object so background OCR never flashes preview
   }, [
-    book,
     bookId,
-    hasStoredPdfBlob,
+    bookTitle,
+    sourceType,
+    sourceUri,
+    sourceUriAccess,
     hasFolderOriginal,
     originalExt,
     pageNumber,
-    imageDataUrl,
-    isScanned,
     zoom,
     containerWidth,
     retryNonce,
@@ -395,6 +589,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   }, [isScanned, textBoxes, ocrWordBoxes, activeSentenceText, activeWordText]);
 
   const handleRetryClick = () => {
+    paintedPageKeyRef.current = "";
     setRenderError(null);
     if (managedPdfRef.current) {
       void managedPdfRef.current.destroy().catch(() => {});
@@ -486,7 +681,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           </div>
         )}
 
-        {book?.sourceUriAccess === "missing" ? (
+        {sourceUriAccess === "missing" ? (
           <div className="p-8 text-center space-y-3 bg-white">
             <p className="text-sm text-slate-700 font-medium">
               {t(uiLang, "linkedFileMissingBadge")}
@@ -514,9 +709,9 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           </div>
         ) : (
           <div className="relative inline-block min-w-full bg-white">
-            {imageDataUrl ? (
+            {sourceType === "image" && imageObjectUrl ? (
               <img
-                src={imageDataUrl}
+                src={imageObjectUrl}
                 alt={`Original page ${pageNumber}`}
                 referrerPolicy="no-referrer"
                 style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: "none" }}
@@ -576,3 +771,5 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
     </div>
   );
 };
+
+export const OriginalPageViewer = React.memo(OriginalPageViewerInner);

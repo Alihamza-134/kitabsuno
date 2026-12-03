@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { X } from "lucide-react";
+import { useRegisterBackDismiss } from "../lib/backNavigation";
 
 interface BottomSheetProps {
   isOpen: boolean;
@@ -18,6 +19,8 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   children,
   maxHeightClass = "max-h-[86dvh]",
 }) => {
+  useRegisterBackDismiss(isOpen, onClose);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {

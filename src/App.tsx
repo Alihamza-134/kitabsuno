@@ -22,6 +22,14 @@ import { OcrManagerScreen } from "./screens/OcrManagerScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { t } from "./i18n";
 import { formatBytes, triggerHaptic } from "./lib/rtl";
+import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
+import {
+  buildAppRouteHash,
+  executeBackNavigation,
+  minimizeApplication,
+} from "./lib/backNavigation";
+import { refreshRuntimeAppInfo } from "./lib/appVersion";
 
 interface IncomingAndroidFilePayload {
   name: string;
@@ -86,22 +94,92 @@ export default function App() {
 
   useEffect(() => {
     void initApp();
+    void refreshRuntimeAppInfo();
   }, [initApp]);
 
-  // Sync browser back/forward navigation on legal routes
+  // Keep URL hash aligned with active tab / sub-screen (preserving legal path routes)
   useEffect(() => {
+    if (typeof window === "undefined" || legalRoute) return;
+    const nextHash = buildAppRouteHash(activeTab, subScreen);
+    if (window.location.hash !== nextHash) {
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}${nextHash}`
+        );
+      } catch {
+        window.location.hash = nextHash;
+      }
+    }
+  }, [activeTab, subScreen, legalRoute]);
+
+  // Sync Capacitor Android hardware back button & browser popstate
+  useEffect(() => {
+    const runBack = () => {
+      const s = useAppStore.getState();
+      executeBackNavigation(
+        {
+          hasCropPrompt: Boolean(s.cropPrompt),
+          hasPasswordPrompt: Boolean(s.passwordPrompt),
+          hasDuplicatePrompt: Boolean(s.duplicatePrompt),
+          hasDeletePrompt: Boolean(s.deletePrompt),
+          hasRestoreSummary: Boolean(s.restoreSummary),
+          addSheetOpen: s.addSheetOpen,
+          hasLegalRoute: Boolean(s.legalRoute),
+          hasSubScreen: Boolean(s.subScreen),
+          activeTab: s.activeTab,
+        },
+        {
+          cancelCropPrompt: s.cancelCropPrompt,
+          cancelPasswordPrompt: s.cancelPasswordPrompt,
+          cancelDuplicatePrompt: s.cancelDuplicatePrompt,
+          cancelDeletePrompt: s.cancelDeletePrompt,
+          dismissRestoreSummary: s.dismissRestoreSummary,
+          closeAddSheet: () => s.setAddSheetOpen(false),
+          closeLegalRoute: () => s.setLegalRoute(null),
+          popSubScreen: s.popSubScreen,
+          goToLibraryTab: () => s.setActiveTab("library"),
+          showExitPromptToast: () =>
+            s.showToast(t(s.settings.uiLanguage, "pressBackAgainToExit"), "info"),
+          minimizeApp: minimizeApplication,
+        }
+      );
+    };
+
     const onPopState = () => {
       const path = window.location.pathname.replace(/\/+$/, "");
       if (path === "/privacy" || path === "/privacy-policy") {
         setLegalRoute("privacy");
-      } else if (path === "/terms") {
+        return;
+      }
+      if (path === "/terms") {
         setLegalRoute("terms");
-      } else {
+        return;
+      }
+      if (useAppStore.getState().legalRoute) {
         setLegalRoute(null);
       }
     };
     window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener("backButton", () => {
+        runBack();
+      })
+        .then((handle) => {
+          listenerHandle = handle;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      if (listenerHandle) {
+        void listenerHandle.remove().catch(() => {});
+      }
+    };
   }, [setLegalRoute]);
 
   // Android "Open with / Share to KitabSuno" bridge

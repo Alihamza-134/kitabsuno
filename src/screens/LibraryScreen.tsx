@@ -22,6 +22,7 @@ import { BottomSheet } from "../components/BottomSheet";
 import { BrandMark } from "../components/BrandMark";
 import { t } from "../i18n";
 import { triggerHaptic } from "../lib/rtl";
+import { useRegisterBackDismiss } from "../lib/backNavigation";
 
 type FilterKey = "all" | "reading" | "finished" | "ur" | "en" | "scanned";
 type SortKey = "recent" | "title" | "progress" | "newest";
@@ -64,6 +65,9 @@ export const LibraryScreen: React.FC = () => {
   const longPressTimerRef = useRef<number | null>(null);
   const listTouchStartXRef = useRef<number | null>(null);
   const selectionMode = selectedIds.length > 0;
+
+  useRegisterBackDismiss(selectionMode, () => setSelectedIds([]));
+  useRegisterBackDismiss(Boolean(swipedBookId), () => setSwipedBookId(null));
 
   const continueBook = useMemo(() => {
     if (books.length === 0) return null;

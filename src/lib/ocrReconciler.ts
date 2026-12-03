@@ -121,7 +121,7 @@ export function cleanTesseractOcrText(
     langBundle === "eng"
       ? normalizeArabicPresentationForms(rawText)
       : sanitizeRtlOcrText(rawText, {
-          stripLatinNoise: isPureRtlBundle(langBundle),
+          stripLatinNoise: false,
           repairReversed: false,
         });
   const normalized = joinBrokenLines(sanitized);
@@ -140,13 +140,8 @@ export function cleanTesseractOcrText(
     })
     .filter((p) => {
       if (!p) return false;
-      const rtlLetters = (p.match(/[\u0600-\u06FF]/g) || []).length;
-      const totalLetters = (p.match(/\p{L}/gu) || []).length;
-      if (rtlLetters >= 3) {
-        return true;
-      }
-      if (isLikelyOcrGibberish(p)) return false;
-      return totalLetters >= 2 || /[\p{L}\p{N}]{2,}/u.test(p);
+      // Never silently drop paragraphs containing letters or digits; only drop pure punctuation/empty noise
+      return /[\p{L}\p{N}]/u.test(p);
     });
 }
 
@@ -584,8 +579,10 @@ export function extractWordBoxesFromBlocks(
         topPct: Number((w.bbox.y0 * 100).toFixed(2)),
         widthPct: Number(Math.max(0.4, (w.bbox.x1 - w.bbox.x0) * 100).toFixed(2)),
         heightPct: Number(Math.max(0.8, (w.bbox.y1 - w.bbox.y0) * 100).toFixed(2)),
+        confidence: Math.round(w.confidence),
+        lowConfidence: w.confidence < 45,
       });
-      if (boxes.length >= 1200) return boxes;
+      if (boxes.length >= 4000) return boxes;
     }
   }
   return boxes.length > 0 ? boxes : undefined;
@@ -683,18 +680,22 @@ function mergeMissingWordsOnLine(
     }
   }
 
-  // Rescue non-overlapping RTL words from alt line that base missed across all blocks
+  // Rescue non-overlapping words from alt line that base missed across all blocks
+  // Rule: never silently discard recognized words — keep low-confidence words instead of dropping
   for (let i = 0; i < altWords.length; i++) {
     if (usedAlt.has(i)) continue;
     const aw = altWords[i];
     const hasOverlap = allBaseWords.some((bw) => bboxOverlapRatio(bw.bbox, aw.bbox) >= 0.25);
     if (hasOverlap) continue;
     const awEval = scoreWordLanguageAlignment(aw.text, altBundle, aw.confidence);
-    const rtlLetters = (aw.text.match(/[\u0600-\u06FF]/g) || []).length;
-    if (rtlLetters >= 2 && awEval.score >= 16) {
+    const hasSpeakable = /[\p{L}\p{N}]/u.test(aw.text);
+    if (hasSpeakable && (awEval.score >= 5 || aw.text.trim().length >= 2)) {
       mergedBoxes.push({
         ...aw,
-        text: normalizeWordForScript(aw.text, awEval.script === "ar" ? "ar" : lineFallbackScript),
+        text: normalizeWordForScript(
+          aw.text,
+          awEval.script === "ar" ? "ar" : awEval.script === "en" ? "en" : lineFallbackScript
+        ),
       });
     }
   }
@@ -818,12 +819,8 @@ export function reconcileTwoPassParagraphs(
       (f) => lineVerticalOverlapRatio(f, aLine.bbox) >= 0.35
     );
     if (overlapWithExisting) continue;
-    const rtlLetters = (aLine.text.match(/[\u0600-\u06FF]/g) || []).length;
-    const totalLetters = (aLine.text.match(/\p{L}/gu) || []).length;
-    if (
-      rtlLetters >= 3 ||
-      (totalLetters >= 3 && aLine.confidence >= 15 && !isLikelyOcrGibberish(aLine.text))
-    ) {
+    const hasContent = /[\p{L}\p{N}]{1,}/u.test(aLine.text);
+    if (hasContent) {
       fusedLines.push({
         y0: aLine.bbox.y0,
         y1: aLine.bbox.y1,
@@ -873,10 +870,12 @@ export function reconcileTwoPassParagraphs(
         topPct: Number((w.bbox.y0 * 100).toFixed(2)),
         widthPct: Number(Math.max(0.4, (w.bbox.x1 - w.bbox.x0) * 100).toFixed(2)),
         heightPct: Number(Math.max(0.8, (w.bbox.y1 - w.bbox.y0) * 100).toFixed(2)),
+        confidence: Math.round(w.confidence),
+        lowConfidence: w.confidence < 45,
       });
-      if (allMergedBoxes.length >= 1200) break;
+      if (allMergedBoxes.length >= 4000) break;
     }
-    if (allMergedBoxes.length >= 1200) break;
+    if (allMergedBoxes.length >= 4000) break;
   }
 
   return {

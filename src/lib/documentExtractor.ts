@@ -9,7 +9,6 @@ import {
   withTimeout,
   PDF_PAGE_OP_TIMEOUT_MS,
 } from "./pdfConfig";
-import OcrPreprocessWorker from "./ocrPreprocess.worker?worker";
 import {
   preprocessRgbaForOcr,
   type PreprocessOcrOptions,
@@ -23,6 +22,7 @@ import type {
   OcrAttemptDiagnostic,
   OcrDiagnostics,
   OcrEngineId,
+  OcrFlaggedItem,
   OcrLanguageOverride,
 } from "../types/book";
 import {
@@ -36,10 +36,11 @@ import {
   normalizeArabicUrduVariants,
   repairReversedRtlLine,
   sanitizeRtlOcrText,
+  sanitizeRtlOcrTextWithReport,
   stripRepeatingHeadersFooters,
   stripWatermarksAndUrls,
 } from "./textProcessor";
-import { saveBookFileBlob } from "./storage";
+import { putPersistedPageImageDataUrl } from "./pageImageCache";
 import { applyLearnedOcrCorrections } from "./adaptiveLearning";
 import {
   checkExternalUriStatusNative,
@@ -56,6 +57,7 @@ import {
   type ImageScriptAnalysis,
 } from "./ocrImageAnalyzer";
 import {
+  evaluateOcrCoverage,
   partitionWatermarkAndUrlLines,
   scoreOcrQuality,
   type OcrQualityBreakdown,
@@ -124,19 +126,57 @@ export interface OcrApiResponse {
 
 
 
-const MAX_TESSERACT_WORKERS = 2;
-const tesseractWorkers = new Map<
-  TesseractLangBundle,
-  Promise<import("tesseract.js").Worker>
+export class OcrAbortedError extends Error {
+  constructor(message = "OCR job preempted") {
+    super(message);
+    this.name = "OcrAbortedError";
+  }
+}
+
+export function getOcrWorkerPoolSize(): number {
+  if (typeof navigator === "undefined") return 1;
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const cores = typeof nav.hardwareConcurrency === "number" ? nav.hardwareConcurrency : 4;
+  const mem = typeof nav.deviceMemory === "number" ? nav.deviceMemory : 4;
+  return mem >= 4 && cores >= 4 ? 2 : 1;
+}
+
+interface PooledTesseractWorker {
+  id: string;
+  bundle: TesseractLangBundle;
+  worker: import("tesseract.js").Worker;
+  busyJobId: string | null;
+  lastUsedAt: number;
+}
+
+const workerPool: PooledTesseractWorker[] = [];
+const activeOcrJobs = new Map<
+  string,
+  { abort: () => void; slot?: PooledTesseractWorker }
 >();
 
+export function abortOcrJob(jobId: string): boolean {
+  const entry = activeOcrJobs.get(jobId);
+  if (!entry) return false;
+  entry.abort();
+  if (entry.slot) {
+    const slot = entry.slot;
+    const idx = workerPool.indexOf(slot);
+    if (idx !== -1) workerPool.splice(idx, 1);
+    void slot.worker.terminate().catch(() => {});
+  }
+  activeOcrJobs.delete(jobId);
+  return true;
+}
+
 export async function terminateOnDeviceOcrWorkers(): Promise<void> {
-  const entries = Array.from(tesseractWorkers.values());
-  tesseractWorkers.clear();
-  for (const workerPromise of entries) {
+  for (const jobId of Array.from(activeOcrJobs.keys())) {
+    abortOcrJob(jobId);
+  }
+  const slots = workerPool.splice(0, workerPool.length);
+  for (const slot of slots) {
     try {
-      const worker = await workerPromise;
-      await worker.terminate();
+      await slot.worker.terminate();
     } catch {
       // Ignore cleanup errors
     }
@@ -152,55 +192,77 @@ function resolveTesseractLangBundle(
   return "urd";
 }
 
-/**
- * Resolves offline local Tesseract worker using bundled APK/PWA assets strictly.
- * Zero remote CDN requests are ever made at runtime.
- */
-async function getOnDeviceTesseractWorker(langBundle: TesseractLangBundle) {
-  const existing = tesseractWorkers.get(langBundle);
-  if (existing) {
-    tesseractWorkers.delete(langBundle);
-    tesseractWorkers.set(langBundle, existing);
-    return existing;
-  }
+async function createTesseractWorkerInstance(langBundle: TesseractLangBundle) {
+  const { createWorker, OEM } = await import("tesseract.js");
+  const baseUrl =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "";
+  return await createWorker(langBundle, OEM.LSTM_ONLY, {
+    workerPath: `${baseUrl}/tesseract/worker.min.js`,
+    corePath: `${baseUrl}/tesseract`,
+    langPath: `${baseUrl}/tessdata`,
+    workerBlobURL: false,
+    gzip: false,
+    cacheMethod: "write",
+  });
+}
 
-  if (tesseractWorkers.size >= MAX_TESSERACT_WORKERS) {
-    const oldestKey = tesseractWorkers.keys().next().value;
-    if (oldestKey) {
-      const oldestPromise = tesseractWorkers.get(oldestKey);
-      tesseractWorkers.delete(oldestKey);
-      if (oldestPromise) {
-        try {
-          const prevWorker = await oldestPromise;
-          await prevWorker.terminate();
-        } catch {
-          // Ignore cleanup errors
-        }
+/**
+ * Resolves an idle offline Tesseract worker slot matching `langBundle` using bundled
+ * APK/PWA assets strictly. Zero remote CDN requests are ever made at runtime.
+ */
+async function acquireOnDeviceTesseractWorker(
+  langBundle: TesseractLangBundle,
+  jobId?: string
+): Promise<{
+  slot: PooledTesseractWorker;
+  release: () => void;
+}> {
+  const maxPool = Math.max(2, getOcrWorkerPoolSize() + 1);
+  // 1. Prefer idle slot already initialized for this bundle
+  let slot = workerPool.find((w) => !w.busyJobId && w.bundle === langBundle);
+
+  if (!slot) {
+    // 2. Evict oldest idle slot if pool reached maxPool
+    if (workerPool.length >= maxPool) {
+      const idleSlots = workerPool
+        .filter((w) => !w.busyJobId)
+        .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+      if (idleSlots.length > 0) {
+        const victim = idleSlots[0];
+        const idx = workerPool.indexOf(victim);
+        if (idx !== -1) workerPool.splice(idx, 1);
+        await victim.worker.terminate().catch(() => {});
       }
     }
+    const worker = await createTesseractWorkerInstance(langBundle);
+    slot = {
+      id: `tw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      bundle: langBundle,
+      worker,
+      busyJobId: null,
+      lastUsedAt: Date.now(),
+    };
+    workerPool.push(slot);
   }
 
-  const workerPromise = (async () => {
-    const { createWorker, OEM } = await import("tesseract.js");
-    const baseUrl =
-      typeof window !== "undefined" && window.location?.origin
-        ? window.location.origin
-        : "";
-    return await createWorker(langBundle, OEM.LSTM_ONLY, {
-      workerPath: `${baseUrl}/tesseract/worker.min.js`,
-      corePath: `${baseUrl}/tesseract`,
-      langPath: `${baseUrl}/tessdata`,
-      workerBlobURL: false,
-      gzip: false,
-      cacheMethod: "write",
-    });
-  })().catch((err) => {
-    tesseractWorkers.delete(langBundle);
-    throw err;
-  });
+  slot.busyJobId = jobId || "single";
+  slot.lastUsedAt = Date.now();
+  if (jobId) {
+    const rec = activeOcrJobs.get(jobId);
+    if (rec) rec.slot = slot;
+  }
 
-  tesseractWorkers.set(langBundle, workerPromise);
-  return workerPromise;
+  return {
+    slot,
+    release: () => {
+      if (slot) {
+        slot.busyJobId = null;
+        slot.lastUsedAt = Date.now();
+      }
+    },
+  };
 }
 
 let sharedPreprocessWorker: Worker | null = null;
@@ -217,7 +279,9 @@ async function runPreprocessInWorker(
   }
   try {
     if (!sharedPreprocessWorker) {
-      sharedPreprocessWorker = new OcrPreprocessWorker();
+      const workerMod = await import("./ocrPreprocess.worker?worker");
+      const WorkerCtor = workerMod.default;
+      sharedPreprocessWorker = new WorkerCtor();
     }
     const worker = sharedPreprocessWorker;
     const reqId = preprocessSeq++;
@@ -445,7 +509,7 @@ async function cropLineImagesFromDataUrl(
         return;
       }
       try {
-        for (const band of lineBands.slice(0, 48)) {
+        for (const band of lineBands.slice(0, 160)) {
           const y0 = Math.max(0, band.y0 - padY);
           const y1 = Math.min(imgHeight, band.y1 + padY);
           const h = Math.max(12, y1 - y0);
@@ -506,605 +570,763 @@ export async function runOnDeviceTesseractOcr(
     engine?: OcrEngineId;
     skipWatermarksAndUrls?: boolean;
     bookId?: string;
+    jobId?: string;
+    signal?: AbortSignal;
   }
 ): Promise<OcrApiResponse> {
   const ocrStartMs = Date.now();
-  const { PSM } = await import("tesseract.js");
-  // OFF by default per Fix Pack G: never white-fill unless explicitly opted in
-  const skipWatermarks = Boolean(options?.skipWatermarksAndUrls);
-  const requestedEngine = options?.engine || "auto";
-  const normalizedHint: LanguageCode | undefined =
-    !languageHint || languageHint === "auto" ? undefined : languageHint;
-  const manualOverride = Boolean(
-    languageHint && languageHint !== "auto" && languageHint !== "mixed"
-  );
+  const jobId =
+    options?.jobId || `ocr-${ocrStartMs}-${Math.random().toString(36).slice(2, 6)}`;
+  let aborted = Boolean(options?.signal?.aborted);
+  let abortReject: ((err: Error) => void) | null = null;
+  const jobPromiseGuard = new Promise<never>((_, reject) => {
+    abortReject = reject;
+  });
+  activeOcrJobs.set(jobId, {
+    abort: () => {
+      aborted = true;
+      abortReject?.(new OcrAbortedError("OCR job preempted"));
+    },
+  });
+  const onExternalAbort = () => abortOcrJob(jobId);
+  options?.signal?.addEventListener("abort", onExternalAbort, { once: true });
 
-  const preprocessedCache = new Map<
-    string,
-    {
-      dataUrl: string;
-      width: number;
-      height: number;
-      coordTransform: BboxCoordTransform;
-      analysis: ImageScriptAnalysis;
+  const assertNotAborted = () => {
+    if (aborted || options?.signal?.aborted) {
+      throw new OcrAbortedError("OCR job preempted");
     }
-  >();
-  const getPrepared = async (
-    profile: FontMetricProfile,
-    enhanceMode: "soft_contrast" | "adaptive_binary" = "soft_contrast"
-  ) => {
-    const key = `${profile}_${enhanceMode}`;
-    const cached = preprocessedCache.get(key);
-    if (cached) return cached;
-    const built = await preprocessDataUrlForTesseract(
-      imageDataUrl,
-      profile,
-      skipWatermarks,
-      enhanceMode
-    );
-    preprocessedCache.set(key, built);
-    return built;
   };
 
-  // Analyze pixels FIRST so an Arabic/Urdu page never gets misrouted to `eng` or `urd+eng`
-  const initialPrepared = await getPrepared(
-    normalizedHint === "ar" || requestedEngine === "tesseract-arabic-naskh"
-      ? "naskh"
-      : "nastaliq",
-    "soft_contrast"
-  );
-  const pixelAnalysis = initialPrepared.analysis;
-
-  let primaryBundle: TesseractLangBundle =
-    resolveTesseractLangBundle(normalizedHint);
-  const imageLooksRtl =
-    pixelAnalysis.detectedImageScript === "arabic_script" ||
-    (pixelAnalysis.detectedImageScript === "mixed" &&
-      pixelAnalysis.arabicScriptScore >= pixelAnalysis.latinScriptScore - 10 &&
-      normalizedHint !== "en");
-
-  if (requestedEngine === "tesseract-urdu-nastaliq") {
-    primaryBundle = "urd";
-  } else if (requestedEngine === "tesseract-arabic-naskh") {
-    primaryBundle = "ara";
-  } else if (requestedEngine === "tesseract-eng") {
-    primaryBundle = pixelAnalysis.detectedImageScript === "arabic_script" ? "urd" : "eng";
-  } else if (!manualOverride) {
-    if (pixelAnalysis.detectedImageScript === "arabic_script") {
-      primaryBundle = normalizedHint === "ar" ? "ara" : "urd";
-    } else if (imageLooksRtl) {
-      // Never route mixed-metric Nastaliq pages into "urd+eng" (which halluces Latin syllables like "tiie"/"hepa")
-      primaryBundle = normalizedHint === "ar" ? "ara" : "urd";
-    } else if (
-      pixelAnalysis.detectedImageScript === "latin" &&
-      !normalizedHint
-    ) {
-      primaryBundle = "eng";
-    } else if (pixelAnalysis.detectedImageScript === "mixed") {
-      primaryBundle =
-        pixelAnalysis.latinScriptScore > pixelAnalysis.arabicScriptScore + 18
-          ? "urd+eng"
-          : "urd";
-    }
-  } else if (
-    normalizedHint === "en" &&
-    pixelAnalysis.detectedImageScript === "arabic_script"
-  ) {
-    // Hard safety guard: never run English-only on an Arabic-script page
-    primaryBundle = "urd";
-  }
-
-  const primaryProfile: FontMetricProfile =
-    isArabicPreferredBundle(primaryBundle) ? "naskh" : "nastaliq";
-
-  const attemptHistory: OcrAttemptDiagnostic[] = [];
-  const allSkippedLines: string[] = [];
-
-  const runPass = async (
-    bundle: TesseractLangBundle,
-    metricProfile: FontMetricProfile,
-    psmMode = PSM.AUTO,
-    engineTag?: string,
-    enhanceMode: "soft_contrast" | "adaptive_binary" = "soft_contrast"
-  ): Promise<
-    TwoPassCandidate & {
-      quality: OcrQualityBreakdown;
-      skippedLines: string[];
-      unfilteredRawText: string;
-    }
-  > => {
-    const prepared = await getPrepared(metricProfile, enhanceMode);
-    const worker = await getOnDeviceTesseractWorker(bundle);
-    try {
-      await worker.setParameters({
-        preserve_interword_spaces: "1",
-        user_defined_dpi: "300",
-        tessedit_pageseg_mode: psmMode,
-      });
-    } catch {
-      // Ignore optional parameter tuning error
-    }
-    const { data } = await withTimeout(
-      worker.recognize(prepared.dataUrl, undefined, {
-        text: true,
-        blocks: true,
-      }),
-      35_000,
-      `Tesseract (${bundle})`
+  try {
+    assertNotAborted();
+    const { PSM } = await import("tesseract.js");
+    assertNotAborted();
+    // OFF by default per Fix Pack G: never white-fill unless explicitly opted in
+    const skipWatermarks = Boolean(options?.skipWatermarksAndUrls);
+    const requestedEngine = options?.engine || "auto";
+    const normalizedHint: LanguageCode | undefined =
+      !languageHint || languageHint === "auto" ? undefined : languageHint;
+    const manualOverride = Boolean(
+      languageHint && languageHint !== "auto" && languageHint !== "mixed"
     );
-    const unfilteredRawText = data.text || "";
-    const confidence = Number.isFinite(data.confidence) ? data.confidence : 0;
-    const { cleanText, skippedLines } = partitionWatermarkAndUrlLines(
-      unfilteredRawText,
+
+    const preprocessedCache = new Map<
+      string,
+      {
+        dataUrl: string;
+        width: number;
+        height: number;
+        coordTransform: BboxCoordTransform;
+        analysis: ImageScriptAnalysis;
+        enhanceMode: "soft_contrast" | "adaptive_binary";
+      }
+    >();
+    const getPrepared = async (
+      profile: FontMetricProfile,
+      enhanceMode: "soft_contrast" | "adaptive_binary" = "soft_contrast"
+    ) => {
+      assertNotAborted();
+      const key = `${profile}_${enhanceMode}`;
+      const cached = preprocessedCache.get(key);
+      if (cached) return cached;
+      const built = await preprocessDataUrlForTesseract(
+        imageDataUrl,
+        profile,
+        skipWatermarks,
+        enhanceMode
+      );
+      assertNotAborted();
+      const entry = { ...built, enhanceMode };
+      preprocessedCache.set(key, entry);
+      return entry;
+    };
+
+    const initialPrepared = await getPrepared(
+      normalizedHint === "ar" || requestedEngine === "tesseract-arabic-naskh"
+        ? "naskh"
+        : "nastaliq",
+      "soft_contrast"
+    );
+    const pixelAnalysis = initialPrepared.analysis;
+
+    let primaryBundle: TesseractLangBundle =
+      resolveTesseractLangBundle(normalizedHint);
+    const imageLooksRtl =
+      pixelAnalysis.detectedImageScript === "arabic_script" ||
+      (pixelAnalysis.detectedImageScript === "mixed" &&
+        pixelAnalysis.arabicScriptScore >= pixelAnalysis.latinScriptScore - 10 &&
+        normalizedHint !== "en");
+
+    if (requestedEngine === "tesseract-urdu-nastaliq") {
+      primaryBundle = "urd";
+    } else if (requestedEngine === "tesseract-arabic-naskh") {
+      primaryBundle = "ara";
+    } else if (requestedEngine === "tesseract-eng") {
+      primaryBundle = pixelAnalysis.detectedImageScript === "arabic_script" ? "urd" : "eng";
+    } else if (!manualOverride) {
+      if (pixelAnalysis.detectedImageScript === "arabic_script") {
+        primaryBundle = normalizedHint === "ar" ? "ara" : "urd";
+      } else if (imageLooksRtl) {
+        primaryBundle = normalizedHint === "ar" ? "ara" : "urd";
+      } else if (
+        pixelAnalysis.detectedImageScript === "latin" &&
+        !normalizedHint
+      ) {
+        primaryBundle = "eng";
+      } else if (pixelAnalysis.detectedImageScript === "mixed") {
+        primaryBundle =
+          pixelAnalysis.latinScriptScore > pixelAnalysis.arabicScriptScore + 18
+            ? "urd+eng"
+            : "urd";
+      }
+    } else if (
+      normalizedHint === "en" &&
+      pixelAnalysis.detectedImageScript === "arabic_script"
+    ) {
+      primaryBundle = "urd";
+    }
+
+    const primaryProfile: FontMetricProfile =
+      isArabicPreferredBundle(primaryBundle) ? "naskh" : "nastaliq";
+
+    const attemptHistory: OcrAttemptDiagnostic[] = [];
+    const allSkippedLines: string[] = [];
+    let bestWinningPsm = Number(PSM.AUTO);
+    let bestEnhanceMode: "soft_contrast" | "adaptive_binary" = "soft_contrast";
+
+    const runPass = async (
+      bundle: TesseractLangBundle,
+      metricProfile: FontMetricProfile,
+      psmMode = PSM.AUTO,
+      engineTag?: string,
+      enhanceMode: "soft_contrast" | "adaptive_binary" = "soft_contrast"
+    ): Promise<
+      TwoPassCandidate & {
+        quality: OcrQualityBreakdown;
+        skippedLines: string[];
+        unfilteredRawText: string;
+        psmUsed: number;
+        enhanceMode: "soft_contrast" | "adaptive_binary";
+      }
+    > => {
+      assertNotAborted();
+      const prepared = await getPrepared(metricProfile, enhanceMode);
+      const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+      let data: import("tesseract.js").Page;
+      try {
+        assertNotAborted();
+        try {
+          await slot.worker.setParameters({
+            preserve_interword_spaces: "1",
+            user_defined_dpi: "300",
+            tessedit_pageseg_mode: psmMode,
+          });
+        } catch {
+          // Ignore optional parameter tuning error
+        }
+        const recognizeRes = await Promise.race([
+          withTimeout(
+            slot.worker.recognize(prepared.dataUrl, undefined, {
+              text: true,
+              blocks: true,
+            }),
+            35_000,
+            `Tesseract (${bundle})`
+          ),
+          jobPromiseGuard,
+        ]);
+        data = recognizeRes.data;
+      } finally {
+        release();
+      }
+      assertNotAborted();
+
+      const unfilteredRawText = data.text || "";
+      const confidence = Number.isFinite(data.confidence) ? data.confidence : 0;
+      const { cleanText, skippedLines } = partitionWatermarkAndUrlLines(
+        unfilteredRawText,
+        skipWatermarks
+      );
+      for (const s of skippedLines) {
+        if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
+      }
+
+      const paragraphs = cleanTesseractOcrText(cleanText || unfilteredRawText, bundle);
+      const blocks = extractParagraphBlocksFromPage(
+        data.blocks,
+        cleanText || unfilteredRawText,
+        bundle,
+        prepared.width,
+        prepared.height,
+        prepared.coordTransform
+      );
+      const metrics = analyzeFontMetricsFromBlocks(data.blocks);
+      const wordConfidences = blocks.flatMap((b) =>
+        b.words.map((w) => w.confidence)
+      );
+      const quality = scoreOcrQuality({
+        text: paragraphs.join("\n\n") || cleanText || unfilteredRawText,
+        wordConfidences,
+        pageConfidence: confidence,
+        expectedImageScript: pixelAnalysis.detectedImageScript,
+        languageHint:
+          languageHint && languageHint !== "auto" ? languageHint : undefined,
+      });
+
+      attemptHistory.push({
+        engine: engineTag || engineLabelForSelection(bundle, requestedEngine),
+        model: modelLabelForBundle(bundle),
+        language: bundle,
+        psm: Number(psmMode),
+        qualityScore: quality.qualityScore,
+        meanConfidence: quality.meanConfidence,
+        dictionaryMatchRatio: quality.dictionaryMatchRatio,
+        scriptConsistency: quality.scriptConsistency,
+        charPlausibility: quality.charPlausibility,
+        passed: quality.passed,
+        failureReasons: quality.failureReasons,
+        preview: (paragraphs[0] || cleanText || unfilteredRawText).slice(0, 120),
+      });
+
+      return {
+        bundle,
+        metricProfile,
+        confidence,
+        rawText: cleanText || unfilteredRawText,
+        unfilteredRawText,
+        paragraphs,
+        blocks,
+        metrics,
+        quality,
+        skippedLines,
+        psmUsed: Number(psmMode),
+        enhanceMode,
+      };
+    };
+
+    type PassResult = Awaited<ReturnType<typeof runPass>>;
+    let pass1: PassResult = await runPass(
+      primaryBundle,
+      primaryProfile,
+      PSM.AUTO,
+      undefined,
+      "soft_contrast"
+    );
+    let pass2: PassResult | null = null;
+
+    if (requestedEngine === "tesseract-per-line") {
+      try {
+        const prepared = await getPrepared(primaryProfile, "soft_contrast");
+        if (prepared.analysis.lineBands.length >= 3) {
+          const lineCrops = await cropLineImagesFromDataUrl(
+            prepared.dataUrl,
+            prepared.analysis.lineBands,
+            prepared.width,
+            prepared.height
+          );
+          if (lineCrops.length >= 2) {
+            const { slot, release } = await acquireOnDeviceTesseractWorker(primaryBundle, jobId);
+            const lineTexts: string[] = [];
+            const lineBlocks: OcrParagraphBlock[] = [];
+            let confSum = 0;
+            try {
+              try {
+                await slot.worker.setParameters({
+                  preserve_interword_spaces: "1",
+                  user_defined_dpi: "300",
+                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
+                });
+              } catch {
+                // Ignore optional param tuning error
+              }
+              for (const crop of lineCrops) {
+                assertNotAborted();
+                const { data } = await Promise.race([
+                  withTimeout(
+                    slot.worker.recognize(crop.dataUrl, undefined, { text: true, blocks: false }),
+                    12_000,
+                    `Tesseract per-line (${primaryBundle})`
+                  ),
+                  jobPromiseGuard,
+                ]);
+                const rawLine = (data.text || "").trim();
+                const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
+                confSum += lineConf;
+                const cleanedLine = cleanTesseractOcrText(rawLine, primaryBundle).join(" ");
+                if (cleanedLine) {
+                  lineTexts.push(cleanedLine);
+                  lineBlocks.push({
+                    text: cleanedLine,
+                    confidence: lineConf,
+                    bbox: {
+                      x0: 0.05,
+                      y0: crop.y0 / Math.max(1, prepared.height),
+                      x1: 0.95,
+                      y1: crop.y1 / Math.max(1, prepared.height),
+                    },
+                    words: cleanedLine
+                      .split(/\s+/)
+                      .filter(Boolean)
+                      .map((w, wIdx, arr) => ({
+                        text: w,
+                        confidence: lineConf,
+                        bbox: {
+                          x0: 0.05 + (wIdx / Math.max(1, arr.length)) * 0.9,
+                          y0: crop.y0 / Math.max(1, prepared.height),
+                          x1: 0.05 + ((wIdx + 1) / Math.max(1, arr.length)) * 0.9,
+                          y1: crop.y1 / Math.max(1, prepared.height),
+                        },
+                      })),
+                  });
+                }
+              }
+            } finally {
+              release();
+            }
+            const perLineJoined = lineTexts.join("\n");
+            const avgLineConf = confSum / Math.max(1, lineCrops.length);
+            const perLineQuality = scoreOcrQuality({
+              text: perLineJoined,
+              pageConfidence: avgLineConf,
+              expectedImageScript: pixelAnalysis.detectedImageScript,
+              languageHint:
+                languageHint && languageHint !== "auto" ? languageHint : undefined,
+            });
+            attemptHistory.push({
+              engine: "tesseract-per-line",
+              model: modelLabelForBundle(primaryBundle),
+              language: primaryBundle,
+              psm: Number(PSM.SINGLE_LINE),
+              qualityScore: perLineQuality.qualityScore,
+              meanConfidence: perLineQuality.meanConfidence,
+              dictionaryMatchRatio: perLineQuality.dictionaryMatchRatio,
+              scriptConsistency: perLineQuality.scriptConsistency,
+              charPlausibility: perLineQuality.charPlausibility,
+              passed: perLineQuality.passed,
+              failureReasons: perLineQuality.failureReasons,
+              preview: (lineTexts[0] || "").slice(0, 120),
+            });
+            pass2 = {
+              bundle: primaryBundle,
+              metricProfile: primaryProfile,
+              confidence: avgLineConf,
+              rawText: perLineJoined,
+              unfilteredRawText: perLineJoined,
+              paragraphs: lineTexts,
+              blocks: lineBlocks,
+              metrics: pass1.metrics,
+              quality: perLineQuality,
+              skippedLines: [],
+              psmUsed: Number(PSM.SINGLE_LINE),
+              enhanceMode: "soft_contrast",
+            };
+          }
+        }
+        if (!pass2) {
+          pass2 = await runPass(
+            primaryBundle,
+            primaryProfile,
+            PSM.SINGLE_BLOCK,
+            "tesseract-per-line",
+            "soft_contrast"
+          );
+        }
+      } catch (err) {
+        if (err instanceof OcrAbortedError) throw err;
+        pass2 = null;
+      }
+    } else if (!manualOverride && requestedEngine === "auto") {
+      const hasRtlChars = /[\u0600-\u06FF]/.test(pass1.rawText);
+      const hasStrictUrdu = new RegExp(STRICT_URDU_GLYPH_RE.source).test(
+        pass1.rawText
+      );
+      const hasPureArabic = new RegExp(PURE_ARABIC_GLYPH_RE.source).test(
+        pass1.rawText
+      );
+      const needsCrossVerification =
+        !pass1.quality.passed ||
+        !normalizedHint ||
+        normalizedHint === "mixed" ||
+        pass1.confidence < 72 ||
+        pass1.metrics.lowConfWordRatio >= 0.16 ||
+        pass1.paragraphs.length === 0;
+
+      if (primaryBundle === "eng" || primaryBundle === "eng+urd") {
+        const scriptMismatch =
+          pixelAnalysis.detectedImageScript === "arabic_script" || hasRtlChars;
+        if (!pass1.quality.passed || scriptMismatch || pass1.confidence < 68) {
+          const urduPass = await runPass("urd", "nastaliq", PSM.AUTO, undefined, "soft_contrast");
+          if (
+            urduPass.quality.qualityScore >= pass1.quality.qualityScore ||
+            scriptMismatch
+          ) {
+            pass1 = urduPass;
+          }
+          if (
+            !pass1.quality.passed ||
+            urduPass.metrics.likelyFontStyle === "naskh" ||
+            urduPass.confidence < 72
+          ) {
+            pass2 = await runPass("ara", "naskh", PSM.AUTO, undefined, "soft_contrast");
+          }
+        }
+      } else if (primaryBundle === "urd" || primaryBundle === "urd+eng") {
+        const expectedLineCount = pixelAnalysis.lineBands.length;
+        const missingLinesLikely =
+          expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.72;
+        const shouldCheckSecondPass =
+          needsCrossVerification ||
+          missingLinesLikely ||
+          pass1.metrics.likelyFontStyle === "naskh" ||
+          hasPureArabic ||
+          (hasRtlChars && !hasStrictUrdu);
+
+        if (shouldCheckSecondPass) {
+          try {
+            const secondBundle: TesseractLangBundle =
+              pass1.metrics.likelyFontStyle === "naskh" && !hasStrictUrdu
+                ? "ara"
+                : !hasStrictUrdu && pass1.quality.passed
+                  ? "ara"
+                  : primaryBundle === "urd"
+                    ? "urd"
+                    : "urd+ara";
+            const secondPsm =
+              secondBundle === "urd"
+                ? PSM.SINGLE_COLUMN
+                : PSM.AUTO;
+            pass2 = await runPass(
+              secondBundle,
+              secondBundle === "ara" ? "naskh" : "nastaliq",
+              secondPsm,
+              undefined,
+              "soft_contrast"
+            );
+            if (
+              secondBundle === "urd" &&
+              !pass2.quality.passed &&
+              (!hasStrictUrdu || pass2.metrics.likelyFontStyle === "naskh")
+            ) {
+              const araCandidate = await runPass(
+                "urd+ara",
+                "nastaliq",
+                PSM.SINGLE_COLUMN,
+                undefined,
+                "soft_contrast"
+              );
+              if (araCandidate.quality.qualityScore > pass2.quality.qualityScore) {
+                pass2 = araCandidate;
+              }
+            }
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
+            pass2 = null;
+          }
+        } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
+          try {
+            pass2 = await runPass("urd", "nastaliq", PSM.SINGLE_COLUMN, undefined, "soft_contrast");
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
+            pass2 = null;
+          }
+        }
+      } else if (primaryBundle === "ara" || primaryBundle === "ara+eng") {
+        const expectedLineCount = pixelAnalysis.lineBands.length;
+        const missingLinesLikely =
+          expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.78;
+        const shouldCheckNastaliqUrdu =
+          needsCrossVerification ||
+          missingLinesLikely ||
+          pass1.metrics.likelyFontStyle === "nastaliq" ||
+          hasStrictUrdu;
+
+        if (shouldCheckNastaliqUrdu) {
+          try {
+            pass2 = await runPass(
+              hasStrictUrdu ? "urd" : !pass1.quality.passed || missingLinesLikely ? "ara" : "urd+ara",
+              hasStrictUrdu ? "nastaliq" : "naskh",
+              !pass1.quality.passed || missingLinesLikely ? PSM.SINGLE_COLUMN : PSM.AUTO,
+              undefined,
+              "soft_contrast"
+            );
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
+            pass2 = null;
+          }
+        } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
+          try {
+            pass2 = await runPass("ara", "naskh", PSM.SINGLE_COLUMN, undefined, "soft_contrast");
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
+            pass2 = null;
+          }
+        }
+      }
+    } else if (
+      !pass1.quality.passed ||
+      (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40)
+    ) {
+      try {
+        pass2 = await runPass(primaryBundle, primaryProfile, PSM.SINGLE_BLOCK, undefined, "soft_contrast");
+      } catch (err) {
+        if (err instanceof OcrAbortedError) throw err;
+        pass2 = null;
+      }
+    }
+
+    // Coverage check BEFORE settling: if text coverage is incomplete vs ink lineBands, retry with alternate PSM / enhance
+    const currentBestPreCov =
+      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+        ? pass2
+        : pass1;
+    const preCoverage = evaluateOcrCoverage({
+      lineBands: pixelAnalysis.lineBands,
+      blocks: currentBestPreCov.blocks,
+      pageHeightPx: initialPrepared.height,
+      text: currentBestPreCov.paragraphs.join("\n"),
+    });
+
+    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed) {
+      const retryCandidates: Array<{
+        psm: typeof PSM.SINGLE_BLOCK | typeof PSM.SPARSE_TEXT;
+        enhance: "soft_contrast" | "adaptive_binary";
+        bundle: TesseractLangBundle;
+        tag: string;
+      }> = [];
+
+      if (preCoverage.possiblyIncomplete) {
+        retryCandidates.push({
+          psm: PSM.SPARSE_TEXT,
+          enhance: "soft_contrast",
+          bundle: currentBestPreCov.bundle,
+          tag: `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-cov-sparse`,
+        });
+      }
+      if (!currentBestPreCov.quality.passed || preCoverage.possiblyIncomplete) {
+        retryCandidates.push({
+          psm: PSM.SINGLE_BLOCK,
+          enhance: "adaptive_binary",
+          bundle: currentBestPreCov.bundle,
+          tag: `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-retry-binary`,
+        });
+      }
+
+      for (const rc of retryCandidates) {
+        try {
+          assertNotAborted();
+          const retryPass = await runPass(
+            rc.bundle,
+            currentBestPreCov.metricProfile,
+            rc.psm,
+            rc.tag,
+            rc.enhance
+          );
+          const retryCov = evaluateOcrCoverage({
+            lineBands: pixelAnalysis.lineBands,
+            blocks: retryPass.blocks,
+            pageHeightPx: initialPrepared.height,
+            text: retryPass.paragraphs.join("\n"),
+          });
+          const bestCov = preCoverage.coverageRatio;
+          const retryRank = retryPass.quality.qualityScore + retryCov.coverageRatio * 30;
+          const curRank = currentBestPreCov.quality.qualityScore + bestCov * 30;
+          if (retryRank > curRank + 2) {
+            if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
+              pass1 = retryPass;
+            } else {
+              pass2 = retryPass;
+            }
+          }
+        } catch (err) {
+          if (err instanceof OcrAbortedError) throw err;
+        }
+      }
+    }
+
+    const {
+      paragraphs: reconciledParagraphs,
+      dominantBundle,
+      wordBoxes: mergedWordBoxes,
+    } = reconcileTwoPassParagraphs(pass1, pass2);
+
+    const partitionedFinal = partitionWatermarkAndUrlLines(
+      reconciledParagraphs.join("\n\n"),
       skipWatermarks
     );
-    for (const s of skippedLines) {
+    for (const s of partitionedFinal.skippedLines) {
       if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
     }
 
-    const paragraphs = cleanTesseractOcrText(cleanText || unfilteredRawText, bundle);
-    const blocks = extractParagraphBlocksFromPage(
-      data.blocks,
-      cleanText || unfilteredRawText,
-      bundle,
-      prepared.width,
-      prepared.height,
-      prepared.coordTransform
-    );
-    const metrics = analyzeFontMetricsFromBlocks(data.blocks);
-    const wordConfidences = blocks.flatMap((b) =>
-      b.words.map((w) => w.confidence)
-    );
-    const quality = scoreOcrQuality({
-      text: paragraphs.join("\n\n") || cleanText || unfilteredRawText,
-      wordConfidences,
-      pageConfidence: confidence,
+    const forceRtlSanitize =
+      isPureRtlBundle(dominantBundle) ||
+      pixelAnalysis.detectedImageScript === "arabic_script";
+
+    const droppedOrFlaggedItems: OcrFlaggedItem[] = [];
+    for (const s of allSkippedLines) {
+      droppedOrFlaggedItems.push({
+        text: s,
+        reason: "watermark_or_url_filter_opt_in",
+        retained: false,
+      });
+    }
+
+    const learnedParagraphs = (partitionedFinal.cleanText || "")
+      .split(/\n{2,}/)
+      .map((p) => {
+        const sanitizedRes = forceRtlSanitize
+          ? sanitizeRtlOcrTextWithReport(p, { stripLatinNoise: true, repairReversed: false })
+          : { text: p, flaggedItems: [] };
+        for (const item of sanitizedRes.flaggedItems) {
+          if (droppedOrFlaggedItems.length < 40) {
+            droppedOrFlaggedItems.push(item);
+          }
+        }
+        return applyLearnedOcrCorrections(sanitizedRes.text, options?.bookId).text.trim();
+      })
+      .filter(Boolean);
+
+    const finalJoinedText = learnedParagraphs.join("\n\n");
+    const winnerCandidate =
+      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+        ? pass2
+        : pass1;
+    bestWinningPsm = winnerCandidate.psmUsed;
+    bestEnhanceMode = winnerCandidate.enhanceMode;
+
+    const finalWordBoxes =
+      mergedWordBoxes && mergedWordBoxes.length > 0
+        ? mergedWordBoxes
+        : extractWordBoxesFromBlocks(winnerCandidate.blocks);
+
+    for (const wb of finalWordBoxes || []) {
+      if (wb.lowConfidence && droppedOrFlaggedItems.length < 40) {
+        droppedOrFlaggedItems.push({
+          text: wb.text,
+          reason: `low_confidence (${wb.confidence ?? 0}%)`,
+          retained: true,
+        });
+      }
+    }
+
+    const finalQuality = scoreOcrQuality({
+      text: finalJoinedText,
+      wordConfidences: winnerCandidate.blocks.flatMap((b) =>
+        b.words.map((w) => w.confidence)
+      ),
+      pageConfidence: winnerCandidate.confidence,
       expectedImageScript: pixelAnalysis.detectedImageScript,
       languageHint:
         languageHint && languageHint !== "auto" ? languageHint : undefined,
     });
 
-    attemptHistory.push({
-      engine: engineTag || engineLabelForSelection(bundle, requestedEngine),
-      model: modelLabelForBundle(bundle),
-      language: bundle,
-      psm: Number(psmMode),
-      qualityScore: quality.qualityScore,
-      meanConfidence: quality.meanConfidence,
-      dictionaryMatchRatio: quality.dictionaryMatchRatio,
-      scriptConsistency: quality.scriptConsistency,
-      charPlausibility: quality.charPlausibility,
-      passed: quality.passed,
-      failureReasons: quality.failureReasons,
-      preview: (paragraphs[0] || cleanText || unfilteredRawText).slice(0, 120),
+    const finalCoverage = evaluateOcrCoverage({
+      lineBands: pixelAnalysis.lineBands,
+      blocks: winnerCandidate.blocks,
+      pageHeightPx: initialPrepared.height,
+      text: finalJoinedText,
     });
 
-    return {
-      bundle,
-      metricProfile,
-      confidence,
-      rawText: cleanText || unfilteredRawText,
-      unfilteredRawText,
-      paragraphs,
-      blocks,
-      metrics,
-      quality,
-      skippedLines,
+    const effectiveHint: LanguageCode =
+      normalizedHint && normalizedHint !== "mixed"
+        ? normalizedHint
+        : isArabicPreferredBundle(dominantBundle)
+          ? "ar"
+          : isUrduPreferredBundle(dominantBundle)
+            ? normalizedHint === "mixed"
+              ? "mixed"
+              : "ur"
+            : "en";
+
+    const elapsedMs = Math.max(1, Date.now() - ocrStartMs);
+
+    const diagnostics: OcrDiagnostics = {
+      detectedImageScript: pixelAnalysis.detectedImageScript,
+      imageScriptScores: {
+        arabic: pixelAnalysis.arabicScriptScore,
+        latin: pixelAnalysis.latinScriptScore,
+        dotShare: pixelAnalysis.dotComponentShare,
+        wideLigatureShare: pixelAnalysis.wideLigatureShare,
+      },
+      chosenEngine: engineLabelForSelection(dominantBundle, requestedEngine),
+      chosenModel: modelLabelForBundle(dominantBundle),
+      chosenLanguage: dominantBundle,
+      qualityScore: finalQuality.qualityScore,
+      meanConfidence: finalQuality.meanConfidence,
+      dictionaryMatchRatio: finalQuality.dictionaryMatchRatio,
+      scriptConsistency: finalQuality.scriptConsistency,
+      charPlausibility: finalQuality.charPlausibility,
+      passedGate: finalQuality.passed,
+      watermarkMasked:
+        Boolean(skipWatermarks && pixelAnalysis.maskedBands.length > 0) ||
+        allSkippedLines.length > 0,
+      maskedBands: pixelAnalysis.maskedBands,
+      skippedLines: allSkippedLines.slice(0, 12),
+      droppedOrFlaggedItems,
+      coverageRatio: finalCoverage.coverageRatio,
+      expectedLineBands: finalCoverage.expectedLineBands,
+      recognizedLines: finalCoverage.recognizedLines,
+      possiblyIncomplete: finalCoverage.possiblyIncomplete,
+      psm: bestWinningPsm,
+      enhanceMode: bestEnhanceMode,
+      workerSlots: getOcrWorkerPoolSize(),
+      rawOcrText: winnerCandidate.unfilteredRawText.slice(0, 24000),
+      finalText: finalJoinedText.slice(0, 24000),
+      elapsedMs,
+      pageWidthPx: initialPrepared.coordTransform.uncroppedW || initialPrepared.width,
+      pageHeightPx: initialPrepared.coordTransform.uncroppedH || initialPrepared.height,
+      attemptHistory,
+      failureReason: finalQuality.passed
+        ? finalCoverage.possiblyIncomplete
+          ? "possibly_incomplete_coverage"
+          : undefined
+        : finalQuality.failureReasons.join(", "),
+      timestamp: Date.now(),
     };
-  };
 
-  let pass1 = await runPass(primaryBundle, primaryProfile, PSM.AUTO, undefined, "soft_contrast");
-  let pass2:
-    | (TwoPassCandidate & {
-        quality: OcrQualityBreakdown;
-        skippedLines: string[];
-        unfilteredRawText: string;
-      })
-    | null = null;
-
-  if (requestedEngine === "tesseract-per-line") {
-    try {
-      const prepared = await getPrepared(primaryProfile, "soft_contrast");
-      if (prepared.analysis.lineBands.length >= 3) {
-        const lineCrops = await cropLineImagesFromDataUrl(
-          prepared.dataUrl,
-          prepared.analysis.lineBands,
-          prepared.width,
-          prepared.height
-        );
-        if (lineCrops.length >= 2) {
-          const worker = await getOnDeviceTesseractWorker(primaryBundle);
-          try {
-            await worker.setParameters({
-              preserve_interword_spaces: "1",
-              user_defined_dpi: "300",
-              tessedit_pageseg_mode: PSM.SINGLE_LINE,
-            });
-          } catch {
-            // Ignore optional param tuning error
-          }
-          const lineTexts: string[] = [];
-          const lineBlocks: OcrParagraphBlock[] = [];
-          let confSum = 0;
-          for (const crop of lineCrops) {
-            const { data } = await withTimeout(
-              worker.recognize(crop.dataUrl, undefined, { text: true, blocks: false }),
-              12_000,
-              `Tesseract per-line (${primaryBundle})`
-            );
-            const rawLine = (data.text || "").trim();
-            const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
-            confSum += lineConf;
-            const cleanedLine = cleanTesseractOcrText(rawLine, primaryBundle).join(" ");
-            if (cleanedLine) {
-              lineTexts.push(cleanedLine);
-              lineBlocks.push({
-                text: cleanedLine,
-                confidence: lineConf,
-                bbox: {
-                  x0: 0.05,
-                  y0: crop.y0 / Math.max(1, prepared.height),
-                  x1: 0.95,
-                  y1: crop.y1 / Math.max(1, prepared.height),
-                },
-                words: cleanedLine
-                  .split(/\s+/)
-                  .filter(Boolean)
-                  .map((w, wIdx, arr) => ({
-                    text: w,
-                    confidence: lineConf,
-                    bbox: {
-                      x0: 0.05 + (wIdx / Math.max(1, arr.length)) * 0.9,
-                      y0: crop.y0 / Math.max(1, prepared.height),
-                      x1: 0.05 + ((wIdx + 1) / Math.max(1, arr.length)) * 0.9,
-                      y1: crop.y1 / Math.max(1, prepared.height),
-                    },
-                  })),
-              });
-            }
-          }
-          const perLineJoined = lineTexts.join("\n");
-          const avgLineConf = confSum / Math.max(1, lineCrops.length);
-          const perLineQuality = scoreOcrQuality({
-            text: perLineJoined,
-            pageConfidence: avgLineConf,
-            expectedImageScript: pixelAnalysis.detectedImageScript,
-            languageHint:
-              languageHint && languageHint !== "auto" ? languageHint : undefined,
-          });
-          attemptHistory.push({
-            engine: "tesseract-per-line",
-            model: modelLabelForBundle(primaryBundle),
-            language: primaryBundle,
-            psm: Number(PSM.SINGLE_LINE),
-            qualityScore: perLineQuality.qualityScore,
-            meanConfidence: perLineQuality.meanConfidence,
-            dictionaryMatchRatio: perLineQuality.dictionaryMatchRatio,
-            scriptConsistency: perLineQuality.scriptConsistency,
-            charPlausibility: perLineQuality.charPlausibility,
-            passed: perLineQuality.passed,
-            failureReasons: perLineQuality.failureReasons,
-            preview: (lineTexts[0] || "").slice(0, 120),
-          });
-          pass2 = {
-            bundle: primaryBundle,
-            metricProfile: primaryProfile,
-            confidence: avgLineConf,
-            rawText: perLineJoined,
-            unfilteredRawText: perLineJoined,
-            paragraphs: lineTexts,
-            blocks: lineBlocks,
-            metrics: pass1.metrics,
-            quality: perLineQuality,
-            skippedLines: [],
-          };
-        }
-      }
-      if (!pass2) {
-        pass2 = await runPass(
-          primaryBundle,
-          primaryProfile,
-          PSM.SINGLE_BLOCK,
-          "tesseract-per-line",
-          "soft_contrast"
-        );
-      }
-    } catch {
-      pass2 = null;
+    if (!finalQuality.passed || !finalJoinedText) {
+      return {
+        paragraphs: learnedParagraphs.map((p) => ({
+          text: p,
+          language: detectLanguage(p, effectiveHint),
+        })),
+        detectedPrimaryLanguage: effectiveHint,
+        notes:
+          finalQuality.failureReasons.length > 0
+            ? `OCR quality low (${finalQuality.failureReasons.join(", ")}) — retry, pick language, crop, or edit.`
+            : "OCR quality low — please review or retry.",
+        ocrStatus: "low_quality",
+        confidence: finalQuality.meanConfidence,
+        engine: diagnostics.chosenEngine,
+        diagnostics,
+        wordBoxes: finalWordBoxes,
+      };
     }
-  } else if (!manualOverride && requestedEngine === "auto") {
-    const hasRtlChars = /[\u0600-\u06FF]/.test(pass1.rawText);
-    const hasStrictUrdu = new RegExp(STRICT_URDU_GLYPH_RE.source).test(
-      pass1.rawText
-    );
-    const hasPureArabic = new RegExp(PURE_ARABIC_GLYPH_RE.source).test(
-      pass1.rawText
-    );
-    const needsCrossVerification =
-      !pass1.quality.passed ||
-      !normalizedHint ||
-      normalizedHint === "mixed" ||
-      pass1.confidence < 72 ||
-      pass1.metrics.lowConfWordRatio >= 0.16 ||
-      pass1.paragraphs.length === 0;
 
-    if (primaryBundle === "eng" || primaryBundle === "eng+urd") {
-      const scriptMismatch =
-        pixelAnalysis.detectedImageScript === "arabic_script" || hasRtlChars;
-      if (!pass1.quality.passed || scriptMismatch || pass1.confidence < 68) {
-        const urduPass = await runPass("urd", "nastaliq", PSM.AUTO, undefined, "soft_contrast");
-        if (
-          urduPass.quality.qualityScore >= pass1.quality.qualityScore ||
-          scriptMismatch
-        ) {
-          pass1 = urduPass;
-        }
-        if (
-          !pass1.quality.passed ||
-          urduPass.metrics.likelyFontStyle === "naskh" ||
-          urduPass.confidence < 72
-        ) {
-          pass2 = await runPass("ara", "naskh", PSM.AUTO, undefined, "soft_contrast");
-        }
-      }
-    } else if (primaryBundle === "urd" || primaryBundle === "urd+eng") {
-      const expectedLineCount = pixelAnalysis.lineBands.length;
-      const missingLinesLikely =
-        expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.72;
-      const shouldCheckSecondPass =
-        needsCrossVerification ||
-        missingLinesLikely ||
-        pass1.metrics.likelyFontStyle === "naskh" ||
-        hasPureArabic ||
-        (hasRtlChars && !hasStrictUrdu);
+    const paragraphs = learnedParagraphs.map((p) => ({
+      text: p,
+      language: detectLanguage(p, effectiveHint),
+    }));
 
-      if (shouldCheckSecondPass) {
-        try {
-          const secondBundle: TesseractLangBundle =
-            pass1.metrics.likelyFontStyle === "naskh" && !hasStrictUrdu
-              ? "ara"
-              : !hasStrictUrdu && pass1.quality.passed
-                ? "ara"
-                : primaryBundle === "urd"
-                  ? "urd"
-                  : "urd+ara";
-          const secondPsm =
-            secondBundle === "urd"
-              ? PSM.SINGLE_COLUMN
-              : PSM.AUTO;
-          pass2 = await runPass(
-            secondBundle,
-            secondBundle === "ara" ? "naskh" : "nastaliq",
-            secondPsm,
-            undefined,
-            "soft_contrast"
-          );
-          if (
-            secondBundle === "urd" &&
-            !pass2.quality.passed &&
-            (!hasStrictUrdu || pass2.metrics.likelyFontStyle === "naskh")
-          ) {
-            const araCandidate = await runPass(
-              "urd+ara",
-              "nastaliq",
-              PSM.SINGLE_COLUMN,
-              undefined,
-              "soft_contrast"
-            );
-            if (araCandidate.quality.qualityScore > pass2.quality.qualityScore) {
-              pass2 = araCandidate;
-            }
-          }
-        } catch {
-          pass2 = null;
-        }
-      } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
-        try {
-          pass2 = await runPass("urd", "nastaliq", PSM.SINGLE_COLUMN, undefined, "soft_contrast");
-        } catch {
-          pass2 = null;
-        }
-      }
-    } else if (primaryBundle === "ara" || primaryBundle === "ara+eng") {
-      const expectedLineCount = pixelAnalysis.lineBands.length;
-      const missingLinesLikely =
-        expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.78;
-      const shouldCheckNastaliqUrdu =
-        needsCrossVerification ||
-        missingLinesLikely ||
-        pass1.metrics.likelyFontStyle === "nastaliq" ||
-        hasStrictUrdu;
-
-      if (shouldCheckNastaliqUrdu) {
-        try {
-          pass2 = await runPass(
-            hasStrictUrdu ? "urd" : !pass1.quality.passed || missingLinesLikely ? "ara" : "urd+ara",
-            hasStrictUrdu ? "nastaliq" : "naskh",
-            !pass1.quality.passed || missingLinesLikely ? PSM.SINGLE_COLUMN : PSM.AUTO,
-            undefined,
-            "soft_contrast"
-          );
-        } catch {
-          pass2 = null;
-        }
-      } else if (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40) {
-        try {
-          pass2 = await runPass("ara", "naskh", PSM.SINGLE_COLUMN, undefined, "soft_contrast");
-        } catch {
-          pass2 = null;
-        }
-      }
-    }
-  } else if (
-    !pass1.quality.passed ||
-    (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40)
-  ) {
-    try {
-      pass2 = await runPass(primaryBundle, primaryProfile, PSM.SINGLE_BLOCK, undefined, "soft_contrast");
-    } catch {
-      pass2 = null;
-    }
-  }
-
-  // Adaptive-binary retry if soft-contrast passes failed (e.g. uneven phone camera shadow)
-  const bestPreRetry =
-    pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
-      ? pass2
-      : pass1;
-  if (!bestPreRetry.quality.passed) {
-    try {
-      const retryPass = await runPass(
-        bestPreRetry.bundle,
-        bestPreRetry.metricProfile,
-        PSM.SINGLE_BLOCK,
-        `${engineLabelForSelection(bestPreRetry.bundle, requestedEngine)}-retry-binary`,
-        "adaptive_binary"
-      );
-      if (retryPass.quality.qualityScore > bestPreRetry.quality.qualityScore) {
-        if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
-          pass1 = retryPass;
-        } else {
-          pass2 = retryPass;
-        }
-      }
-    } catch {
-      // Ignore retry error; final gate handles low_quality cleanly
-    }
-  }
-
-  const {
-    paragraphs: reconciledParagraphs,
-    dominantBundle,
-    wordBoxes: mergedWordBoxes,
-  } = reconcileTwoPassParagraphs(pass1, pass2);
-
-  const partitionedFinal = partitionWatermarkAndUrlLines(
-    reconciledParagraphs.join("\n\n"),
-    skipWatermarks
-  );
-  for (const s of partitionedFinal.skippedLines) {
-    if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
-  }
-
-  const forceRtlSanitize =
-    isPureRtlBundle(dominantBundle) ||
-    pixelAnalysis.detectedImageScript === "arabic_script";
-
-  const learnedParagraphs = (partitionedFinal.cleanText || "")
-    .split(/\n{2,}/)
-    .map((p) => {
-      const sanitized = forceRtlSanitize
-        ? sanitizeRtlOcrText(p, { stripLatinNoise: true, repairReversed: false })
-        : p;
-      return applyLearnedOcrCorrections(sanitized, options?.bookId).text.trim();
-    })
-    .filter(Boolean);
-
-  const finalJoinedText = learnedParagraphs.join("\n\n");
-  const winnerCandidate =
-    pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
-      ? pass2
-      : pass1;
-  const finalWordBoxes =
-    mergedWordBoxes && mergedWordBoxes.length > 0
-      ? mergedWordBoxes
-      : extractWordBoxesFromBlocks(winnerCandidate.blocks);
-  const finalQuality = scoreOcrQuality({
-    text: finalJoinedText,
-    wordConfidences: winnerCandidate.blocks.flatMap((b) =>
-      b.words.map((w) => w.confidence)
-    ),
-    pageConfidence: winnerCandidate.confidence,
-    expectedImageScript: pixelAnalysis.detectedImageScript,
-    languageHint:
-      languageHint && languageHint !== "auto" ? languageHint : undefined,
-  });
-
-  const effectiveHint: LanguageCode =
-    normalizedHint && normalizedHint !== "mixed"
-      ? normalizedHint
-      : isArabicPreferredBundle(dominantBundle)
-        ? "ar"
-        : isUrduPreferredBundle(dominantBundle)
-          ? normalizedHint === "mixed"
-            ? "mixed"
-            : "ur"
-          : "en";
-
-  const elapsedMs = Math.max(1, Date.now() - ocrStartMs);
-
-  const diagnostics: OcrDiagnostics = {
-    detectedImageScript: pixelAnalysis.detectedImageScript,
-    imageScriptScores: {
-      arabic: pixelAnalysis.arabicScriptScore,
-      latin: pixelAnalysis.latinScriptScore,
-      dotShare: pixelAnalysis.dotComponentShare,
-      wideLigatureShare: pixelAnalysis.wideLigatureShare,
-    },
-    chosenEngine: engineLabelForSelection(dominantBundle, requestedEngine),
-    chosenModel: modelLabelForBundle(dominantBundle),
-    chosenLanguage: dominantBundle,
-    qualityScore: finalQuality.qualityScore,
-    meanConfidence: finalQuality.meanConfidence,
-    dictionaryMatchRatio: finalQuality.dictionaryMatchRatio,
-    scriptConsistency: finalQuality.scriptConsistency,
-    charPlausibility: finalQuality.charPlausibility,
-    passedGate: finalQuality.passed,
-    watermarkMasked:
-      Boolean(skipWatermarks && pixelAnalysis.maskedBands.length > 0) ||
-      allSkippedLines.length > 0,
-    maskedBands: pixelAnalysis.maskedBands,
-    skippedLines: allSkippedLines.slice(0, 12),
-    rawOcrText: winnerCandidate.unfilteredRawText.slice(0, 4000),
-    finalText: finalJoinedText.slice(0, 4000),
-    elapsedMs,
-    pageWidthPx: initialPrepared.coordTransform.uncroppedW || initialPrepared.width,
-    pageHeightPx: initialPrepared.coordTransform.uncroppedH || initialPrepared.height,
-    attemptHistory,
-    failureReason: finalQuality.passed
-      ? undefined
-      : finalQuality.failureReasons.join(", "),
-    timestamp: Date.now(),
-  };
-
-  if (!finalQuality.passed || !finalJoinedText) {
     return {
-      paragraphs: learnedParagraphs.map((p) => ({
-        text: p,
-        language: detectLanguage(p, effectiveHint),
-      })),
-      detectedPrimaryLanguage: effectiveHint,
-      notes:
-        finalQuality.failureReasons.length > 0
-          ? `OCR quality low (${finalQuality.failureReasons.join(", ")}) — retry, pick language, crop, or edit.`
-          : "OCR quality low — please review or retry.",
-      ocrStatus: "low_quality",
+      paragraphs,
+      detectedPrimaryLanguage: finalJoinedText
+        ? detectLanguage(finalJoinedText, effectiveHint)
+        : effectiveHint,
+      notes: finalCoverage.possiblyIncomplete
+        ? `Possibly incomplete scan (${Math.round(finalCoverage.coverageRatio * 100)}% coverage) — tap Rescan if lines are missing.`
+        : pass2
+          ? "Scanned offline with Two-Pass Nastaliq/Naskh OCR."
+          : "Scanned offline with On-Device Tesseract OCR.",
+      ocrStatus: "done",
       confidence: finalQuality.meanConfidence,
       engine: diagnostics.chosenEngine,
       diagnostics,
       wordBoxes: finalWordBoxes,
     };
+  } finally {
+    options?.signal?.removeEventListener("abort", onExternalAbort);
+    activeOcrJobs.delete(jobId);
   }
-
-  const paragraphs = learnedParagraphs.map((p) => ({
-    text: p,
-    language: detectLanguage(p, effectiveHint),
-  }));
-
-  return {
-    paragraphs,
-    detectedPrimaryLanguage: finalJoinedText
-      ? detectLanguage(finalJoinedText, effectiveHint)
-      : effectiveHint,
-    notes: pass2
-      ? "Scanned offline with Two-Pass Nastaliq/Naskh OCR."
-      : "Scanned offline with On-Device Tesseract OCR.",
-    ocrStatus: "done",
-    confidence: finalQuality.meanConfidence,
-    engine: diagnostics.chosenEngine,
-    diagnostics,
-    wordBoxes: finalWordBoxes,
-  };
 }
 
 export async function rescanPageOnDevice(
@@ -1662,6 +1884,8 @@ export async function extractImageBookFromDataUrl(
   let page: BookPage;
   let detectedLang: LanguageCode = "mixed";
 
+  await putPersistedPageImageDataUrl(bookId, 1, croppedDataUrl, "orig").catch(() => false);
+
   try {
     const ocr = await runOnDeviceTesseractOcr(croppedDataUrl, ocrLanguageOverride);
     const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n");
@@ -1674,7 +1898,6 @@ export async function extractImageBookFromDataUrl(
           : ocrText || "[No readable text detected in this photo]",
       isScanned: true,
       ocrStatus: ocr.ocrStatus || "done",
-      imageDataUrl: croppedDataUrl,
       ocrNotes: ocr.notes,
       ocrConfidence: ocr.confidence,
       ocrEngine: ocr.engine,
@@ -1687,11 +1910,12 @@ export async function extractImageBookFromDataUrl(
       text: "",
       isScanned: true,
       ocrStatus: "error",
-      imageDataUrl: croppedDataUrl,
       ocrNotes:
         err instanceof Error ? err.message : "On-device OCR could not finish.",
     };
   }
+
+  const compactCoverUrl = await shrinkImageDataUrlForCover(croppedDataUrl, 360);
 
   return {
     id: bookId,
@@ -1702,7 +1926,8 @@ export async function extractImageBookFromDataUrl(
     updatedAt: now,
     pages: [page],
     rawText: (page.text || "").slice(0, 1200),
-    coverDataUrl: croppedDataUrl,
+    hasStoredPdfBlob: false,
+    coverDataUrl: compactCoverUrl || croppedDataUrl,
     lastRead: {
       pageIndex: 0,
       sentenceIndex: 0,
@@ -1711,6 +1936,42 @@ export async function extractImageBookFromDataUrl(
       updatedAt: now,
     },
   };
+}
+
+async function shrinkImageDataUrlForCover(
+  dataUrl: string,
+  maxWidth = 360
+): Promise<string | undefined> {
+  if (typeof document === "undefined" || !dataUrl.startsWith("data:image/")) {
+    return undefined;
+  }
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(undefined);
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      try {
+        const scale = Math.min(1, maxWidth / Math.max(1, img.width));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx) {
+          resolve(undefined);
+          return;
+        }
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.72));
+      } catch {
+        resolve(undefined);
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+    img.src = dataUrl;
+  });
 }
 
 export async function extractBookFromFile(
@@ -1859,12 +2120,7 @@ export async function extractBookFromFile(
       detail: "Saving book offline to library...",
     });
 
-    try {
-      await saveBookFileBlob(bookId, file);
-      hasStoredPdfBlob = true;
-    } catch {
-      hasStoredPdfBlob = false;
-    }
+    hasStoredPdfBlob = false;
 
     const previewText = pages
       .filter((p) => p.text)
@@ -1970,7 +2226,6 @@ export async function extractBookFromFile(
     chapters,
     rawText: previewText.slice(0, 1200),
     hasStoredPdfBlob,
-    coverDataUrl: pages[0]?.imageDataUrl,
     lastRead: {
       pageIndex: 0,
       sentenceIndex: 0,
@@ -2232,6 +2487,7 @@ export async function createInstantBookFromNativeUri(
         new File([blob], fileName, { type: entry.mimeType || "image/jpeg" }),
         1500
       );
+      await putPersistedPageImageDataUrl(bookId, 1, imgUrl, "orig").catch(() => false);
       coverDataUrl = imgUrl;
       pages = [
         {
@@ -2239,7 +2495,6 @@ export async function createInstantBookFromNativeUri(
           text: "",
           isScanned: true,
           ocrStatus: "pending",
-          imageDataUrl: imgUrl,
         },
       ];
     } else {
@@ -2425,6 +2680,7 @@ export async function createInstantBookFromFile(
     sourceType = "image";
     backgroundStatus = "idle";
     const imgUrl = await fileToPreviewDataUrl(file, 1500);
+    await putPersistedPageImageDataUrl(bookId, 1, imgUrl, "orig").catch(() => false);
     coverDataUrl = imgUrl;
     pages = [
       {
@@ -2432,7 +2688,6 @@ export async function createInstantBookFromFile(
         text: "",
         isScanned: true,
         ocrStatus: "pending",
-        imageDataUrl: imgUrl,
       },
     ];
   } else {

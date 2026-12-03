@@ -4,17 +4,22 @@ import {
   openPdfForBook,
   type ManagedPdfDocument,
 } from "../lib/pdfConfig";
-
-import type { Book } from "../types/book";
+import type { BookSourceType, SourceUriAccess } from "../types/book";
+import {
+  getCachedPageEntry,
+  getPersistedPageImageObjectUrl,
+  putMemoryPageImageBlob,
+  viewerProfiler,
+} from "../lib/pageImageCache";
 
 interface BackgroundPageCanvasProps {
-  book?: Book;
   bookId: string;
-  hasStoredPdfBlob?: boolean;
+  sourceType: BookSourceType;
+  sourceUri?: string;
+  sourceUriAccess?: SourceUriAccess;
   hasFolderOriginal?: boolean;
   originalExt?: string;
   pageNumber: number;
-  imageDataUrl?: string;
 }
 
 /**
@@ -22,15 +27,17 @@ interface BackgroundPageCanvasProps {
  * so readers retain visual context (margins, layout, illustrations, calligraphy)
  * of the original page while reading or following synchronized audio.
  */
-export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
-  book,
+const BackgroundPageCanvasInner: React.FC<BackgroundPageCanvasProps> = ({
   bookId,
-  hasStoredPdfBlob,
+  sourceType,
+  sourceUri,
+  sourceUriAccess,
   hasFolderOriginal,
   originalExt,
   pageNumber,
-  imageDataUrl,
 }) => {
+  viewerProfiler.recordBackgroundRender();
+
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
@@ -77,23 +84,41 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
         ctx.fillStyle = "#FFFFFF";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        viewerProfiler.recordCanvasRedraw();
       };
       img.src = src;
     };
 
-    if (imageDataUrl) {
-      drawImageToCanvas(imageDataUrl);
+    if (sourceType === "image") {
+      const cached = getCachedPageEntry(bookId, pageNumber, "orig");
+      if (cached) {
+        drawImageToCanvas(cached.objectUrl);
+      } else {
+        void getPersistedPageImageObjectUrl(bookId, pageNumber, "orig").then(
+          (url) => {
+            if (!cancelled && url) drawImageToCanvas(url);
+          }
+        );
+      }
       return () => {
         cancelled = true;
       };
     }
 
     const hasExternalSource = Boolean(
-      book?.sourceUri && book.sourceUriAccess !== "missing"
+      sourceUri && sourceUriAccess !== "missing"
     );
-    if (!hasStoredPdfBlob && !hasFolderOriginal && !hasExternalSource) return;
+    if (sourceType !== "pdf" && !hasFolderOriginal && !hasExternalSource) return;
 
     const renderPdfPage = async () => {
+      const cached =
+        getCachedPageEntry(bookId, pageNumber, "100") ||
+        getCachedPageEntry(bookId, pageNumber, "bg");
+      if (cached) {
+        drawImageToCanvas(cached.objectUrl);
+        return;
+      }
+
       let activePage: pdfjsLib.PDFPageProxy | null = null;
       let offscreen: HTMLCanvasElement | null = null;
 
@@ -104,7 +129,7 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
             managedPdfRef.current = null;
           }
           const loaded = await openPdfForBook(
-            book || bookId,
+            { id: bookId, sourceUri, sourceUriAccess, originalExt } as never,
             originalExt || "pdf"
           );
           if (!loaded || cancelled || mySeq !== renderSeqRef.current) {
@@ -160,6 +185,19 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(offscreen, 0, 0);
         }
+        viewerProfiler.recordCanvasRedraw();
+
+        if (typeof offscreen.toBlob === "function") {
+          offscreen.toBlob(
+            (blob) => {
+              if (blob && !cancelled) {
+                putMemoryPageImageBlob(bookId, pageNumber, blob, "bg");
+              }
+            },
+            "image/jpeg",
+            0.85
+          );
+        }
       } catch {
         // Ignore cancellation or transient preview failures on background watermark
       } finally {
@@ -182,19 +220,24 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
       }
     };
   }, [
-    book,
     bookId,
-    hasStoredPdfBlob,
+    sourceType,
+    sourceUri,
+    sourceUriAccess,
     hasFolderOriginal,
     originalExt,
     pageNumber,
-    imageDataUrl,
   ]);
 
   const hasExternalSource = Boolean(
-    book?.sourceUri && book.sourceUriAccess !== "missing"
+    sourceUri && sourceUriAccess !== "missing"
   );
-  if (!hasStoredPdfBlob && !hasFolderOriginal && !hasExternalSource && !imageDataUrl) {
+  if (
+    sourceType !== "image" &&
+    sourceType !== "pdf" &&
+    !hasFolderOriginal &&
+    !hasExternalSource
+  ) {
     return null;
   }
 
@@ -213,3 +256,5 @@ export const BackgroundPageCanvas: React.FC<BackgroundPageCanvasProps> = ({
     </div>
   );
 };
+
+export const BackgroundPageCanvas = React.memo(BackgroundPageCanvasInner);

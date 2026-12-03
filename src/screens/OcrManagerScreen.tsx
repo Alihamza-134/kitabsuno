@@ -649,6 +649,26 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                             : ""}
                         </span>
                       </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugCoverage")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.coverageRatio !== undefined
+                            ? `${Math.round(diag.coverageRatio * 100)}% (${diag.recognizedLines ?? 0}/${diag.expectedLineBands ?? 0})`
+                            : "—"}
+                          {diag.possiblyIncomplete ? " · incomplete" : ""}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugSettings")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          PSM {diag.psm || "auto"} · {diag.enhanceMode || "natural"}
+                          {diag.workerSlots ? ` · ${diag.workerSlots}w` : ""}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--ks-border)]">
@@ -683,6 +703,29 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                     {diag.failureReason && (
                       <div className="text-[11px] font-medium text-[var(--ks-warning)]">
                         {t(uiLang, "ocrDiagnosticsFailure")}: {diag.failureReason}
+                      </div>
+                    )}
+
+                    {(diag.droppedOrFlaggedItems || []).length > 0 && (
+                      <div className="pt-2 border-t border-[var(--ks-border)] space-y-1">
+                        <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugDropped")} ({(diag.droppedOrFlaggedItems || []).length})
+                        </div>
+                        <div className="max-h-24 overflow-y-auto space-y-1">
+                          {(diag.droppedOrFlaggedItems || []).map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="text-[11px] flex items-center justify-between gap-2"
+                            >
+                              <span dir="auto" className="truncate">
+                                [{item.stage}] {item.text}
+                              </span>
+                              <span className="shrink-0 font-mono-tabular text-[var(--ks-text-muted)]">
+                                {item.retained ? "kept" : "dropped"} · {item.reason}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
 

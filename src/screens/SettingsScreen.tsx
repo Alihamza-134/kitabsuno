@@ -28,6 +28,11 @@ import {
 import { getAppCacheStats } from "../lib/folderStorage";
 import { BottomSheet } from "../components/BottomSheet";
 import { formatBytes, triggerHaptic } from "../lib/rtl";
+import {
+  getAppVersionName,
+  refreshRuntimeAppInfo,
+  subscribeRuntimeAppInfo,
+} from "../lib/appVersion";
 import { t } from "../i18n";
 
 const OSS_LICENSES = [
@@ -70,6 +75,13 @@ export const SettingsScreen: React.FC = () => {
   const [faqOpen, setFaqOpen] = useState<number | null>(0);
   const [eraseSheetOpen, setEraseSheetOpen] = useState(false);
   const [busyBackup, setBusyBackup] = useState(false);
+  const [appVersion, setAppVersion] = useState(() => getAppVersionName());
+
+  useEffect(() => {
+    const unsub = subscribeRuntimeAppInfo((info) => setAppVersion(info.versionName));
+    void refreshRuntimeAppInfo().then((info) => setAppVersion(info.versionName));
+    return unsub;
+  }, []);
 
   const refreshStorageStats = useCallback(() => {
     void getStorageUsageEstimate().then((s) => setTotalStorageBytes(s.usedBytes));
@@ -702,7 +714,7 @@ export const SettingsScreen: React.FC = () => {
                 {t(uiLang, "appTitle")}
               </span>
               <span className="text-xs text-[var(--ks-text-muted)]">
-                {t(uiLang, "appVersionLabel")}
+                {t(uiLang, "appVersionLabel", { version: appVersion })}
               </span>
             </div>
             <div className="rounded-xl border border-[var(--ks-accent)]/35 bg-[var(--ks-accent-soft)] p-3 space-y-1">

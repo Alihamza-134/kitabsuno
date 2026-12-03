@@ -1,5 +1,4 @@
 import * as pdfjsLib from "pdfjs-dist";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { Book } from "../types/book";
 import {
   fetchBookStreamArrayBuffer,
@@ -13,7 +12,22 @@ import {
   registerBookUriNative,
 } from "./folderStorage";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+let workerInitPromise: Promise<void> | null = null;
+async function ensurePdfWorker(): Promise<void> {
+  if (typeof window === "undefined" || pdfjsLib.GlobalWorkerOptions.workerSrc) {
+    return;
+  }
+  if (!workerInitPromise) {
+    workerInitPromise = import("pdfjs-dist/build/pdf.worker.min.mjs?url")
+      .then((mod) => {
+        if (mod?.default) {
+          pdfjsLib.GlobalWorkerOptions.workerSrc = mod.default;
+        }
+      })
+      .catch(() => {});
+  }
+  await workerInitPromise;
+}
 
 export { pdfjsLib };
 
@@ -199,6 +213,7 @@ export async function openPdfFromBlob(
       "This PDF file appears corrupted or incomplete and cannot be opened."
     );
   }
+  await ensurePdfWorker();
 
   if (
     blob.size > DIRECT_BUFFER_THRESHOLD_BYTES &&
@@ -302,6 +317,7 @@ export async function openPdfFromFolder(
 ): Promise<ManagedPdfDocument | null> {
   const info = await getOriginalBookInfoFromFolder(bookId, ext);
   if (!info.exists || info.size <= 0) return null;
+  await ensurePdfWorker();
 
   if (
     info.size > DIRECT_BUFFER_THRESHOLD_BYTES &&
@@ -362,6 +378,7 @@ export async function openPdfFromExternalUri(
   bookIdHint?: string
 ): Promise<ManagedPdfDocument | null> {
   if (!uri) return null;
+  await ensurePdfWorker();
 
   const streamBookId =
     bookIdHint || `tmp_${Math.abs(hashString(uri)).toString(36)}`;
@@ -417,11 +434,16 @@ function hashString(input: string): number {
   return h | 0;
 }
 
+export function hasSessionFileBlob(bookId: string): boolean {
+  const blob = sessionFileBlobs.get(bookId);
+  return Boolean(blob && blob.size > 0);
+}
+
 /**
  * Opens a PDF cleanly from:
  * 1) Native Android HTTP Range stream (`https://localhost/__book/<id>`)
- * 2) IndexedDB cache blob (for web imports or temporary copies)
- * 3) Persistent cache fallback
+ * 2) In-memory session File/Blob (current import session)
+ * 3) Persistent folder / cache fallback (range-read or blob)
  */
 export async function openPdfForBook(
   bookOrId: Book | string,
@@ -445,7 +467,7 @@ export async function openPdfForBook(
       if (err instanceof PdfPasswordRequiredError) {
         throw err;
       }
-      // Fall through to cached blob / folder copy if available
+      // Fall through to session blob / folder cache if available
     }
   }
 
@@ -454,10 +476,5 @@ export async function openPdfForBook(
     return await openPdfFromBlob(sessionBlob, password);
   }
 
-  const { loadBookFileBlob } = await import("./storage");
-  const blob = await loadBookFileBlob(bookId);
-  if (blob && blob.size > 0) {
-    return await openPdfFromBlob(blob, password);
-  }
   return await openPdfFromFolder(bookId, resolvedExt, password);
 }
