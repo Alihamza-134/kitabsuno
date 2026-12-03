@@ -460,7 +460,7 @@ export class PdfOcrScheduler {
             ocrNotes,
             ocrConfidence: result.confidence,
             ocrEngine: result.engine || "tesseract-wasm-v7",
-            ocrVersion: 3,
+            ocrVersion: 4,
             ocrDiagnostics: result.diagnostics,
             ocrWordBoxes: result.wordBoxes,
             userEdited: false,

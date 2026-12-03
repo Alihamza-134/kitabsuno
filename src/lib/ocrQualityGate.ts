@@ -156,6 +156,7 @@ const RAW_URDU_WORDS = `
 کعبہ خانہ کعبہ فرش بچھایا بیٹھتے بیٹھتا قریب ارد گرد سائے سرپرست معیت مسافت کلومیٹر پانچ سو ہزار میل بیماری شدت اختیار
 واقعہ خطرہ محسوس حوالے کر عمر برس مہینے دن رات صلبی کسے قسم تقدیر قسمت تنہا یاد وفا شوہر متوفی میاں
 ابن ہشام صحیح مسلم بخاری ترمذی نسائی ابو داؤد مسند احمد سیرہ سیرت طبقات ابن سعد تاریخ طبری فتح الباری
+شخص محترم خدمت تعارف ترجمہ مسودہ وعدہ تشریف طباعت حسن کمال نظر فضل کرم سرپرستی استاد رہنمائی دوست علمی مشورہ مشوروں نتیجہ کوتاہی ذمہ دار ممنون مصروفیت مصروفیتوں باوجود مختصر جامع تبصرہ صورت نوازا خطاط شکریہ ادا تصحیح کتابت خندہ پیشانی سعادت عزیز آرٹسٹ آخرت آخر دعا امت مسلمہ اصلاح باعث ناشر والدین اساتذہ اکرم شفاعت نصیب مرحلہ تعاون آمین ثم بارک علیہ الرحیق المختوم مبارکپوری سلفیہ موصوف بیت گزری الفاظ لبادہ اوڑھ فوراً حاضر لائے وفا دسمبر ماں بہن بھائی
 `;
 
 // High-frequency Arabic & Quranic/Islamic lexicon
@@ -163,7 +164,7 @@ const RAW_ARABIC_WORDS = `
 بسم الله الرحمن الرحيم الحمد رب العالمين الملك يوم الدين اياك نعبد نستعين اهدنا الصراط المستقيم
 الذي التي الذين اللاتي بنعمته تتم الصالحات اشهد ان لا اله الا وحده شريك له محمدا عبده رسوله
 صلى عليه وسلم وصفيه خليله ادى الرسالة بلغ الامانة نصح الامة وكشف الغمة فصلى تسليما كثيرا
-تبارك تعالى سبحانه عز وجل اللهم امين رضى عنه عنها عنهم اجمعين رحمه غفر
+تبارك تعالى سبحانه عز وجل اللهم امين رضى عنه عنها عنهم اجمعين رحمه غفر وبارك
 من في عن على الى حتى مع عند بين قبل بعد فوق تحت دون نحو حول خلال
 هذا هذه هؤلاء ذلك تلك اولئك هنا هناك ثم او ام بل لكن لو اذا اذ ان كان يكون كانت كانوا
 قال قالوا يقول قلت قلنا حدثنا اخبرنا روى عن
@@ -514,7 +515,17 @@ export function scoreOcrQuality(
     rawScore = Math.min(rawScore, 26);
     failureReasons.push("excessive_single_char_fragments");
   }
-  if (meanConfidence < 0.34 && dictionaryMatchRatio < 0.22) {
+  const isReadablePureRtl =
+    arabicScriptShare >= 0.88 &&
+    tokenCount >= 24 &&
+    matchedTokenCount >= 10 &&
+    dictionaryMatchRatio >= 0.16 &&
+    charPlausibility >= 0.65 &&
+    meanConfidence >= 0.24 &&
+    fragmentRatio < 0.45 &&
+    !embeddedLatinNoiseInRtl;
+
+  if (meanConfidence < 0.34 && dictionaryMatchRatio < 0.22 && !isReadablePureRtl) {
     rawScore = Math.min(rawScore, 34);
     failureReasons.push("very_low_ocr_confidence");
   }
@@ -526,9 +537,10 @@ export function scoreOcrQuality(
   );
   const passed =
     !hasScriptFailure &&
-    qualityScore >= 46 &&
-    charPlausibility >= 0.48 &&
-    !(tokenCount >= 6 && dictionaryMatchRatio < 0.2 && !(meanConfidence >= 0.72 && charPlausibility >= 0.72));
+    ((qualityScore >= 46 &&
+      charPlausibility >= 0.48 &&
+      !(tokenCount >= 6 && dictionaryMatchRatio < 0.2 && !(meanConfidence >= 0.72 && charPlausibility >= 0.72))) ||
+      isReadablePureRtl);
 
   if (!passed && failureReasons.length === 0) {
     if (dictionaryMatchRatio < 0.2) failureReasons.push("low_dictionary_coverage");

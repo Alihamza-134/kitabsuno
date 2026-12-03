@@ -364,10 +364,25 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
       };
     }
 
-    const isPreV3UneditedScanned =
-      p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 3;
+    const isPreV4UneditedScanned =
+      p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 4;
+    const canReOcr = Boolean(
+      book.hasStoredPdfBlob ||
+      book.sourceUri ||
+      book.hasFolderOriginal ||
+      p.imageDataUrl
+    );
+    const hasOutdatedWordBoxes =
+      isPreV4UneditedScanned &&
+      canReOcr &&
+      Array.isArray(p.ocrWordBoxes) &&
+      p.ocrWordBoxes.length > 0;
+    const isPreV4RetryableLowQuality =
+      isPreV4UneditedScanned &&
+      canReOcr &&
+      p.ocrStatus === "low_quality";
     const hasEmbeddedRtlNoise =
-      isPreV3UneditedScanned &&
+      isPreV4UneditedScanned &&
       Boolean(cleaned) &&
       (() => {
         const q = scoreOcrQuality({
@@ -395,9 +410,11 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
     if (
       p.isScanned &&
       !p.userEdited &&
-      (p.ocrStatus === "done" || isPreV3UneditedScanned) &&
-      cleaned &&
-      (isLikelyOcrGibberish(cleaned) || hasEmbeddedRtlNoise)
+      (isPreV4RetryableLowQuality ||
+        hasOutdatedWordBoxes ||
+        ((p.ocrStatus === "done" || isPreV4UneditedScanned) &&
+          cleaned &&
+          (isLikelyOcrGibberish(cleaned) || hasEmbeddedRtlNoise)))
     ) {
       changed = true;
       return {

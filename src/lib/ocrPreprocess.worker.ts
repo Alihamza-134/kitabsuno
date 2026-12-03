@@ -20,6 +20,8 @@ export interface PreprocessOcrResult {
   analysis: ImageScriptAnalysis;
   skewDeg: number;
   croppedMarginPx: { top: number; bottom: number; left: number; right: number };
+  originOffsetPx: { x: number; y: number };
+  uncroppedSize: { width: number; height: number };
 }
 
 /**
@@ -131,7 +133,7 @@ function applyUnsharpAndSoftContrast(
   src: Uint8Array,
   width: number,
   height: number,
-  amount = 0.85
+  amount = 0.72
 ): Uint8Array {
   const out = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
@@ -150,10 +152,11 @@ function applyUnsharpAndSoftContrast(
           2 * c) /
         6;
       const sharpened = Math.max(0, Math.min(255, c + amount * (c - blur)));
-      // Gentle soft-knee gamma contrast curve preserving anti-aliased Nastaliq strokes & nuqta dots
-      const linear = Math.max(0, Math.min(1, (sharpened - 48) / (222 - 48)));
-      const curved = Math.round(Math.pow(linear, 1.15) * 255);
-      out[rowOff + x] = curved >= 238 ? 255 : curved;
+      // Crisp-ink tone curve calibrated for Nastaliq nuqta dots & hairlines:
+      // deepens faint anti-aliased strokes while keeping clean paper pure white.
+      const linear = Math.max(0, Math.min(1, (sharpened - 62) / (214 - 62)));
+      const curved = Math.round(Math.pow(linear, 1.42) * 255);
+      out[rowOff + x] = sharpened >= 214 ? 255 : curved >= 242 ? 255 : curved;
     }
   }
   return out;
@@ -310,7 +313,7 @@ export function preprocessRgbaForOcr(
       normalized,
       safeW,
       safeH,
-      metricProfile === "nastaliq" ? 0.9 : 0.65
+      metricProfile === "nastaliq" ? 0.72 : 0.55
     );
   }
 
@@ -421,13 +424,18 @@ export function preprocessRgbaForOcr(
     }
   }
 
-  const outW = cropX1 - cropX0 + 1;
-  const outH = cropY1 - cropY0 + 1;
+  const croppedW = cropX1 - cropX0 + 1;
+  const croppedH = cropY1 - cropY0 + 1;
+  // Guarantee a clean 24px white quiet zone around cropped content so edge lines never touch image borders
+  const quietPad = doCrop ? 24 : 0;
+  const outW = croppedW + quietPad * 2;
+  const outH = croppedH + quietPad * 2;
   const outRgba = new Uint8ClampedArray(outW * outH * 4);
-  for (let y = 0; y < outH; y++) {
+  outRgba.fill(255);
+  for (let y = 0; y < croppedH; y++) {
     const srcRow = (cropY0 + y) * safeW + cropX0;
-    const dstRow = y * outW;
-    for (let x = 0; x < outW; x++) {
+    const dstRow = (y + quietPad) * outW + quietPad;
+    for (let x = 0; x < croppedW; x++) {
       const g = processed[srcRow + x];
       const o = (dstRow + x) * 4;
       outRgba[o] = g;
@@ -470,6 +478,14 @@ export function preprocessRgbaForOcr(
       left: cropX0,
       right: safeW - 1 - cropX1,
     },
+    originOffsetPx: {
+      x: cropX0 - quietPad,
+      y: cropY0 - quietPad,
+    },
+    uncroppedSize: {
+      width: safeW,
+      height: safeH,
+    },
   };
 }
 
@@ -502,6 +518,8 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
           analysis: res.analysis,
           skewDeg: res.skewDeg,
           croppedMarginPx: res.croppedMarginPx,
+          originOffsetPx: res.originOffsetPx,
+          uncroppedSize: res.uncroppedSize,
         },
         [transferBuf]
       );

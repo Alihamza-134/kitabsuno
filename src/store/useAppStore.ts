@@ -2579,7 +2579,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               ocrNotes: res.notes,
               ocrConfidence: res.confidence,
               ocrEngine: res.engine || page.ocrEngine,
-              ocrVersion: Math.max(3, (page.ocrVersion || 2) + 1),
+              ocrVersion: Math.max(4, (page.ocrVersion || 3) + 1),
               ocrDiagnostics: res.diagnostics,
               ocrWordBoxes: res.wordBoxes,
               userEdited: false,

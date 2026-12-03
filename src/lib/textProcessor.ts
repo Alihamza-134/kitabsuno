@@ -113,17 +113,18 @@ const KNOWN_KEEP_URL_RE =
  */
 export function sanitizeRtlOcrText(
   text: string,
-  options: { stripLatinNoise?: boolean } = {}
+  options: { stripLatinNoise?: boolean; repairReversed?: boolean } = {}
 ): string {
   if (!text) return "";
   const stripLatinNoise = options.stripLatinNoise !== false;
+  const shouldRepairReversed = options.repairReversed === true;
   const normalized = normalizeArabicPresentationForms(text).replace(
     /\r\n/g,
     "\n"
   );
 
   const cleanedLines = normalized.split("\n").map((line) => {
-    let out = repairReversedRtlLine(line)
+    let out = (shouldRepairReversed ? repairReversedRtlLine(line) : line)
       // Remove box-frame borders & stray rule glyphs from boxed side-headings / footnotes
       .replace(/[|│┃║¦¬¤§\[\]{}]+/g, " ")
       .replace(/(?:^|\s)[_=~\\/<>*^`]{1,}(?=\s|$)/g, " ")
@@ -134,25 +135,28 @@ export function sanitizeRtlOcrText(
     ).length;
     const latinCount = (out.match(/[A-Za-z]/g) || []).length;
 
-    if (stripLatinNoise && rtlCount >= 4 && rtlCount >= latinCount) {
-      // Remove isolated Latin hallucination tokens embedded inside Urdu/Arabic lines
-      // while preserving explicit domains/URLs if present on their own
+    if (stripLatinNoise && rtlCount >= 3 && rtlCount >= latinCount) {
+      // Remove isolated Latin hallucination tokens embedded inside Urdu/Arabic lines,
+      // and strip stray Latin characters glued onto valid multi-letter RTL words instead of dropping the word.
       out = out
         .split(/\s+/)
-        .filter((tok) => {
-          if (!tok) return false;
-          if (KNOWN_KEEP_URL_RE.test(tok)) return true;
+        .map((tok) => {
+          if (!tok) return "";
+          if (KNOWN_KEEP_URL_RE.test(tok)) return tok;
           const bareLatin = tok.replace(/[^A-Za-z]/g, "");
           const bareRtl = tok.replace(/[^\u0600-\u06FF]/g, "");
           if (bareLatin.length > 0 && bareRtl.length === 0) {
-            // Drop Latin hallucinations embedded in RTL lines
-            return false;
+            return "";
           }
           if (bareLatin.length > 0 && bareRtl.length > 0) {
-            return false;
+            if (bareRtl.length >= 2 && bareLatin.length <= 2) {
+              return tok.replace(/[A-Za-z]/g, "");
+            }
+            return "";
           }
-          return true;
+          return tok;
         })
+        .filter(Boolean)
         .join(" ");
     }
 
@@ -194,15 +198,15 @@ export function normalizeIndicDigitsToAscii(text: string): string {
 export function repairReversedRtlLine(line: string): string {
   if (!line || !/[\u0600-\u06FF]/.test(line)) return line;
   const tokens = line.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length < 2) return line;
+  if (tokens.length < 3) return line;
 
   let reversedHits = 0;
   let forwardHits = 0;
 
   for (const rawTok of tokens) {
     const bare = rawTok.replace(/[^\u0600-\u06FF]/g, "");
-    if (!bare) continue;
-    // Badi ye (ے) and Noon Ghunna (ں) and Taa Marbuta (ۃ/ة) NEVER legally begin an Urdu/Arabic word
+    if (bare.length < 2) continue;
+    // Badi ye (ے), Noon Ghunna (ں), and Taa Marbuta (ۃ/ة) NEVER begin a real multi-char Urdu/Arabic word
     if (/^[\u06D2\u06BA\u06C3\u0629\u0649]/.test(bare)) {
       reversedHits += 2;
     }
@@ -217,7 +221,7 @@ export function repairReversedRtlLine(line: string): string {
     }
   }
 
-  if (reversedHits >= 3 && reversedHits > forwardHits) {
+  if (reversedHits >= 4 && reversedHits > forwardHits * 1.35) {
     // Reverse characters inside each pure RTL token and reverse RTL contiguous runs
     const fixedTokens = tokens.map((tok) => {
       if (
@@ -240,7 +244,22 @@ export function repairReversedRtlLine(line: string): string {
       return tok;
     });
     fixedTokens.reverse();
-    return fixedTokens.join(" ");
+    const candidate = fixedTokens.join(" ");
+    // Verify the repaired line genuinely has strictly more forward Urdu/Arabic dictionary words
+    let postForwardHits = 0;
+    for (const tok of fixedTokens) {
+      const bare = tok.replace(/[^\u0600-\u06FF]/g, "");
+      if (bare.length < 2) continue;
+      if (
+        new RegExp(URDU_FUNCTION_WORDS_RE.source).test(` ${bare} `) ||
+        new RegExp(ARABIC_COMMON_WORDS_RE.source).test(` ${bare} `)
+      ) {
+        postForwardHits += 2;
+      }
+    }
+    if (postForwardHits > forwardHits) {
+      return candidate;
+    }
   }
 
   return line;
@@ -1566,14 +1585,14 @@ export function isLikelyOcrGibberish(text: string): boolean {
     if (tokens.length >= 5 && singleNoise / tokens.length >= 0.8) {
       return true;
     }
-    if (arabicWords.length >= 8) {
+    if (arabicWords.length >= 10) {
       const tinyRtl = arabicWords.filter((w) => w.length <= 2).length;
       const avgRtlLen =
         arabicWords.reduce((sum, w) => sum + w.length, 0) / arabicWords.length;
       if (
-        tinyRtl / arabicWords.length >= 0.72 &&
-        avgRtlLen <= 2.25 &&
-        totalRtlLexCount <= 2
+        tinyRtl / arabicWords.length >= 0.78 &&
+        avgRtlLen <= 2.15 &&
+        totalRtlLexCount <= 1
       ) {
         return true;
       }

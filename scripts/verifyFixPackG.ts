@@ -26,12 +26,19 @@ import { DEFAULT_SETTINGS } from "../src/lib/storage";
 import { analyzeImagePixelsForOcr } from "../src/lib/ocrImageAnalyzer";
 import { preprocessRgbaForOcr } from "../src/lib/ocrPreprocess.worker";
 import { scoreOcrQuality } from "../src/lib/ocrQualityGate";
+import { computeSentenceHighlightBoxes } from "../src/lib/highlightMatcher";
+import {
+  mapProcessedBboxToNormalizedPage,
+  reconcileTwoPassParagraphs,
+  type TwoPassCandidate,
+} from "../src/lib/ocrReconciler";
 import {
   buildDeviceTtsSegments,
   isLikelyOcrGibberish,
   normalizeArabicForTts,
   normalizeSegmentTextForLanguage,
   parseDocumentText,
+  repairReversedRtlLine,
   sanitizeRtlOcrText,
   splitParagraphIntoSentences,
   stripDiacriticsFromText,
@@ -400,12 +407,205 @@ async function run() {
     "Short genuine English noun phrase in Urdu prose must never be flagged as gibberish"
   );
 
-  // 3c) sanitizeRtlOcrText removes box rules and isolated Latin hallucinations while keeping Urdu
-  const rawWithBoxAndNoise = "| ماں کی آغوشِ محبت میں ] Heirs\nاس واقعے کے بعد ial be حلیمہ کو خطرہ محسوس ہوا۔";
-  const cleanedRtl = sanitizeRtlOcrText(rawWithBoxAndNoise, { stripLatinNoise: true });
+  // 3c) sanitizeRtlOcrText removes box rules and isolated Latin hallucinations while keeping Urdu,
+  //     and preserves RTL words that had 1-2 stray attached ASCII characters
+  const rawWithBoxAndNoise =
+    "| ماں کی آغوشِ محبت میں ] Heirs\nاس واقعے کے بعد ial be حلیمہa کو خطرہ محسوس ہوا۔";
+  const cleanedRtl = sanitizeRtlOcrText(rawWithBoxAndNoise, {
+    stripLatinNoise: true,
+    repairReversed: false,
+  });
   assert.ok(!cleanedRtl.includes("Heirs") && !cleanedRtl.includes("ial"), "Latin OCR noise must be stripped");
   assert.ok(!cleanedRtl.includes("|") && !cleanedRtl.includes("]"), "Box border glyphs must be stripped");
-  assert.ok(cleanedRtl.includes("حلیمہ کو خطرہ محسوس ہوا"), "Genuine Urdu text must be preserved");
+  assert.ok(cleanedRtl.includes("حلیمہ کو خطرہ محسوس ہوا"), "Genuine Urdu word with 1 glued ASCII char must be kept");
+
+  // 3c-2) repairReversedRtlLine must NOT reverse normal LTR Urdu lines with split 1-char fragments,
+  //       but MUST fix genuinely reversed legacy PDF vector lines
+  const normalOcrWithSplit = "اس کی خدمت ں میں حاضر ہو ے گئی";
+  assert.equal(
+    repairReversedRtlLine(normalOcrWithSplit),
+    normalOcrWithSplit,
+    "Valid LTR Urdu OCR line with split 1-char fragments (ں / ے) must never be reversed"
+  );
+  const trulyReversedPdf = "ےہ باتک یریم ہی";
+  const fixedReversed = repairReversedRtlLine(trulyReversedPdf);
+  assert.ok(
+    fixedReversed.includes("یہ") && fixedReversed.includes("کتاب") && fixedReversed.includes("ہے"),
+    `Genuinely reversed PDF RTL line must be repaired, got: ${fixedReversed}`
+  );
+
+  // 3c-3) Pure-RTL Nastaliq OCR quality gate accepts genuine Urdu prose even at 31% LSTM confidence,
+  //       without weakening Latin/mixed gibberish rejection
+  const realLowConfNastaliq =
+    "اس کی طباعت میں جو حسن و کمال آپ کو نظر آئے گا وہ اللہ تعالیٰ کے فضل و کرم اور ساتھ ساتھ والد گرامی کی سرپرستی اور فاضل دوست مولانا کے علمی مشوروں کا نتیجہ ہے۔ برادر گرامی پروفیسر کا بھی بہت ممنون ہوں جنہوں نے بے پناہ مصروفیتوں کے باوجود کتاب پڑھ کر مختصر لیکن جامع تبصرہ سے نوازا۔";
+  const pureNastaliqQ = scoreOcrQuality({
+    text: realLowConfNastaliq,
+    pageConfidence: 31,
+    expectedImageScript: "arabic_script",
+    languageHint: "ur",
+  });
+  assert.equal(
+    pureNastaliqQ.passed,
+    true,
+    `Readable pure-RTL Nastaliq prose at 31% LSTM confidence must pass quality gate (reasons=${pureNastaliqQ.failureReasons.join(",")})`
+  );
+
+  // 3c-4) Crop + quiet-padding coordinate mapping preserves original uncropped page coordinates
+  const mappedCrop = mapProcessedBboxToNormalizedPage(
+    { x0: 100, y0: 50, x1: 300, y1: 110 },
+    800,
+    1200,
+    { offsetX: 80, offsetY: 120, uncroppedW: 1000, uncroppedH: 1500, skewDeg: 0 }
+  );
+  assert.ok(Math.abs(mappedCrop.x0 - 0.18) < 0.001 && Math.abs(mappedCrop.y0 - 0.1133) < 0.002);
+  assert.ok(Math.abs(mappedCrop.x1 - 0.38) < 0.001 && Math.abs(mappedCrop.y1 - 0.1533) < 0.002);
+
+  // 3c-5) reconcileTwoPassParagraphs rescues missed lines & missed words across passes + emits unified wordBoxes
+  const pass1Cand: TwoPassCandidate = {
+    bundle: "urd",
+    metricProfile: "nastaliq",
+    confidence: 36,
+    rawText: "یہ پہلی سطر مکمل\nیہ سطر ہے۔",
+    paragraphs: ["یہ پہلی سطر مکمل\nیہ سطر ہے۔"],
+    metrics: {
+      avgRowHeight: 30,
+      ascenderDescenderRatio: 0.6,
+      baselineSlopeRatio: 0.02,
+      verticalWordJitter: 0.25,
+      lineCount: 2,
+      wordCount: 6,
+      meanWordConfidence: 36,
+      lowConfWordRatio: 0.6,
+      likelyFontStyle: "nastaliq",
+    },
+    blocks: [
+      {
+        text: "یہ پہلی سطر مکمل یہ سطر ہے۔",
+        confidence: 36,
+        bbox: { x0: 0.1, y0: 0.15, x1: 0.9, y1: 0.3 },
+        words: [
+          { text: "مکمل", confidence: 40, bbox: { x0: 0.2, y0: 0.15, x1: 0.35, y1: 0.2 } },
+          { text: "سطر", confidence: 40, bbox: { x0: 0.4, y0: 0.15, x1: 0.55, y1: 0.2 } },
+          { text: "پہلی", confidence: 40, bbox: { x0: 0.6, y0: 0.15, x1: 0.72, y1: 0.2 } },
+          { text: "یہ", confidence: 40, bbox: { x0: 0.76, y0: 0.15, x1: 0.88, y1: 0.2 } },
+        ],
+        lines: [
+          {
+            text: "یہ پہلی سطر مکمل",
+            confidence: 40,
+            bbox: { x0: 0.2, y0: 0.15, x1: 0.88, y1: 0.2 },
+            words: [
+              { text: "مکمل", confidence: 40, bbox: { x0: 0.2, y0: 0.15, x1: 0.35, y1: 0.2 } },
+              { text: "سطر", confidence: 40, bbox: { x0: 0.4, y0: 0.15, x1: 0.55, y1: 0.2 } },
+              { text: "پہلی", confidence: 40, bbox: { x0: 0.6, y0: 0.15, x1: 0.72, y1: 0.2 } },
+              { text: "یہ", confidence: 40, bbox: { x0: 0.76, y0: 0.15, x1: 0.88, y1: 0.2 } },
+            ],
+          },
+          {
+            text: "یہ سطر ہے۔",
+            confidence: 38,
+            bbox: { x0: 0.18, y0: 0.24, x1: 0.88, y1: 0.29 },
+            words: [
+              { text: "ہے۔", confidence: 38, bbox: { x0: 0.18, y0: 0.24, x1: 0.28, y1: 0.29 } },
+              { text: "سطر", confidence: 38, bbox: { x0: 0.35, y0: 0.24, x1: 0.48, y1: 0.29 } },
+              { text: "یہ", confidence: 38, bbox: { x0: 0.78, y0: 0.24, x1: 0.88, y1: 0.29 } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const pass2Cand: TwoPassCandidate = {
+    bundle: "urd",
+    metricProfile: "nastaliq",
+    confidence: 29,
+    rawText: "سے ہو کر گزر گئی\nیہ پہلی سطر مکمل\nیہ دوسری سطر ہے۔",
+    paragraphs: ["سے ہو کر گزر گئی\nیہ پہلی سطر مکمل\nیہ دوسری سطر ہے۔"],
+    metrics: { ...pass1Cand.metrics, lineCount: 3, meanWordConfidence: 29 },
+    blocks: [
+      {
+        text: "سے ہو کر گزر گئی",
+        confidence: 25,
+        bbox: { x0: 0.55, y0: 0.07, x1: 0.88, y1: 0.11 },
+        words: [
+          { text: "گئی", confidence: 26, bbox: { x0: 0.56, y0: 0.07, x1: 0.63, y1: 0.11 } },
+          { text: "گزر", confidence: 26, bbox: { x0: 0.65, y0: 0.07, x1: 0.72, y1: 0.11 } },
+          { text: "کر", confidence: 26, bbox: { x0: 0.74, y0: 0.07, x1: 0.78, y1: 0.11 } },
+          { text: "ہو", confidence: 26, bbox: { x0: 0.79, y0: 0.07, x1: 0.83, y1: 0.11 } },
+          { text: "سے", confidence: 26, bbox: { x0: 0.84, y0: 0.07, x1: 0.88, y1: 0.11 } },
+        ],
+        lines: [
+          {
+            text: "سے ہو کر گزر گئی",
+            confidence: 25,
+            bbox: { x0: 0.56, y0: 0.07, x1: 0.88, y1: 0.11 },
+            words: [
+              { text: "گئی", confidence: 26, bbox: { x0: 0.56, y0: 0.07, x1: 0.63, y1: 0.11 } },
+              { text: "گزر", confidence: 26, bbox: { x0: 0.65, y0: 0.07, x1: 0.72, y1: 0.11 } },
+              { text: "کر", confidence: 26, bbox: { x0: 0.74, y0: 0.07, x1: 0.78, y1: 0.11 } },
+              { text: "ہو", confidence: 26, bbox: { x0: 0.79, y0: 0.07, x1: 0.83, y1: 0.11 } },
+              { text: "سے", confidence: 26, bbox: { x0: 0.84, y0: 0.07, x1: 0.88, y1: 0.11 } },
+            ],
+          },
+          {
+            text: "یہ پہلی سطر مکمل",
+            confidence: 35,
+            bbox: { x0: 0.2, y0: 0.15, x1: 0.88, y1: 0.2 },
+            words: pass1Cand.blocks[0].lines![0].words,
+          },
+          {
+            text: "یہ دوسری سطر ہے۔",
+            confidence: 36,
+            bbox: { x0: 0.18, y0: 0.24, x1: 0.88, y1: 0.29 },
+            words: [
+              { text: "ہے۔", confidence: 38, bbox: { x0: 0.18, y0: 0.24, x1: 0.28, y1: 0.29 } },
+              { text: "سطر", confidence: 38, bbox: { x0: 0.35, y0: 0.24, x1: 0.48, y1: 0.29 } },
+              { text: "دوسری", confidence: 48, bbox: { x0: 0.56, y0: 0.24, x1: 0.7, y1: 0.29 } },
+              { text: "یہ", confidence: 38, bbox: { x0: 0.78, y0: 0.24, x1: 0.88, y1: 0.29 } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const reconciled = reconcileTwoPassParagraphs(pass1Cand, pass2Cand);
+  const reconciledText = reconciled.paragraphs.join("\n");
+  assert.ok(reconciledText.includes("گزر گئی"), "Pass-2 missed top line must be rescued");
+  assert.ok(reconciledText.includes("دوسری"), "Pass-2 missed RTL word on line must be rescued");
+  assert.ok(
+    (reconciled.wordBoxes?.length || 0) >= 8,
+    "Reconciled result must include wordBoxes from rescued lines/words"
+  );
+
+  // 3c-6) Contiguous sentence highlight matching avoids multi-paragraph scattering
+  const sampleBoxes = [
+    // Paragraph 1 (y=12..18)
+    { str: "اس", leftPct: 80, topPct: 12, widthPct: 4, heightPct: 2.5 },
+    { str: "کتاب", leftPct: 72, topPct: 12, widthPct: 6, heightPct: 2.5 },
+    { str: "میں", leftPct: 65, topPct: 12, widthPct: 5, heightPct: 2.5 },
+    // Target Paragraph 2 (y=36..41)
+    { str: "پروفیسر", leftPct: 76, topPct: 36, widthPct: 10, heightPct: 2.6 },
+    { str: "عبدالجبار", leftPct: 60, topPct: 36, widthPct: 12, heightPct: 2.6 },
+    { str: "ممنون", leftPct: 45, topPct: 36, widthPct: 8, heightPct: 2.6 },
+    { str: "بے", leftPct: 82, topPct: 40, widthPct: 4, heightPct: 2.6 },
+    { str: "پناہ", leftPct: 74, topPct: 40, widthPct: 6, heightPct: 2.6 },
+    { str: "مصروفیتوں", leftPct: 56, topPct: 40, widthPct: 14, heightPct: 2.6 },
+    // Unrelated Paragraph 3 (y=68) sharing stop-word "میں" & "کتاب"
+    { str: "میں", leftPct: 80, topPct: 68, widthPct: 5, heightPct: 2.5 },
+    { str: "کتاب", leftPct: 68, topPct: 68, widthPct: 8, heightPct: 2.5 },
+  ];
+  const hl = computeSentenceHighlightBoxes(
+    sampleBoxes,
+    "پروفیسر عبدالجبار شاکر کا بھی ممنون ہوں جنہوں نے بے پناہ مصروفیتوں کے باوجود کتاب پڑھی",
+    "مصروفیتوں"
+  );
+  assert.ok(hl.lineBoxes.length >= 4, "Must highlight the matching target paragraph lines");
+  assert.ok(
+    hl.lineBoxes.every((b) => b.topPct >= 34 && b.topPct <= 44),
+    "Must NOT scatter highlights onto unrelated top/bottom paragraphs"
+  );
+  assert.equal(hl.wordBoxes.length, 1);
+  assert.equal(hl.wordBoxes[0].str, "مصروفیتوں");
 
   // 3d) Box-rule suppression (horizontal + 4x-upscaled 5px vertical borders) + post-crop lineBand alignment
   const rulePageW = 1200;
@@ -427,8 +627,8 @@ async function run() {
     cropMargins: true,
   });
   let horizLeft = 0;
-  const shiftedHorizY = 422 - ppCrop.croppedMarginPx.top;
-  for (let x = 160 - ppCrop.croppedMarginPx.left; x < 1040 - ppCrop.croppedMarginPx.left; x++) {
+  const shiftedHorizY = 422 - ppCrop.originOffsetPx.y;
+  for (let x = 160 - ppCrop.originOffsetPx.x; x < 1040 - ppCrop.originOffsetPx.x; x++) {
     if (x >= 0 && x < ppCrop.width && shiftedHorizY >= 0 && shiftedHorizY < ppCrop.height) {
       if (ppCrop.rgba[(shiftedHorizY * ppCrop.width + x) * 4] < 200) horizLeft++;
     }
@@ -436,8 +636,8 @@ async function run() {
   assert.equal(horizLeft, 0, "Straight horizontal box/footnote divider line must be suppressed");
 
   let vertLeft = 0;
-  const shiftedVertX = 152 - ppCrop.croppedMarginPx.left;
-  for (let y = 140 - ppCrop.croppedMarginPx.top; y < 320 - ppCrop.croppedMarginPx.top; y++) {
+  const shiftedVertX = 152 - ppCrop.originOffsetPx.x;
+  for (let y = 140 - ppCrop.originOffsetPx.y; y < 320 - ppCrop.originOffsetPx.y; y++) {
     if (shiftedVertX >= 0 && shiftedVertX < ppCrop.width && y >= 0 && y < ppCrop.height) {
       if (ppCrop.rgba[(y * ppCrop.width + shiftedVertX) * 4] < 200) vertLeft++;
     }

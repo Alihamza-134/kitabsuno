@@ -12,6 +12,11 @@ import type { Book, OcrMaskedBand, OcrWordBox } from "../types/book";
 import { useAppStore } from "../store/useAppStore";
 import { t } from "../i18n";
 import {
+  computeSentenceHighlightBoxes,
+  type HighlightTextBox,
+} from "../lib/highlightMatcher";
+export { computeSentenceHighlightBoxes, type HighlightTextBox };
+import {
   pdfjsLib,
   openPdfForBook,
   PDF_OPEN_TIMEOUT_MS,
@@ -37,13 +42,7 @@ interface OriginalPageViewerProps {
   activeWordText?: string;
 }
 
-interface TextBox {
-  str: string;
-  leftPct: number;
-  topPct: number;
-  widthPct: number;
-  heightPct: number;
-}
+type TextBox = HighlightTextBox;
 
 export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   book,
@@ -388,72 +387,11 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
           widthPct: b.widthPct,
           heightPct: b.heightPct,
         }));
-
-    if (sourceBoxes.length === 0 || !activeSentenceText) {
-      return { lineBoxes: [] as TextBox[], wordBoxes: [] as TextBox[] };
-    }
-
-    const cleanSentence = activeSentenceText
-      .replace(/[^\p{L}\p{N}\s]/gu, "")
-      .toLowerCase()
-      .trim();
-    const cleanWord = (activeWordText || "")
-      .replace(/[^\p{L}\p{N}]/gu, "")
-      .toLowerCase()
-      .trim();
-    const sentenceWords = cleanSentence
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
-
-    if (sentenceWords.length === 0) {
-      return { lineBoxes: [] as TextBox[], wordBoxes: [] as TextBox[] };
-    }
-
-    const lines: Array<{ avgTop: number; boxes: TextBox[]; score: number }> = [];
-    for (const box of sourceBoxes) {
-      const existing = lines.find((l) => Math.abs(l.avgTop - box.topPct) < 1.8);
-      if (existing) {
-        existing.boxes.push(box);
-      } else {
-        lines.push({ avgTop: box.topPct, boxes: [box], score: 0 });
-      }
-    }
-
-    for (const line of lines) {
-      const lineStr = line.boxes
-        .map((b) => b.str)
-        .join(" ")
-        .replace(/[^\p{L}\p{N}\s]/gu, "")
-        .toLowerCase();
-      let hits = 0;
-      for (const sw of sentenceWords) {
-        if (lineStr.includes(sw)) hits++;
-      }
-      if (cleanWord && cleanWord.length >= 2 && lineStr.includes(cleanWord)) {
-        hits += 2;
-      }
-      line.score = hits;
-    }
-
-    const maxScore = Math.max(...lines.map((l) => l.score), 0);
-    if (maxScore < 1) {
-      return { lineBoxes: [] as TextBox[], wordBoxes: [] as TextBox[] };
-    }
-
-    const matchedLines = lines.filter(
-      (l) => l.score >= Math.max(1, Math.floor(maxScore * 0.6))
+    return computeSentenceHighlightBoxes(
+      sourceBoxes,
+      activeSentenceText,
+      activeWordText
     );
-    const lineBoxes = matchedLines.flatMap((l) => l.boxes);
-    const wordBoxes = cleanWord
-      ? lineBoxes.filter((b) => {
-          const cleanBox = b.str
-            .replace(/[^\p{L}\p{N}\s]/gu, "")
-            .toLowerCase();
-          return cleanBox.includes(cleanWord);
-        })
-      : [];
-
-    return { lineBoxes, wordBoxes };
   }, [isScanned, textBoxes, ocrWordBoxes, activeSentenceText, activeWordText]);
 
   const handleRetryClick = () => {
