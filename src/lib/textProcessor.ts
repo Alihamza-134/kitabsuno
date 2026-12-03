@@ -85,11 +85,92 @@ export function normalizeArabicPresentationForms(text: string): string {
 }
 
 /**
- * Strips Urdu/Arabic diacritics (zer, zabar, pesh, shadda, tanwin, dagger alif)
- * cleanly before sending to TTS engines that stumble on dense vocalization.
+ * Strips Urdu/Arabic diacritics. When `preservePhoneticMarks` is true, keeps
+ * shadda (\u0651), word-final tanwin (\u064B-\u064D), and Urdu izafat kasra (\u0650)
+ * at word endings so TTS voices keep stress and izafat pronunciation intact.
  */
-export function stripDiacriticsFromText(text: string): string {
-  return (text || "").replace(/[\u064B-\u065F\u0670]/g, "");
+export function stripDiacriticsFromText(
+  text: string,
+  preservePhoneticMarks = false
+): string {
+  const src = text || "";
+  if (!preservePhoneticMarks) {
+    return src.replace(/[\u064B-\u065F\u0670]/g, "");
+  }
+  return src
+    .replace(/[\u064B-\u064D](?!$|\s|[.,،۔؟!؛:()«»])/g, "")
+    .replace(/\u0650(?!$|\s)/g, "")
+    .replace(/[\u064E\u064F\u0652-\u065F\u0670]/g, "");
+}
+
+const KNOWN_KEEP_URL_RE =
+  /^(?:https?:\/\/|www\.)\S+$|^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|pk|in|edu|gov|info|io|co\.uk|org\.pk)$/i;
+
+/**
+ * Cleans OCR output on Urdu/Arabic pages by stripping box-frame rule artifacts
+ * (|, ], [, ¬, stray underscores/dashes) and embedded Latin hallucinations on
+ * Arabic-script lines while leaving deliberate multi-word English phrases or URLs intact.
+ */
+export function sanitizeRtlOcrText(
+  text: string,
+  options: { stripLatinNoise?: boolean } = {}
+): string {
+  if (!text) return "";
+  const stripLatinNoise = options.stripLatinNoise !== false;
+  const normalized = normalizeArabicPresentationForms(text).replace(
+    /\r\n/g,
+    "\n"
+  );
+
+  const cleanedLines = normalized.split("\n").map((line) => {
+    let out = repairReversedRtlLine(line)
+      // Remove box-frame borders & stray rule glyphs from boxed side-headings / footnotes
+      .replace(/[|│┃║¦¬¤§\[\]{}]+/g, " ")
+      .replace(/(?:^|\s)[_=~\\/<>*^`]{1,}(?=\s|$)/g, " ")
+      .replace(/(?:\s*[-=~_*•·«»+]{1,3}\s*){3,}/g, " ");
+
+    const rtlCount = (
+      out.match(/[\u0600-\u06FF\u0750-\u077F]/g) || []
+    ).length;
+    const latinCount = (out.match(/[A-Za-z]/g) || []).length;
+
+    if (stripLatinNoise && rtlCount >= 4 && rtlCount >= latinCount) {
+      // Remove isolated Latin hallucination tokens embedded inside Urdu/Arabic lines
+      // while preserving explicit domains/URLs if present on their own
+      out = out
+        .split(/\s+/)
+        .filter((tok) => {
+          if (!tok) return false;
+          if (KNOWN_KEEP_URL_RE.test(tok)) return true;
+          const bareLatin = tok.replace(/[^A-Za-z]/g, "");
+          const bareRtl = tok.replace(/[^\u0600-\u06FF]/g, "");
+          if (bareLatin.length > 0 && bareRtl.length === 0) {
+            // Drop Latin hallucinations embedded in RTL lines
+            return false;
+          }
+          if (bareLatin.length > 0 && bareRtl.length > 0) {
+            return false;
+          }
+          return true;
+        })
+        .join(" ");
+    }
+
+    // Strip isolated single-symbol junk or isolated stray punctuation between Arabic words
+    out = out
+      .replace(/\s+[,.'"`^~]+(?=\s|$)/g, " ")
+      .replace(/^[,.'"`^~|]+\s+/g, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+
+    return out;
+  });
+
+  return cleanedLines
+    .filter((l, idx, arr) => l.length > 0 || (idx > 0 && idx < arr.length - 1))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /**
@@ -249,10 +330,15 @@ export function normalizeArabicForTts(
   stripDiacritics = false
 ): string {
   let out = normalizeArabicPresentationForms(text)
+    .replace(/\u0610/g, "صلى الله عليه وسلم")
+    .replace(/\u0611/g, "عليه السلام")
     .replace(/\u0612/g, "رحمه الله")
     .replace(/\u0613/g, "رضي الله عنه")
     .replace(/\u0614/g, "تخلص")
-    .replace(/\u0610/g, "عليه السلام");
+    .replace(/\(\s*ص\s*\)/g, "صلى الله عليه وسلم")
+    .replace(/\(\s*ع\s*\)/g, "عليه السلام")
+    .replace(/\(\s*رح\s*\)/g, "رحمه الله")
+    .replace(/\(\s*رض\s*\)/g, "رضي الله عنه");
   out = normalizeArabicUrduVariants(out, "ar");
 
   out = out.replace(/[\u0600-\u06FF]+/g, (word) => {
@@ -264,9 +350,14 @@ export function normalizeArabicForTts(
   });
 
   if (stripDiacritics) {
-    out = stripDiacriticsFromText(out);
+    // Preserve essential shadda + word-final tanwin even when noisy vowel marks are trimmed
+    out = stripDiacriticsFromText(out, true);
   }
-  out = normalizeIndicDigitsToAscii(out);
+  out = normalizeIndicDigitsToAscii(out)
+    .replace(/(\d{3,4})\s*ھـ?/g, "$1 هجري")
+    .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, "$1، $2")
+    .replace(/(?:^|\s)(?:—+|–+|-{2,})(?=\s|$)/g, "، ")
+    .replace(/([.,!?،۔؟؛:])(?=\S)/g, "$1 ");
   return out.replace(/\s+/g, " ").trim();
 }
 
@@ -309,25 +400,42 @@ export function detectLanguage(
   }
 
   if (rtlRatio >= 0.5) {
-    const urduScore = strictUrduHits * 3 + urduWordHits * 4;
+    // Strip standard inline honorific phrases before comparing Urdu vs Arabic vocabulary density
+    // so Urdu Seerah/Islamic sentences with "صلى الله عليه وسلم" stay classified as Urdu.
+    const forLangCompare = trimmed
+      .replace(/صلى الله عليه وسلم/g, " ")
+      .replace(/عليه السلام/g, " ")
+      .replace(/رحمه الله/g, " ")
+      .replace(/رضي الله عن[هها]+/g, " ")
+      .replace(/عز وجل/g, " ");
+    const cmpUrduCheck = normalizeToUrduCheckForm(forLangCompare);
+    const cmpArabicCheck = normalizeToArabicCheckForm(forLangCompare);
+    const cmpPureArabicMarkers =
+      forLangCompare.match(PURE_ARABIC_MARKER_RE)?.length || 0;
+    const cmpArabicWordHits =
+      cmpArabicCheck.match(ARABIC_COMMON_WORDS_RE)?.length || 0;
+    const cmpUrduWordHits =
+      cmpUrduCheck.match(URDU_FUNCTION_WORDS_RE)?.length || 0;
+
+    const urduScore = strictUrduHits * 4 + cmpUrduWordHits * 4 + (urduWordHits > 0 && strictUrduHits > 0 ? 2 : 0);
     const denseHarakatBonus = harakatCount >= 4 ? Math.floor(harakatCount / 2) : 0;
     const arabicScore =
-      arabicWordHits * 4 +
-      pureArabicMarkers * 2 +
+      cmpArabicWordHits * 4 +
+      cmpPureArabicMarkers * 2 +
       denseHarakatBonus +
       legacyArabicHits * 0.35;
 
-    const hasDistinctUrdu = strictUrduHits >= 2 || urduWordHits >= 2;
+    const hasDistinctUrdu = strictUrduHits >= 2 || (strictUrduHits >= 1 && urduWordHits >= 1) || urduWordHits >= 2;
     const hasDistinctArabic =
-      arabicWordHits >= 2 && (pureArabicMarkers >= 1 || harakatCount >= 3);
+      cmpArabicWordHits >= 2 && (cmpPureArabicMarkers >= 1 || harakatCount >= 4);
 
-    if (hasDistinctUrdu && hasDistinctArabic && urduScore >= 6 && arabicScore >= 8) {
+    if (hasDistinctUrdu && hasDistinctArabic && urduScore >= 8 && arabicScore >= 12) {
       return "mixed";
     }
     if (urduScore > 0 && urduScore >= arabicScore) return "ur";
     if (
       arabicScore > urduScore &&
-      (arabicWordHits > 0 || pureArabicMarkers > 0 || denseHarakatBonus > 0)
+      (cmpArabicWordHits > 0 || cmpPureArabicMarkers > 0 || denseHarakatBonus > 0)
     ) {
       return "ar";
     }
@@ -337,6 +445,9 @@ export function detectLanguage(
     }
     if (urduGlyphHits > 0) {
       return hint === "ar" ? "ar" : "ur";
+    }
+    if (arabicWordHits > 0 || pureArabicMarkers > 0) {
+      return hint === "ur" && strictUrduHits > 0 ? "ur" : "ar";
     }
     if (hint === "ur" || hint === "ar") return hint;
     return "ur";
@@ -354,18 +465,26 @@ export function resolveMonolingual(
     const arabicCount = text.match(ARABIC_SCRIPT_RE)?.length || 0;
     const latinCount = text.match(LATIN_RE)?.length || 0;
     if (arabicCount >= latinCount * 0.45) {
-      const urduCheckText = normalizeToUrduCheckForm(text);
-      const arabicCheckText = normalizeToArabicCheckForm(text);
       const strictUrduHits = text.match(STRICT_URDU_RE)?.length || 0;
+      const urduCheckText = normalizeToUrduCheckForm(text);
       const urduWordHits =
         urduCheckText.match(URDU_FUNCTION_WORDS_RE)?.length || 0;
+      const harakatCount = (text.match(/[\u064B-\u0652\u0670]/g) || []).length;
+
+      // In Urdu books, sentences containing Urdu-only letters/grammar stay Urdu
+      // unless they are clearly standalone heavily-vocalized Arabic with no Urdu grammar.
+      if (docHint === "ur" && (strictUrduHits >= 1 || urduWordHits >= 2) && harakatCount < 6) {
+        return "ur";
+      }
+
+      const arabicCheckText = normalizeToArabicCheckForm(text);
       const arabicWordHits =
         arabicCheckText.match(ARABIC_COMMON_WORDS_RE)?.length || 0;
       const pureArabicMarkers = text.match(PURE_ARABIC_MARKER_RE)?.length || 0;
 
-      const urduScore = strictUrduHits * 3 + urduWordHits * 4;
-      const arabicScore = arabicWordHits * 4 + pureArabicMarkers * 2;
-      if (urduScore > arabicScore) return "ur";
+      const urduScore = strictUrduHits * 4 + urduWordHits * 4;
+      const arabicScore = arabicWordHits * 4 + pureArabicMarkers * 2 + Math.floor(harakatCount / 2);
+      if (urduScore >= arabicScore && urduScore > 0) return "ur";
       if (arabicScore > urduScore) return "ar";
       if (docHint === "ar") return "ar";
       return "ur";
@@ -399,7 +518,7 @@ export function joinBrokenLines(text: string): string {
       if (lines.length === 0) return "";
       if (lines.length === 1) return lines[0];
 
-      // Preserve short poetry couplets or bullet lists line-by-line
+      // Preserve short poetry couplets, headings, or bullet lists cleanly
       const avgLen =
         lines.reduce((sum, l) => sum + l.length, 0) / lines.length;
       const hasBullets = lines.some((l) => /^([•\-*–]|\d+[.)])\s/.test(l));
@@ -407,9 +526,49 @@ export function joinBrokenLines(text: string): string {
         return lines.join("\n");
       }
 
+      const chunks: string[] = [];
       let out = lines[0];
+      const looksLikeStandaloneHeading = (line: string, prevLine?: string) => {
+        if (line.length < 4 || line.length > 42) return false;
+        if (/[.!?۔؟،؛:]$/.test(line)) return false;
+        const words = line.split(/\s+/).filter(Boolean).length;
+        if (words < 2 || words > 7) return false;
+        return !prevLine || /[.!?۔؟]$/.test(prevLine);
+      };
+
+      if (looksLikeStandaloneHeading(out) && lines[1].length >= 38) {
+        chunks.push(out);
+        out = lines[1];
+        for (let i = 2; i < lines.length; i++) {
+          const nextLine = lines[i];
+          if (looksLikeStandaloneHeading(nextLine, out) && i + 1 < lines.length && lines[i + 1].length >= 38) {
+            chunks.push(out.replace(/\s+/g, " ").trim());
+            chunks.push(nextLine);
+            out = lines[++i];
+            continue;
+          }
+          if (/[A-Za-z]-$/.test(out) && /^[a-z]/.test(nextLine)) {
+            out = out.slice(0, -1) + nextLine;
+          } else {
+            out = `${out} ${nextLine}`;
+          }
+        }
+        chunks.push(out.replace(/\s+/g, " ").trim());
+        return chunks.join("\n\n");
+      }
+
       for (let i = 1; i < lines.length; i++) {
         const nextLine = lines[i];
+        if (
+          looksLikeStandaloneHeading(nextLine, out) &&
+          i + 1 < lines.length &&
+          lines[i + 1].length >= 38
+        ) {
+          chunks.push(out.replace(/\s+/g, " ").trim());
+          chunks.push(nextLine);
+          out = lines[++i];
+          continue;
+        }
         // English soft hyphenation: "comprehen-\nsive" -> "comprehensive"
         if (/[A-Za-z]-$/.test(out) && /^[a-z]/.test(nextLine)) {
           out = out.slice(0, -1) + nextLine;
@@ -417,7 +576,8 @@ export function joinBrokenLines(text: string): string {
           out = `${out} ${nextLine}`;
         }
       }
-      return out.replace(/\s+/g, " ").trim();
+      chunks.push(out.replace(/\s+/g, " ").trim());
+      return chunks.join("\n\n");
     })
     .filter(Boolean);
 
@@ -545,9 +705,9 @@ export function splitParagraphIntoSentences(
       continue;
     }
 
-    // Sub-split long sentences or substantial Urdu comma (،) clauses cleanly
+    // Sub-split long sentences or substantial Urdu comma (،) / em-dash clauses cleanly
     const clauses = part
-      .split(/(?<=[,،;:])\s+/)
+      .split(/(?<=[,،;:—])\s+/)
       .map((c) => c.trim())
       .filter(Boolean);
 
@@ -730,20 +890,50 @@ export function normalizeSegmentTextForLanguage(
   }
   if (lang === "ur") {
     base = base
-      .replace(/\u0612/g, "رحمہ اللہ")
+      .replace(/\u0610/g, "صلی اللہ علیہ وسلم")
+      .replace(/\u0611/g, "علیہ السلام")
+      .replace(/\u0612/g, "رحمۃ اللہ علیہ")
       .replace(/\u0613/g, "رضی اللہ عنہ")
-      .replace(/\u0610/g, "علیہ السلام");
+      .replace(/\(\s*ص\s*\)/g, "صلی اللہ علیہ وسلم")
+      .replace(/\(\s*ع\s*\)/g, "علیہ السلام")
+      .replace(/\(\s*رح\s*\)/g, "رحمۃ اللہ علیہ")
+      .replace(/\(\s*رض\s*\)/g, "رضی اللہ عنہ")
+      // Izafat on final choti he (ۂ / ہ + hamza) reads clearer as زیر in Urdu TTS
+      .replace(/\u06C1\u0654(?=\s|$)/g, "\u06C1\u0650")
+      .replace(/[\u06CC\u06D2]\u0654(?=\s|$)/g, "\u06CC\u0650");
     base = normalizeArabicUrduVariants(base, "ur");
     if (stripDiacritics) {
-      base = stripDiacriticsFromText(base);
+      // Preserve shadda, word-final tanwin (مثلاً/یقیناً), and izafat kasra
+      base = stripDiacriticsFromText(base, true);
     }
-    base = normalizeIndicDigitsToAscii(base);
+    base = normalizeIndicDigitsToAscii(base)
+      .replace(/(\d{3,4})\s*ء(?=\s|$|[.,،۔؟!؛:])/g, "$1 عیسوی")
+      .replace(/(\d{3,4})\s*[\u06BE\u06C1](?=\s|$|[.,،۔؟!؛:])/g, "$1 ہجری")
+      .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, "$1، $2")
+      .replace(/(?:^|\s)(?:—+|–+|-{2,})(?=\s|$)/g, "، ")
+      .replace(/([۔؟؛،:!])(?=\S)/g, "$1 ");
     return base.replace(/\s+/g, " ").trim();
   }
   if (stripDiacritics) {
-    base = stripDiacriticsFromText(base);
+    base = stripDiacriticsFromText(base, true);
   }
   return normalizeIndicDigitsToAscii(base).replace(/\s+/g, " ").trim();
+}
+
+function isPronounceableEnglishToken(tok: string): boolean {
+  const clean = tok.replace(/[^A-Za-z]/g, "");
+  if (clean.length < 2) return false;
+  if (/^[A-Z]{2,6}$/.test(clean) && !/^[AI]{1}$/.test(clean)) return true;
+  if (!/[aeiouyAEIOUY]/.test(clean)) return false;
+  if (
+    clean.length === 2 &&
+    !/^(an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|ok|on|or|so|to|up|us|we|mr|dr|ms|al)$/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function classifyWordScriptForTts(
@@ -754,9 +944,15 @@ function classifyWordScriptForTts(
   const latinCount = (txt.match(LATIN_RE) || []).length;
   const arabicScriptCount = (txt.match(ARABIC_SCRIPT_RE) || []).length;
 
-  if (latinCount > 0 && arabicScriptCount === 0) return "en";
+  if (latinCount > 0 && arabicScriptCount === 0) {
+    // Do not break Urdu/Arabic flow for 1-2 char stray unpronounceable Latin artifacts
+    if (sentenceLang !== "en" && !isPronounceableEnglishToken(txt)) {
+      return "neutral";
+    }
+    return "en";
+  }
   if (latinCount > 0 && arabicScriptCount > 0) {
-    return word.isLatin ? "en" : "ur";
+    return word.isLatin && isPronounceableEnglishToken(txt) ? "en" : "ur";
   }
   if (arabicScriptCount > 0) {
     const urForm = normalizeToUrduCheckForm(txt);
@@ -775,12 +971,12 @@ function classifyWordScriptForTts(
       ` ${arForm} `
     );
     if (
-      txt.includes("\uFDFA") ||
-      isArabicVocab ||
       (sentenceLang === "ar" &&
         (diacriticCount >= 1 ||
           hasPureArabicMarker ||
+          isArabicVocab ||
           new RegExp(ARABIC_SPECIFIC_RE.source).test(txt))) ||
+      (sentenceLang !== "ur" && (isArabicVocab || diacriticCount >= 2)) ||
       (diacriticCount >= 3 && hasPureArabicMarker)
     ) {
       return "ar";
@@ -870,12 +1066,15 @@ function buildTaggedTtsWordsAndSegments(
         .map((w) => w.text)
         .join(" ");
       const harakatCount = (spanText.match(/[\u064B-\u0652]/g) || []).length;
-      const hasHonorific = spanText.includes("\uFDFA");
+      // Avoid jarring mid-sentence voice swaps inside Urdu prose for ordinary Islamic terms
+      // (صلی اللہ علیہ وسلم, رسول اللہ, مکہ, مدینہ). Only switch to ar-SA for genuine
+      // vocalized Arabic clauses or long standalone Arabic quotations.
       const isTrueArabicSpan =
         sentenceLang === "ar" ||
-        spanLen >= 3 ||
-        (spanLen >= 2 && harakatCount >= 2) ||
-        (spanLen === 1 && (harakatCount >= 3 || hasHonorific));
+        (sentenceLang === "ur"
+          ? (spanLen >= 6 && harakatCount >= 4) ||
+            (spanLen >= 3 && harakatCount >= 6)
+          : spanLen >= 3 || (spanLen >= 2 && harakatCount >= 2));
 
       const assigned: MonolingualCode = isTrueArabicSpan ? "ar" : fallbackRtl;
       for (let k = idx; k < end; k++) {
@@ -1022,7 +1221,11 @@ export interface DeviceTtsSegment {
 export function buildDeviceTtsSegments(
   sentence: SentenceChunk,
   startWordIndex: number,
-  options: { hasArabicVoice?: boolean; stripDiacritics?: boolean } = {}
+  options: {
+    hasArabicVoice?: boolean;
+    hasUrduVoice?: boolean;
+    stripDiacritics?: boolean;
+  } = {}
 ): DeviceTtsSegment[] {
   const learnedRuleMap = getLearnedWordRuleMap();
   const stripDiac = Boolean(options.stripDiacritics);
@@ -1040,7 +1243,15 @@ export function buildDeviceTtsSegments(
   }> = [];
 
   for (const seg of baseSegments) {
-    const lang = seg.language;
+    let lang = seg.language;
+    // If device lacks Arabic voice but has Urdu voice, keep continuous Urdu-voiced playback
+    if (
+      lang === "ar" &&
+      options.hasArabicVoice === false &&
+      options.hasUrduVoice !== false
+    ) {
+      lang = "ur";
+    }
     const prev = mergedRanges[mergedRanges.length - 1];
     if (prev && prev.language === lang) {
       prev.endWordIndex = seg.endWordIndex;
@@ -1175,7 +1386,7 @@ export function detectBookScriptSummary(
 }
 
 const PDF_COMMON_ENGLISH_WORDS_RE =
-  /\b(?:the|and|for|that|this|with|from|are|was|were|have|has|not|but|you|your|can|will|all|one|two|book|page|chapter|author|islam|islamic|history|download|upload|urdu|arabic|english|reading|note|notes|part|volume|edition|published|copyright|gmail|library|contents|introduction|foundation|peace|city)\b/i;
+  /\b(?:the|and|for|that|this|with|from|are|was|were|have|has|not|but|you|your|can|will|all|one|two|book|books|page|pages|chapter|author|islam|islamic|history|download|upload|urdu|arabic|english|reading|note|notes|part|volume|edition|published|copyright|gmail|library|contents|introduction|foundation|peace|city|oxford|dictionary|digital|audio|university|study|studies)\b/i;
 
 const PDF_URL_OR_DOMAIN_RE =
   /(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|pk|in|edu|gov|info|io|co\.uk|org\.pk|me)\b/gi;
@@ -1318,20 +1529,30 @@ export function isLikelyOcrGibberish(text: string): boolean {
       (w) => w.length >= 2 && !/[aeiouyAEIOUY]/.test(w)
     ).length;
     const noVowelRatio = noVowelWords / latinWords.length;
+    const capsOrTinyJunk = latinWords.filter(
+      (w) =>
+        w.length <= 2 ||
+        (w.length <= 4 && /^[A-Z]+$/.test(w)) ||
+        /([a-zA-Z])\1\1/.test(w)
+    ).length;
     const avgLen =
       latinWords.reduce((sum, w) => sum + w.length, 0) / latinWords.length;
     const latinLooksGibberish =
       !hasRealEnglishWord &&
-      avgLen <= 3.7 &&
-      (shortRatio >= 0.68 || noVowelRatio >= 0.34);
+      ((avgLen <= 3.7 && (shortRatio >= 0.65 || noVowelRatio >= 0.34)) ||
+        (latinWords.length >= 4 && capsOrTinyJunk / latinWords.length >= 0.32) ||
+        (latinWords.length >= 6 && avgLen <= 3.85 && arabicWords.length >= 4));
 
     if (latinLooksGibberish) {
       if (arabicWords.length === 0) return true;
       const avgRtlLen =
         arabicWords.reduce((sum, w) => sum + w.length, 0) / arabicWords.length;
+      const tinyRtlRatio =
+        arabicWords.filter((w) => w.length <= 2).length / arabicWords.length;
       if (
-        avgRtlLen <= 2.6 ||
-        totalRtlLexCount <= Math.max(2, Math.floor(arabicWords.length * 0.25))
+        avgRtlLen <= 3.2 ||
+        tinyRtlRatio >= 0.42 ||
+        totalRtlLexCount <= Math.max(3, Math.floor(arabicWords.length * 0.28))
       ) {
         return true;
       }

@@ -340,5 +340,8 @@
   "ocrSelfTestDesc": "Draws synthetic Urdu, Arabic, English, and watermarked test pages locally to verify script routing, masking, and CER/WER.",
   "ocrSelfTestRunBtn": "Run OCR Self-Test",
   "ocrSelfTestRunning": "Running self-test...",
-  "ocrSelfTestSummary": "Avg CER {cer}% · Avg WER {wer}% · Watermark clean: {wm}"
+  "ocrSelfTestSummary": "Avg CER {cer}% · Avg WER {wer}% · Watermark clean: {wm}",
+  "ocrLowQualityTextHidden": "Low-quality OCR output is hidden so garbled text is never shown or read aloud.",
+  "ocrShowRawDraft": "Preview raw draft",
+  "ocrHideRawDraft": "Hide raw draft"
 }

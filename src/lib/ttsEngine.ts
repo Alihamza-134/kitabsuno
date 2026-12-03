@@ -354,8 +354,24 @@ export function pickVoiceForLanguage(
   if (pool.length === 0) return null;
 
   if (lang === "ur") {
-    const urPk = pool.find((v) => v.lang.toLowerCase().replace("_", "-") === "ur-pk");
+    const localUrPk = pool.find(
+      (v) => v.isLocal && v.lang.toLowerCase().replace("_", "-") === "ur-pk"
+    );
+    if (localUrPk) return localUrPk;
+    const urPk = pool.find(
+      (v) => v.lang.toLowerCase().replace("_", "-") === "ur-pk"
+    );
     if (urPk) return urPk;
+  }
+  if (lang === "ar") {
+    const localArSa = pool.find(
+      (v) => v.isLocal && v.lang.toLowerCase().replace("_", "-") === "ar-sa"
+    );
+    if (localArSa) return localArSa;
+    const arSa = pool.find(
+      (v) => v.lang.toLowerCase().replace("_", "-") === "ar-sa"
+    );
+    if (arSa) return arSa;
   }
   return pool.find((v) => v.isLocal) || pool[0];
 }
@@ -645,11 +661,30 @@ export class HybridTtsController {
     charOffset: number
   ): number {
     for (const span of segment.wordSpans) {
-      if (charOffset >= span.charStart && charOffset <= span.charEnd + 1) {
+      if (charOffset >= span.charStart && charOffset <= span.charEnd) {
         return span.wordIndexInSentence;
       }
     }
-    return -1;
+    for (const span of segment.wordSpans) {
+      if (charOffset >= span.charStart - 1 && charOffset <= span.charEnd + 2) {
+        return span.wordIndexInSentence;
+      }
+    }
+    let nearestIdx = -1;
+    let bestDist = Infinity;
+    for (const span of segment.wordSpans) {
+      const dist =
+        charOffset < span.charStart
+          ? span.charStart - charOffset
+          : charOffset > span.charEnd
+            ? charOffset - span.charEnd
+            : 0;
+      if (dist <= 4 && dist < bestDist) {
+        bestDist = dist;
+        nearestIdx = span.wordIndexInSentence;
+      }
+    }
+    return nearestIdx;
   }
 
   private enqueueNativeSentence(
@@ -674,6 +709,7 @@ export class HybridTtsController {
     const sentence = this.sentences[sentenceIdx];
     const segments = buildDeviceTtsSegments(sentence, startWordIdx, {
       hasArabicVoice: this.voiceStatus.hasArabicVoice,
+      hasUrduVoice: this.voiceStatus.hasUrduVoice,
       stripDiacritics: this.config.stripDiacriticsForSpeech,
     });
 
@@ -709,6 +745,13 @@ export class HybridTtsController {
       if (seg.language === "ur" && !this.voiceStatus.hasUrduVoice) {
         this.fallbackNotice =
           "Urdu voice is not installed in Android TextToSpeech. Open Voice Picker to install Google Urdu voice.";
+      } else if (
+        seg.language === "ar" &&
+        !this.voiceStatus.hasArabicVoice &&
+        !this.voiceStatus.hasUrduVoice
+      ) {
+        this.fallbackNotice =
+          "Arabic voice is not installed in Android TextToSpeech. Open Voice Picker to install Google Arabic voice.";
       }
     });
 
@@ -798,6 +841,7 @@ export class HybridTtsController {
       const sentence = this.sentences[idx];
       const segments = buildDeviceTtsSegments(sentence, firstWord, {
         hasArabicVoice: this.voiceStatus.hasArabicVoice,
+        hasUrduVoice: this.voiceStatus.hasUrduVoice,
         stripDiacritics: this.config.stripDiacriticsForSpeech,
       });
       firstWord = 0;

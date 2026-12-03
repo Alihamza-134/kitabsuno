@@ -456,6 +456,50 @@ export function analyzeImagePixelsForOcr(
   const scriptBands = bodyBands.length > 0 ? bodyBands : validBands;
   const metrics = classifyRegionScriptMetrics(bin, aw, ah, scriptBands, medianBandH);
 
+  // Sub-split merged multi-line bands (common in tightly spaced Nastaliq pages) at row-ink valleys
+  const splitBodyBands: RawBand[] = [];
+  const valleyHeightTrigger = Math.max(18, Math.round(medianBandH * 1.75));
+  for (const b of bodyBands) {
+    const bh = b.y1 - b.y0 + 1;
+    if (bh <= valleyHeightTrigger) {
+      splitBodyBands.push(b);
+      continue;
+    }
+    const localMinInk = Math.max(2, Math.floor((b.x1 - b.x0 + 1) * 0.02));
+    let subStart = b.y0;
+    const minSubH = Math.max(8, Math.round(medianBandH * 0.55));
+    for (let y = b.y0 + minSubH; y <= b.y1 - minSubH; y++) {
+      if (
+        rowInk[y] <= localMinInk &&
+        rowInk[y] <= rowInk[y - 1] &&
+        rowInk[y] <= rowInk[y + 1]
+      ) {
+        if (y - subStart >= minSubH) {
+          splitBodyBands.push({
+            y0: subStart,
+            y1: y,
+            x0: b.x0,
+            x1: b.x1,
+            inkPixels: b.inkPixels,
+            coloredBgPixels: b.coloredBgPixels,
+          });
+          subStart = y + 1;
+          y += Math.max(2, Math.round(minSubH * 0.5));
+        }
+      }
+    }
+    if (b.y1 - subStart + 1 >= 4) {
+      splitBodyBands.push({
+        y0: subStart,
+        y1: b.y1,
+        x0: b.x0,
+        x1: b.x1,
+        inkPixels: b.inkPixels,
+        coloredBgPixels: b.coloredBgPixels,
+      });
+    }
+  }
+
   let detectedImageScript: DetectedImageScript = "unknown";
   if (metrics.componentCount >= 6) {
     if (metrics.arabicScore >= metrics.latinScore + 12) {
@@ -473,7 +517,7 @@ export function analyzeImagePixelsForOcr(
 
   // Project bands back up to full input pixel coordinates
   const invScale = 1 / analysisScale;
-  const lineBands: LineBandBox[] = bodyBands.map((b) => ({
+  const lineBands: LineBandBox[] = splitBodyBands.map((b) => ({
     y0: Math.max(0, Math.floor(b.y0 * invScale)),
     y1: Math.min(safeH - 1, Math.ceil((b.y1 + 1) * invScale) - 1),
     x0: Math.max(0, Math.floor(b.x0 * invScale)),

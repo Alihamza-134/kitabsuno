@@ -340,5 +340,8 @@
   "ocrSelfTestDesc": "مقامی طور پر اردو، عربی، انگریزی اور واٹر مارک صفحات بنا کر روٹنگ، صفائی اور CER/WER کی درستگی جانچتا ہے۔",
   "ocrSelfTestRunBtn": "OCR جانچ چلائیں",
   "ocrSelfTestRunning": "جانچ جاری ہے...",
-  "ocrSelfTestSummary": "اوسط CER {cer}% · اوسط WER {wer}% · واٹر مارک صفائی: {wm}"
+  "ocrSelfTestSummary": "اوسط CER {cer}% · اوسط WER {wer}% · واٹر مارک صفائی: {wm}",
+  "ocrLowQualityTextHidden": "غلط الفاظ پڑھنے یا سننے سے بچانے کے لیے کم معیار والا OCR متن چھپایا گیا ہے۔",
+  "ocrShowRawDraft": "خام مسودہ دیکھیں",
+  "ocrHideRawDraft": "خام مسودہ چھپائیں"
 }

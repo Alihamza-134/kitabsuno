@@ -28,8 +28,13 @@ import { preprocessRgbaForOcr } from "../src/lib/ocrPreprocess.worker";
 import { scoreOcrQuality } from "../src/lib/ocrQualityGate";
 import {
   buildDeviceTtsSegments,
+  isLikelyOcrGibberish,
+  normalizeArabicForTts,
+  normalizeSegmentTextForLanguage,
   parseDocumentText,
+  sanitizeRtlOcrText,
   splitParagraphIntoSentences,
+  stripDiacriticsFromText,
 } from "../src/lib/textProcessor";
 
 function fillRect(
@@ -346,6 +351,111 @@ async function run() {
   assert.equal(gibberish.passed, false);
   assert.ok(gibberish.failureReasons.includes("script_mismatch_latin_on_arabic_page"));
 
+  // 3b) Hard Garbage Gate against Screenshot 1 & 2 mixed Latin+RTL hallucinations
+  const screenshot1Gibberish =
+    "میں اش سیل ial be برا تس ہک اصلا کا باحت Heirs Pole ti ان کے الین ا سارہ اود ار نف BANS کی شذاعتاعیسب ites Wi, brit ce bby وس رعلیلہ الج لی wall hee aie AS";
+  const screenshot1Q = scoreOcrQuality({
+    text: screenshot1Gibberish,
+    pageConfidence: 55,
+    expectedImageScript: "arabic_script",
+    languageHint: "ur",
+  });
+  assert.equal(
+    screenshot1Q.passed,
+    false,
+    `Screenshot 1 mixed gibberish must NEVER pass OCR quality gate (got score=${screenshot1Q.qualityScore}, reasons=${screenshot1Q.failureReasons.join(",")})`
+  );
+  assert.ok(
+    screenshot1Q.failureReasons.includes("latin_hallucination_in_rtl_page"),
+    "Must flag embedded Latin hallucinations on RTL pages"
+  );
+
+  // Latest dark reader screenshot ("tiie ست 7 6: tole یس گلا ... hepa hepa ... LILI APE LLU EMSA ...")
+  const darkReaderGibberish =
+    "tiie ست 7 6: tole یس گلا ما ال ما thay لق مخشوع hepa hepa رات گر یہن ل کا بارہ اڑڑ پھکفو ملا وصر نک 7 اللف LU yy LILI APE LLU EMSA غکاوغءوڈیا اور حجب مولانا م شعوعت کش اآ یس لاس رٹ رک لا";
+  const darkReaderMixedQ = scoreOcrQuality({
+    text: darkReaderGibberish,
+    pageConfidence: 58,
+    expectedImageScript: "arabic_script",
+    languageHint: "mixed",
+  });
+  assert.equal(
+    darkReaderMixedQ.passed,
+    false,
+    `Mixed-hint dark screenshot gibberish must fail quality gate (score=${darkReaderMixedQ.qualityScore}, reasons=${darkReaderMixedQ.failureReasons.join(",")})`
+  );
+  assert.equal(
+    isLikelyOcrGibberish(darkReaderGibberish),
+    true,
+    "isLikelyOcrGibberish must catch mixed Latin+Urdu hallucinations for auto-repair of cached books"
+  );
+  assert.equal(
+    isLikelyOcrGibberish("آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔"),
+    false,
+    "Genuine bilingual Urdu + English prose must never be flagged as gibberish"
+  );
+  assert.equal(
+    isLikelyOcrGibberish("میں نے Oxford Dictionary میں دیکھا۔"),
+    false,
+    "Short genuine English noun phrase in Urdu prose must never be flagged as gibberish"
+  );
+
+  // 3c) sanitizeRtlOcrText removes box rules and isolated Latin hallucinations while keeping Urdu
+  const rawWithBoxAndNoise = "| ماں کی آغوشِ محبت میں ] Heirs\nاس واقعے کے بعد ial be حلیمہ کو خطرہ محسوس ہوا۔";
+  const cleanedRtl = sanitizeRtlOcrText(rawWithBoxAndNoise, { stripLatinNoise: true });
+  assert.ok(!cleanedRtl.includes("Heirs") && !cleanedRtl.includes("ial"), "Latin OCR noise must be stripped");
+  assert.ok(!cleanedRtl.includes("|") && !cleanedRtl.includes("]"), "Box border glyphs must be stripped");
+  assert.ok(cleanedRtl.includes("حلیمہ کو خطرہ محسوس ہوا"), "Genuine Urdu text must be preserved");
+
+  // 3d) Box-rule suppression (horizontal + 4x-upscaled 5px vertical borders) + post-crop lineBand alignment
+  const rulePageW = 1200;
+  const rulePageH = 600;
+  const rulePage = new Uint8ClampedArray(rulePageW * rulePageH * 4);
+  fillRect(rulePage, rulePageW, 0, 0, rulePageW - 1, rulePageH - 1, 255, 255, 255);
+  // Straight horizontal footnote divider spanning >60% width & 5px-thick vertical box frame lines
+  fillRect(rulePage, rulePageW, 120, 420, 1080, 424, 20, 20, 20);
+  fillRect(rulePage, rulePageW, 150, 120, 155, 340, 20, 20, 20);
+  // Simulated text ink rows positioned below y=160 (so cropMargins removes top ~130px!)
+  for (const ly of [180, 260, 460]) {
+    fillRect(rulePage, rulePageW, 240, ly, 920, ly + 18, 25, 25, 25);
+  }
+  const ppCrop = preprocessRgbaForOcr(rulePage, rulePageW, rulePageH, {
+    metricProfile: "nastaliq",
+    enhanceMode: "soft_contrast",
+    suppressBoxRules: true,
+    deskew: false,
+    cropMargins: true,
+  });
+  let horizLeft = 0;
+  const shiftedHorizY = 422 - ppCrop.croppedMarginPx.top;
+  for (let x = 160 - ppCrop.croppedMarginPx.left; x < 1040 - ppCrop.croppedMarginPx.left; x++) {
+    if (x >= 0 && x < ppCrop.width && shiftedHorizY >= 0 && shiftedHorizY < ppCrop.height) {
+      if (ppCrop.rgba[(shiftedHorizY * ppCrop.width + x) * 4] < 200) horizLeft++;
+    }
+  }
+  assert.equal(horizLeft, 0, "Straight horizontal box/footnote divider line must be suppressed");
+
+  let vertLeft = 0;
+  const shiftedVertX = 152 - ppCrop.croppedMarginPx.left;
+  for (let y = 140 - ppCrop.croppedMarginPx.top; y < 320 - ppCrop.croppedMarginPx.top; y++) {
+    if (shiftedVertX >= 0 && shiftedVertX < ppCrop.width && y >= 0 && y < ppCrop.height) {
+      if (ppCrop.rgba[(y * ppCrop.width + shiftedVertX) * 4] < 200) vertLeft++;
+    }
+  }
+  assert.equal(vertLeft, 0, "5px upscaled vertical box border line must be suppressed cleanly");
+  assert.ok(ppCrop.croppedMarginPx.top > 80, "Margin crop should trim top whitespace");
+  assert.ok(ppCrop.analysis.lineBands.length >= 2, "Post-crop analysis must detect text line bands");
+  for (const band of ppCrop.analysis.lineBands) {
+    assert.ok(band.y0 >= 0 && band.y1 < ppCrop.height, "Post-crop lineBands must match cropped canvas coordinates");
+    let bandInk = 0;
+    for (let y = band.y0; y <= band.y1; y++) {
+      for (let x = band.x0; x <= band.x1; x += 4) {
+        if (ppCrop.rgba[(y * ppCrop.width + x) * 4] < 200) bandInk++;
+      }
+    }
+    assert.ok(bandInk > 10, `Each post-crop lineBand (${band.y0}..${band.y1}) must actually contain ink`);
+  }
+
   // 4) Urdu sentence splitting (۔ ؟ ؛ ،) & non-merging Latin/Urdu voice segmentation
   const longUrdu =
     "یہ اردو کی پہلی کتاب ہے جس کا مطالعہ ہم کر رہے ہیں، اور اس میں کئی اہم تاریخی واقعات، علمی مباحث اور ادبی نکات تفصیل سے بیان کیے گئے ہیں تاکہ پڑھنے والوں کو مکمل فائدہ ہو۔ دوسرا جملہ کیا ہے؟ تیسرا جملہ!";
@@ -359,6 +469,43 @@ async function run() {
   assert.equal(segs[0].language, "ur");
   assert.equal(segs[1].language, "en");
   assert.ok(segs[1].text.includes("Oxford"), "English words must route to English TTS voice segment");
+
+  // 4b) Urdu Seerah prose must stay continuously in Urdu voice without jarring mid-sentence Arabic switches
+  const parsedSeerah = parseDocumentText(
+    "لیکن رسول اللہ ﷺ تشریف لاتے تو فرش ہی پر بیٹھ جاتے۔",
+    "ur"
+  );
+  const seerahSegs = buildDeviceTtsSegments(parsedSeerah.sentences[0], 0, {
+    hasArabicVoice: true,
+    hasUrduVoice: true,
+    stripDiacritics: true,
+  });
+  assert.equal(seerahSegs.length, 1, "Seerah Urdu sentence with ﷺ must not fragment into multiple TTS segments");
+  assert.equal(seerahSegs[0].language, "ur");
+  assert.ok(seerahSegs[0].text.includes("صلی اللہ علیہ وسلم"), "ﷺ ligature must expand cleanly in Urdu");
+
+  // 4c) Phonetic diacritic preservation + honorifics + Urdu years/citations/em-dash + !hasArabicVoice fallback
+  assert.equal(stripDiacriticsFromText("مثلاً قوّتِ مَرْکَز", true), "مثلاً قوّتِ مرکز");
+  assert.ok(normalizeArabicForTts("عيسى \u0611", true).includes("عليه السلام"));
+  assert.ok(
+    normalizeSegmentTextForLanguage("۱۹۸۰ء میں — فلیپ — ۹۲/۱", "ur").includes("1980 عیسوی"),
+    "Urdu year marker ء must normalize to عیسوی"
+  );
+  assert.ok(
+    normalizeSegmentTextForLanguage("۹۲/۱", "ur").includes("92، 1"),
+    "Slash footnote citations must read cleanly without English slash"
+  );
+  assert.ok(
+    normalizeSegmentTextForLanguage("۱۳۹۹ھ", "ur").includes("1399 ہجری"),
+    "Hijri year marker ھ must normalize to ہجری"
+  );
+  const arQuoteDoc = parseDocumentText("إِنَّ اللَّهَ مَعَ الصَّابِرِينَ.", "ar");
+  const arFallbackSegs = buildDeviceTtsSegments(arQuoteDoc.sentences[0], 0, {
+    hasArabicVoice: false,
+    hasUrduVoice: true,
+    stripDiacritics: true,
+  });
+  assert.equal(arFallbackSegs[0].language, "ur", "When Arabic voice is missing and Urdu voice exists, fall back cleanly to Urdu");
 
   // 5) Real File Import + Range Streaming Benchmarks (10 MB, 100 MB, 500 MB + 600-page PDF)
   const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "kitabsuno-g-"));

@@ -307,7 +307,7 @@ public class MainActivity extends BridgeActivity {
         Locale primary = Locale.forLanguageTag(safe);
         if (isLocaleAvailable(primary)) return primary;
 
-        String lower = safe.toLowerCase(Locale.US);
+        String lower = safe.toLowerCase(Locale.US).replace("_", "-");
         if (lower.startsWith("ur")) {
             Locale urPk = Locale.forLanguageTag("ur-PK");
             if (isLocaleAvailable(urPk)) return urPk;
@@ -316,10 +316,10 @@ public class MainActivity extends BridgeActivity {
             Locale urBase = Locale.forLanguageTag("ur");
             if (isLocaleAvailable(urBase)) return urBase;
         } else if (lower.startsWith("ar")) {
-            Locale arSa = Locale.forLanguageTag("ar-SA");
-            if (isLocaleAvailable(arSa)) return arSa;
-            Locale arBase = Locale.forLanguageTag("ar");
-            if (isLocaleAvailable(arBase)) return arBase;
+            for (String tag : new String[] { "ar-SA", "ar-EG", "ar-AE", "ar" }) {
+                Locale candidate = Locale.forLanguageTag(tag);
+                if (isLocaleAvailable(candidate)) return candidate;
+            }
         } else if (lower.startsWith("en")) {
             Locale enUs = Locale.US;
             if (isLocaleAvailable(enUs)) return enUs;
@@ -638,10 +638,12 @@ public class MainActivity extends BridgeActivity {
                         if (voices != null) {
                             for (Voice v : voices) {
                                 if (v != null && requestedVoice.equals(v.getName())) {
-                                    nativeTts.setVoice(v);
-                                    lastAppliedVoiceName = requestedVoice;
-                                    lastAppliedLangTag = v.getLocale() != null ? v.getLocale().toLanguageTag() : "";
-                                    appliedVoice = true;
+                                    int vRes = nativeTts.setVoice(v);
+                                    if (vRes == TextToSpeech.SUCCESS) {
+                                        lastAppliedVoiceName = requestedVoice;
+                                        lastAppliedLangTag = v.getLocale() != null ? v.getLocale().toLanguageTag() : "";
+                                        appliedVoice = true;
+                                    }
                                     break;
                                 }
                             }

@@ -110,6 +110,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const [langPickerOpen, setLangPickerOpen] = useState(false);
   const [readerCropUrl, setReaderCropUrl] = useState<string | null>(null);
   const [preparingCrop, setPreparingCrop] = useState(false);
+  const [showRawLowQualityDraft, setShowRawLowQualityDraft] = useState(false);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [pinchScale, setPinchScale] = useState(1);
 
@@ -127,6 +128,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
       setViewMode("text");
     }
   }, [canShowOriginal, viewMode]);
+
+  useEffect(() => {
+    setShowRawLowQualityDraft(false);
+  }, [bookId, currentPageNumber]);
 
   // Listen to native Android volume button navigation events when enabled
   useEffect(() => {
@@ -783,7 +788,39 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 />
               )}
 
-              {parsedPage.sentences.length === 0 ? (
+              {currentPage.ocrStatus === "low_quality" &&
+              !currentPage.userEdited &&
+              !showRawLowQualityDraft ? (
+                <div className="relative z-10 py-14 text-center space-y-4">
+                  <p className="text-sm text-[var(--ks-text-secondary)] max-w-md mx-auto leading-relaxed">
+                    {t(uiLang, "ocrLowQualityTextHidden")}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {canShowOriginal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewMode("original");
+                          updateSettings({ preferredViewMode: "original" });
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Layers className="w-4 h-4" />
+                        <span>{t(uiLang, "readerModeOriginal")}</span>
+                      </button>
+                    )}
+                    {parsedPage.sentences.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRawLowQualityDraft(true)}
+                        className="min-h-[44px] px-4 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold text-[var(--ks-text-secondary)]"
+                      >
+                        {t(uiLang, "ocrShowRawDraft")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : parsedPage.sentences.length === 0 ? (
                 <div className="relative z-10 py-14 text-center space-y-3">
                   <p className="text-sm text-[var(--ks-text-muted)]">
                     {t(uiLang, "readerNoPageText")}
@@ -803,9 +840,22 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 </div>
               ) : (
                 <div className={`relative z-10 ${spacingClass}`}>
-                  <p className="text-[11px] text-[var(--ks-text-muted)]">
-                    {t(uiLang, "readerTapSentenceHint")}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] text-[var(--ks-text-muted)]">
+                      {t(uiLang, "readerTapSentenceHint")}
+                    </p>
+                    {currentPage.ocrStatus === "low_quality" &&
+                      !currentPage.userEdited &&
+                      showRawLowQualityDraft && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRawLowQualityDraft(false)}
+                          className="text-[11px] font-semibold underline text-[var(--ks-warning)]"
+                        >
+                          {t(uiLang, "ocrHideRawDraft")}
+                        </button>
+                      )}
+                  </div>
                   {parsedPage.paragraphs.map((para) => {
                     const isRtlPara = para.dir === "rtl";
                     const paraFontClass =

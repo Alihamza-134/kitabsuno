@@ -438,12 +438,9 @@ export class PdfOcrScheduler {
             isLikelyOcrGibberish(cleanedText) ||
             isSparseOrWatermarkText(cleanedText);
 
-          const finalStatus: BookPage["ocrStatus"] =
-            result.ocrStatus === "low_quality"
-              ? "low_quality"
-              : isUnreadable && !cleanedText
-                ? "low_quality"
-                : "done";
+          const finalStatus: BookPage["ocrStatus"] = isUnreadable
+            ? "low_quality"
+            : "done";
 
           const finalText = cleanedText
             ? cleanedText
@@ -463,7 +460,7 @@ export class PdfOcrScheduler {
             ocrNotes,
             ocrConfidence: result.confidence,
             ocrEngine: result.engine || "tesseract-wasm-v7",
-            ocrVersion: 2,
+            ocrVersion: 3,
             ocrDiagnostics: result.diagnostics,
             ocrWordBoxes: result.wordBoxes,
             userEdited: false,

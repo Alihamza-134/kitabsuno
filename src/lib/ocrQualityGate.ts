@@ -128,7 +128,7 @@ export function normalizeRtlDictToken(word: string): string {
 // High-frequency Urdu & Persian-loan literary/book lexicon (normalized via normalizeRtlDictToken)
 const RAW_URDU_WORDS = `
 کا کی کے کو نے سے میں پر اور یہ وہ اس ان جو جس جن ہم تم آپ تو کون کیا کہاں کب کیوں کیسے کتنا کتنی کتنے
-ہے ہیں ہو ہوں تھا تھی تھے ہوگا ہوگی ہوںگے ہوا ہوئی ہوئے ہوتا ہوتی ہوتے رہا رہی رہے رہا چکا چکی چکے دیا دی دیے لیا لی لیے گیا گئی گئے
+ہے ہیں ہو ہوں تھا تھی تھے ہوگا ہوگی ہوںگے ہوا ہوئی ہوئے ہوتا ہوتی ہوتے رہا رہی رہے چکا چکی چکے دیا دی دیے لیا لی لیے گیا گئی گئے
 کر کرنا کرتی کرتے کرتا کیا کیے کرکی کے لیے لئے بغیر ساتھ پاس درمیان پہلے بعد اندر باہر اوپر نیچے سامنے پیچھے قریب دور علاوہ مطابق ذریعے سبب وجہ
 نہ نہیں مت بھی ہی تو تک اگر مگر لیکن کیونکہ چنانچہ لہٰذا بلکہ یعنی گویا حالانکہ جب جبکہ جہاں وہاں یہاں اب تب پھر کبھی ہمیشہ اکثر عموماً
 سب ہر کچھ کوئی کسی ایک دو تین چار پانچ چھ سات آٹھ نو دس سو ہزار لاکھ کروڑ پہلا دوسرا تیسرا چوتھا پانچواں چھٹا آخری مزید دیگر تمام کل
@@ -138,18 +138,24 @@ const RAW_URDU_WORDS = `
 اللہ خدا رسول نبی پیغمبر قرآن حدیث سنت فقہ شریعت اسلام اسلامی مسلمان ایمان دین دنیا آخرت جنت دوزخ نماز روزہ حج زکوۃ دعا ذکر
 تعالی سبحانہ عز وجل صلی علیہ وسلم رضى رحمہ عزت مآب محترم جناب صاحب ڈاکٹر پروفیسر مولانا علامہ مفتی شیخ حافظ قاری سید میر
 سوم اول دوم چہارم پنجم ششم ہفتم ہشتم نہم دہم سنہ سال ماہ مہینہ دن رات صبح شام وقت زمانہ دور صدی تاریخ تاریخی واقعہ واقعات
-مکہ مدینہ لاہور کراچی اسلام آباد دہلی لکهنو قاہرہ بغداد دمشق لندن واشنگٹن پیرس برلن پاکستان بھارت ہندوستان ملک ممالک دنیا عالم عالمی
+مکہ مدینہ یثرب ابواء قبا بدر احد خندق حدیبیہ طائف لاہور کراچی اسلام آباد دہلی لکھنؤ قاہرہ بغداد دمشق لندن واشنگٹن پیرس برلن پاکستان بھارت ہندوستان ملک ممالک دنیا عالم عالمی
 رابطہ سیکرٹری جنرل صدر وزیر اعظم حکومت ریاست قانون آئین عدل انصاف حق حقوق فرض فرائض اخلاق اخلاقیات معاشرت معاشرہ قوم قومی عوام عوامی
 فوج افواج عسکری دفاع دفاعی جنگ معیشت اقتصادی بجٹ سیاست سیاسی تجزیہ رپورٹ خبر اخبار جرائد رسالہ رسائل مضمون نگار فیلو ریسرچ ماہر ماہرین
 محنت کوشش کاوش خدمت مدد تعاون شکر شکریہ جزاکم السلام علیکم برکاتہ رحمت مغفرت ہدایت روشنی فکر نظر خیال رائے آرا انداز صورت حال
 بڑا بڑی بڑے چھوٹا چھوٹی چھوٹے نیا نئی نئے پرانا پرانی پرانے اچھا اچھی اچھے برا بری برے صحیح غلط سچ جھوٹ سچا آسان مشکل عام خاص اہم بنیادی
 زیادہ کم بہت نہایت انتہائی بے حد بالکل صرف فقط شاید ضرور یقیناً غالباً عموماً خصوصاً خاص طور پر دراصل فی الحقیقت
-بنام بن بنت ولد ابن ابو ام عبداللہ محمد احمد ابراہیم خالد طارق عائشہ صدیقہ عمر علی عثمان حسن حسین
+بنام بن بنت ولد ابن ابو ام عبداللہ محمد احمد ابراہیم خالد طارق عائشہ صدیقہ عمر علی عثمان حسن حسین آمنہ عبدالمطلب حلیمہ خدیجہ فاطمہ
 انھوں انہوں انھیں انہیں خود اپنا اپنی اپنے آپس ایک دوسرے ہرگز تمام تر بشمول سمیت مثلاً یعنی وغیرہ آن لائن ڈاؤن لوڈ مفت فراہم
 اجازت ممانعت خلاف ورزی قانونی شرعی تجارتی مادی مقاصد اشاعت نشر تقسیم رابطہ ای میل پتہ قیمت روپے نمبر ترتیب وار
 پنجاب سندھ سرحد بلوچستان کشمیر جنوبی ایشیا برصغیر مشرق وسطی مغرب یورپ امریکہ
 پڑھنا سننا بولنا لکھنا دیکھنا جاننا سمجھنا سوچنا ماننا بتانا پوچھنا ملنا آنا جانا رہنا رکھنا لینا دینا پانا کھونا بننا بنانا چلنا چلانا
 شروع آغاز ابتدا انتہا اختتام تکمیل جاری قائم موجود شامل حاصل پیش نشر شائع مرتب تحریر درج محفوظ
+ماں والدہ باپ دادا دادی نانا نانی بیٹا بیٹی پوتا پوتی بھائی بہن چچا خالہ خادمہ خاندان گھر اہل لوگ بچہ بچے بچپن یتیم اولاد صلبی
+آغوش محبت سایہ شفقت دل زخم درد حسرت رحلت وفات قبر زیارت سفر قیام واپسی راستہ راہ منزل مقام میدان صحرا تنہائی
+تشریف فرمائے فرمایا کہنے لگے جھٹ پٹ دوڑے پہنچے دیکھا اترا اتار دیا چھوڑ دو بجا شان نرالی ہاتھ پیٹھ نقل حرکت خوش عزت عظمت احترام
+کعبہ خانہ کعبہ فرش بچھایا بیٹھتے بیٹھتا قریب ارد گرد سائے سرپرست معیت مسافت کلومیٹر پانچ سو ہزار میل بیماری شدت اختیار
+واقعہ خطرہ محسوس حوالے کر عمر برس مہینے دن رات صلبی کسے قسم تقدیر قسمت تنہا یاد وفا شوہر متوفی میاں
+ابن ہشام صحیح مسلم بخاری ترمذی نسائی ابو داؤد مسند احمد سیرہ سیرت طبقات ابن سعد تاریخ طبری فتح الباری
 `;
 
 // High-frequency Arabic & Quranic/Islamic lexicon
@@ -166,6 +172,7 @@ const RAW_ARABIC_WORDS = `
 يا ايها الناس امنوا اتقوا اعلموا وجد وجدوا علم علماء فقهاء مسلمون مؤمنون
 سلام عليكم وبركاته خير شر حق باطل نور ظلمات هدى ضلال صبر شكر توكل اخلاص صدق عدل احسان
 ليست ليس ما لا لم لن قد سوف سن كل بعض جميع غير سوى مثل نفس عين ذات
+مكة المدينة رسول نبي صحابة التابعين صحيح مسلم البخاري الترمذي ابو داود النسائي ابن ماجه مسند احمد السيرة النبوية
 `;
 
 const RAW_ENGLISH_WORDS = `
@@ -272,8 +279,12 @@ function isPlausibleEnglishWord(cleanAlpha: string): boolean {
   if (/([a-zA-Z])\1\1/.test(cleanAlpha)) return false;
   if (/[bcdfghjklmnpqrstvwxz]{5,}/i.test(cleanAlpha)) return false;
   if (cleanAlpha.length >= 3 && /^[a-z]+[A-Z][a-z]*/.test(cleanAlpha)) return false;
-  // Short 2-letter unknown uppercase/mixed tokens ("Lh", "Su", "ef", "eh") are classic OCR garbage
+  // Short 2-letter unknown uppercase/mixed tokens ("Lh", "Su", "ef", "eh", "yy", "ti") are classic OCR garbage
   if (cleanAlpha.length === 2 && !/^(an|as|at|be|by|do|go|he|if|in|is|it|me|my|no|of|ok|on|or|so|to|up|us|we|mr|dr|ms|al)$/i.test(cleanAlpha)) {
+    return false;
+  }
+  // Short 3-4 letter unknown ALL-CAPS tokens ("LILI", "LLU", "EMSA", "BANS", "APE") on non-English scans
+  if (cleanAlpha.length <= 4 && /^[A-Z]+$/.test(cleanAlpha)) {
     return false;
   }
   return cleanAlpha.length >= 3;
@@ -394,8 +405,10 @@ export function scoreOcrQuality(
     if (hasRtl && rtlAlpha.length >= latinAlpha.length) {
       const known = isKnownRtlWord(rtlAlpha);
       if (known) matchedTokenCount++;
-      // RTL words >= 2 chars without weird mixed Latin or trailing isolated marks are plausible
-      if (known || (rtlAlpha.length >= 2 && latinAlpha.length === 0)) {
+      // Unknown 2-char RTL tokens ("اش", "ہک", "نف", "تس") are a classic Nastaliq OCR failure;
+      // require dictionary confirmation for 2-char RTL words and >=3 chars without weird mixing otherwise.
+      const hasRepeatedGarbage = /([\u0600-\u06FF])\1\1/.test(rtlAlpha);
+      if (known || (rtlAlpha.length >= 3 && latinAlpha.length === 0 && !hasRepeatedGarbage)) {
         plausibleTokens++;
       }
     } else if (latinAlpha.length > 0) {
@@ -440,11 +453,35 @@ export function scoreOcrQuality(
   const expectLatinScript =
     input.languageHint === "en" || input.expectedImageScript === "latin";
 
+  const latinAlphaTokens = alphaTokens.filter(
+    (t) => t.replace(/[^A-Za-z]/g, "").length >= 2 && /[\u0600-\u06FF]/.test(t) === false
+  );
+  const knownLatinTokenCount = latinAlphaTokens.filter((t) =>
+    isKnownEnglishWord(t.replace(/[^A-Za-z]/g, ""))
+  ).length;
+  const latinDictHitRatio =
+    latinAlphaTokens.length > 0 ? knownLatinTokenCount / latinAlphaTokens.length : 1;
+
+  // Trigger Latin-hallucination failure on Arabic-script pages even when hint is "mixed"
+  // if the image pixels are Arabic script OR the embedded Latin tokens are almost all non-dictionary junk.
+  const embeddedLatinNoiseInRtl =
+    expectArabicScript &&
+    arabicChars >= 12 &&
+    latinAlphaTokens.length >= 3 &&
+    (input.expectedImageScript === "arabic_script"
+      ? latinScriptShare >= 0.1 && latinDictHitRatio < 0.45
+      : input.languageHint !== "mixed"
+        ? latinScriptShare >= 0.14 && latinDictHitRatio < 0.55
+        : latinScriptShare >= 0.14 && latinDictHitRatio < 0.25);
+
   if (expectArabicScript) {
     scriptConsistency = arabicScriptShare;
     if (arabicScriptShare < 0.45 && latinScriptShare >= 0.45) {
       scriptConsistency = Math.min(0.15, arabicScriptShare * 0.25);
       failureReasons.push("script_mismatch_latin_on_arabic_page");
+    } else if (embeddedLatinNoiseInRtl) {
+      scriptConsistency = Math.min(scriptConsistency, 0.25);
+      failureReasons.push("latin_hallucination_in_rtl_page");
     }
   } else if (expectLatinScript && input.expectedImageScript !== "mixed") {
     scriptConsistency = latinScriptShare;
@@ -465,6 +502,9 @@ export function scoreOcrQuality(
   if (expectArabicScript && arabicScriptShare < 0.45 && tokenCount >= 3) {
     rawScore = Math.min(rawScore, 18);
   }
+  if (embeddedLatinNoiseInRtl) {
+    rawScore = Math.min(rawScore, 26);
+  }
   // Latin-dominated output with near-zero English dictionary hits ("tiie wet tole 6: Lh Laser turvyt")
   if (latinScriptShare >= 0.65 && dictionaryMatchRatio < 0.14 && tokenCount >= 4) {
     rawScore = Math.min(rawScore, 24);
@@ -481,16 +521,18 @@ export function scoreOcrQuality(
 
   const qualityScore = Math.max(0, Math.min(100, Math.round(rawScore)));
 
-  const hasScriptFailure = failureReasons.some((r) => r.startsWith("script_mismatch"));
+  const hasScriptFailure = failureReasons.some(
+    (r) => r.startsWith("script_mismatch") || r === "latin_hallucination_in_rtl_page"
+  );
   const passed =
     !hasScriptFailure &&
-    qualityScore >= 40 &&
-    charPlausibility >= 0.42 &&
-    !(tokenCount >= 6 && dictionaryMatchRatio < 0.08 && meanConfidence < 0.68);
+    qualityScore >= 46 &&
+    charPlausibility >= 0.48 &&
+    !(tokenCount >= 6 && dictionaryMatchRatio < 0.2 && !(meanConfidence >= 0.72 && charPlausibility >= 0.72));
 
   if (!passed && failureReasons.length === 0) {
-    if (dictionaryMatchRatio < 0.12) failureReasons.push("low_dictionary_coverage");
-    if (charPlausibility < 0.45) failureReasons.push("implausible_characters");
+    if (dictionaryMatchRatio < 0.2) failureReasons.push("low_dictionary_coverage");
+    if (charPlausibility < 0.48) failureReasons.push("implausible_characters");
     if (meanConfidence < 0.42) failureReasons.push("low_confidence");
     if (failureReasons.length === 0) failureReasons.push("below_quality_threshold");
   }

@@ -12,6 +12,7 @@ import {
   isLikelyOcrGibberish,
   isSparseOrWatermarkText,
 } from "./textProcessor";
+import { scoreOcrQuality } from "./ocrQualityGate";
 import {
   getActiveFolderDriver,
   inferOriginalExtension,
@@ -363,17 +364,49 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
       };
     }
 
+    const isPreV3UneditedScanned =
+      p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 3;
+    const hasEmbeddedRtlNoise =
+      isPreV3UneditedScanned &&
+      Boolean(cleaned) &&
+      (() => {
+        const q = scoreOcrQuality({
+          text: cleaned,
+          pageConfidence:
+            p.ocrConfidence !== undefined
+              ? p.ocrConfidence <= 1
+                ? p.ocrConfidence * 100
+                : p.ocrConfidence
+              : 52,
+          languageHint:
+            book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
+              ? book.primaryLanguage
+              : undefined,
+        });
+        return (
+          !q.passed &&
+          (q.failureReasons.includes("latin_hallucination_in_rtl_page") ||
+            q.failureReasons.includes("script_mismatch_latin_on_arabic_page") ||
+            q.failureReasons.includes("latin_gibberish_low_dictionary_match") ||
+            q.failureReasons.includes("excessive_single_char_fragments"))
+        );
+      })();
+
     if (
       p.isScanned &&
-      p.ocrStatus === "done" &&
+      !p.userEdited &&
+      (p.ocrStatus === "done" || isPreV3UneditedScanned) &&
       cleaned &&
-      isLikelyOcrGibberish(cleaned)
+      (isLikelyOcrGibberish(cleaned) || hasEmbeddedRtlNoise)
     ) {
       changed = true;
       return {
         ...p,
         text: "",
         ocrStatus: "pending" as const,
+        ocrNotes: undefined,
+        ocrDiagnostics: undefined,
+        ocrWordBoxes: undefined,
       };
     }
 

@@ -7,6 +7,8 @@ export interface PreprocessOcrOptions {
   metricProfile?: "nastaliq" | "naskh";
   skipWatermarks?: boolean;
   binarize?: boolean;
+  enhanceMode?: "soft_contrast" | "adaptive_binary";
+  suppressBoxRules?: boolean;
   cropMargins?: boolean;
   deskew?: boolean;
 }
@@ -21,13 +23,150 @@ export interface PreprocessOcrResult {
 }
 
 /**
+ * Removes long thin straight horizontal divider lines (e.g. footnote separator rules)
+ * and straight vertical box-frame borders around callouts without touching curved calligraphy.
+ */
+function suppressThinStraightRules(
+  gray: Uint8Array,
+  width: number,
+  height: number
+): void {
+  if (width < 120 || height < 120) return;
+
+  // 1. Horizontal straight rules spanning >= 28% width with <= 6px thickness
+  const minHorizRun = Math.max(80, Math.round(width * 0.28));
+  const horizRows: number[] = [];
+  for (let y = 2; y < height - 2; y++) {
+    const off = y * width;
+    let run = 0;
+    let maxRun = 0;
+    for (let x = 0; x < width; x++) {
+      if (gray[off + x] < 165) {
+        run++;
+        if (run > maxRun) maxRun = run;
+      } else {
+        run = 0;
+      }
+    }
+    if (maxRun >= minHorizRun) {
+      horizRows.push(y);
+    }
+  }
+
+  let i = 0;
+  while (i < horizRows.length) {
+    let j = i;
+    while (j + 1 < horizRows.length && horizRows[j + 1] <= horizRows[j] + 2) {
+      j++;
+    }
+    const y0 = horizRows[i];
+    const y1 = horizRows[j];
+    const thickness = y1 - y0 + 1;
+    if (thickness <= Math.max(6, Math.round(height * 0.005))) {
+      for (let y = Math.max(0, y0 - 1); y <= Math.min(height - 1, y1 + 1); y++) {
+        const off = y * width;
+        let runStart = -1;
+        for (let x = 0; x <= width; x++) {
+          const isInk = x < width && gray[off + x] < 185;
+          if (isInk && runStart === -1) {
+            runStart = x;
+          } else if (!isInk && runStart !== -1) {
+            if (x - runStart >= minHorizRun * 0.75) {
+              gray.fill(255, off + runStart, off + x);
+            }
+            runStart = -1;
+          }
+        }
+      }
+    }
+    i = j + 1;
+  }
+
+  // 2. Thin straight vertical box borders (tall unbroken vertical run; scales safely with 3-4x upscaling)
+  const minVertRun = Math.max(48, Math.round(height * 0.045));
+  const halfW = Math.max(4, Math.min(12, Math.round(width * 0.0045)));
+  for (let x = halfW + 1; x < width - (halfW + 1); x++) {
+    let run = 0;
+    let runStart = -1;
+    for (let y = 0; y <= height; y++) {
+      const isInk = y < height && gray[y * width + x] < 165;
+      if (isInk) {
+        if (runStart === -1) runStart = y;
+        run++;
+      } else if (runStart !== -1) {
+        if (run >= minVertRun) {
+          // Confirm it is an isolated thin line (white gap on at least one horizontal side beyond halfW)
+          let leftEmpty = 0;
+          let rightEmpty = 0;
+          const step = Math.max(1, Math.floor(run / 20));
+          let checked = 0;
+          for (let sy = runStart; sy < y; sy += step) {
+            checked++;
+            if (gray[sy * width + x - halfW] >= 205) leftEmpty++;
+            if (gray[sy * width + x + halfW] >= 205) rightEmpty++;
+          }
+          if (checked > 0 && (leftEmpty >= checked * 0.78 || rightEmpty >= checked * 0.78)) {
+            for (let sy = runStart; sy < y; sy++) {
+              const rowOff = sy * width;
+              let lx = x;
+              while (lx > x - halfW && gray[rowOff + lx - 1] < 195) lx--;
+              let rx = x;
+              while (rx < x + halfW && gray[rowOff + rx + 1] < 195) rx++;
+              if (rx - lx <= halfW * 2) {
+                for (let px = lx; px <= rx; px++) {
+                  gray[rowOff + px] = 255;
+                }
+              }
+            }
+          }
+        }
+        run = 0;
+        runStart = -1;
+      }
+    }
+  }
+}
+
+function applyUnsharpAndSoftContrast(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  amount = 0.85
+): Uint8Array {
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - 1);
+    const y1 = Math.min(height - 1, y + 1);
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - 1);
+      const x1 = Math.min(width - 1, x + 1);
+      const c = src[rowOff + x];
+      const blur =
+        (src[y0 * width + x] +
+          src[y1 * width + x] +
+          src[rowOff + x0] +
+          src[rowOff + x1] +
+          2 * c) /
+        6;
+      const sharpened = Math.max(0, Math.min(255, c + amount * (c - blur)));
+      // Gentle soft-knee gamma contrast curve preserving anti-aliased Nastaliq strokes & nuqta dots
+      const linear = Math.max(0, Math.min(1, (sharpened - 48) / (222 - 48)));
+      const curved = Math.round(Math.pow(linear, 1.15) * 255);
+      out[rowOff + x] = curved >= 238 ? 255 : curved;
+    }
+  }
+  return out;
+}
+
+/**
  * Pure pixel preprocessing pipeline for ~300 DPI scanned pages:
  * 1) Luminance grayscale + inversion fix for dark-mode scans
  * 2) Script & optional <=6% Latin-only edge strip analysis
  * 3) Shadow/illumination removal via grid background normalization
- * 4) Bradley-Roth integral-image adaptive binarization (preserving Nastaliq curves & nuqta dots)
- * 5) Projection-based deskew (-6..+6 deg)
- * 6) Safe margin crop with clean 24px quiet zone padding
+ * 4) Soft-contrast unsharp enhancement (default, keeps Nastaliq nuqtas intact) OR Bradley-Roth adaptive binary
+ * 5) Thin straight horizontal/vertical box-rule suppression
+ * 6) Projection-based deskew (-6..+6 deg) + safe 24px quiet zone padding
  */
 export function preprocessRgbaForOcr(
   inputRgba: Uint8ClampedArray,
@@ -39,11 +178,15 @@ export function preprocessRgbaForOcr(
   const safeH = Math.max(1, Math.floor(height));
   const metricProfile = options.metricProfile || "nastaliq";
   const skipWatermarks = Boolean(options.skipWatermarks);
-  const binarize = options.binarize !== false;
+  const enhanceMode =
+    options.enhanceMode ||
+    (options.binarize === false ? "soft_contrast" : "adaptive_binary");
+  const binarize = enhanceMode === "adaptive_binary";
+  const suppressRules = options.suppressBoxRules !== false;
   const doDeskew = options.deskew !== false;
   const doCrop = options.cropMargins !== false;
 
-  const analysis = analyzeImagePixelsForOcr(inputRgba, safeW, safeH);
+  const preAnalysis = analyzeImagePixelsForOcr(inputRgba, safeW, safeH);
   const pixelCount = safeW * safeH;
   const lums = new Uint8Array(pixelCount);
 
@@ -52,15 +195,15 @@ export function preprocessRgbaForOcr(
     let lum = Math.round(
       0.299 * inputRgba[i] + 0.587 * inputRgba[i + 1] + 0.114 * inputRgba[i + 2]
     );
-    if (analysis.isDarkBackgroundInverted) {
+    if (preAnalysis.isDarkBackgroundInverted) {
       lum = 255 - lum;
     }
     lums[p] = lum;
   }
 
   // Optional <=6% Latin-only edge strip whiteout (OFF by default)
-  if (skipWatermarks && analysis.maskedBands.length > 0) {
-    for (const band of analysis.maskedBands) {
+  if (skipWatermarks && preAnalysis.maskedBands.length > 0) {
+    for (const band of preAnalysis.maskedBands) {
       const yStart = Math.max(0, Math.floor((band.topPct / 100) * safeH) - 1);
       const maxStripPx = Math.ceil(safeH * 0.065);
       const yEnd = Math.min(
@@ -88,7 +231,6 @@ export function preprocessRgbaForOcr(
       const x1 = Math.min(safeW, Math.floor((c + 1) * cellW));
       let maxSampleSum = 0;
       let sampleCount = 0;
-      // Estimate local paper brightness from upper quartile pixels
       for (let y = y0; y < y1; y += 2) {
         const rowOff = y * safeW;
         for (let x = x0; x < x1; x += 2) {
@@ -115,9 +257,10 @@ export function preprocessRgbaForOcr(
     }
   }
 
-  // 3. Adaptive local binarization (Bradley-Roth integral image)
-  // Soft transition keeps diagonal pen thickness intact while cleanly removing paper grain.
-  let processed = new Uint8Array(pixelCount);
+  // 3. Contrast & thresholding:
+  // soft_contrast preserves anti-aliased Nastaliq nuqta dots & curves;
+  // adaptive_binary cleans heavy shadow camera photos.
+  let processed: Uint8Array = new Uint8Array(pixelCount);
   if (binarize && safeW >= 32 && safeH >= 32) {
     const stride = safeW + 1;
     const integral = new Float64Array(stride * (safeH + 1));
@@ -163,7 +306,16 @@ export function preprocessRgbaForOcr(
       }
     }
   } else {
-    processed = normalized;
+    processed = applyUnsharpAndSoftContrast(
+      normalized,
+      safeW,
+      safeH,
+      metricProfile === "nastaliq" ? 0.9 : 0.65
+    );
+  }
+
+  if (suppressRules) {
+    suppressThinStraightRules(processed, safeW, safeH);
   }
 
   // 4. Projection-based deskew (-6..+6 deg, 0.5 deg step on downsampled grid)
@@ -284,6 +436,27 @@ export function preprocessRgbaForOcr(
       outRgba[o + 3] = 255;
     }
   }
+
+  // Recompute lineBands & script metrics on the post-deskew, post-crop output buffer
+  // so cropLineImagesFromDataUrl slices align 1:1 with the processed image coordinates.
+  const postAnalysis = analyzeImagePixelsForOcr(outRgba, outW, outH);
+  const analysis: ImageScriptAnalysis = {
+    ...postAnalysis,
+    detectedImageScript:
+      postAnalysis.detectedImageScript !== "unknown"
+        ? postAnalysis.detectedImageScript
+        : preAnalysis.detectedImageScript,
+    arabicScriptScore:
+      postAnalysis.detectedImageScript !== "unknown"
+        ? postAnalysis.arabicScriptScore
+        : preAnalysis.arabicScriptScore,
+    latinScriptScore:
+      postAnalysis.detectedImageScript !== "unknown"
+        ? postAnalysis.latinScriptScore
+        : preAnalysis.latinScriptScore,
+    isDarkBackgroundInverted: preAnalysis.isDarkBackgroundInverted,
+    maskedBands: preAnalysis.maskedBands,
+  };
 
   return {
     rgba: outRgba,

@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "cc24ba16414de7c7fa3e2c9510d915a5"
   }, {
     "url": "index.html",
-    "revision": "05197b9c1295b6421f6195b074a8e636"
+    "revision": "ca85d8c1a154746e457b1ab1c322bb9a"
   }, {
     "url": "icon.svg",
     "revision": "dd59ad80e22f058b279c50bd072ed6e4"
@@ -179,13 +179,13 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/src-CMrebGbS.js",
+    "url": "assets/src-BfJMMjJH.js",
     "revision": null
   }, {
     "url": "assets/pdf.worker.min-CIqJB0yW.mjs",
     "revision": null
   }, {
-    "url": "assets/ocrPreprocess.worker-Dt7m-kqy.js",
+    "url": "assets/ocrPreprocess.worker-B2baDmxg.js",
     "revision": null
   }, {
     "url": "assets/inter-vietnamese-700-normal-DlLaEgI2.woff2",
@@ -356,10 +356,16 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/inter-cyrillic-400-normal-HOLc17fK.woff",
     "revision": null
   }, {
-    "url": "assets/index-DonLpJEE.js",
+    "url": "assets/index-C-d4BOc7.js",
     "revision": null
   }, {
-    "url": "assets/index-1EvZX1rJ.css",
+    "url": "assets/index-BiDF1uOb.css",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page26_50f7e17a.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/image_f1d11b1b.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_aca18687.png",
@@ -369,6 +375,9 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": null
   }, {
     "url": "assets/aistudio/image_915600d5.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/image_85557dd8.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_7ca056fd.png",
@@ -384,6 +393,9 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": null
   }, {
     "url": "assets/aistudio/image_11743bb3.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/image_0d234c34.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_0cdbc3a4.png",
