@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { AlertTriangle, CheckCircle2, FolderCheck, Trash2 } from "lucide-react";
 import { useAppStore } from "./store/useAppStore";
 import { useThemeSync } from "./hooks/useThemeSync";
@@ -13,7 +13,6 @@ import { PdfPasswordModal } from "./components/PdfPasswordModal";
 import { PublicLegalPage } from "./components/PublicLegalPage";
 import { SplashOnboarding } from "./screens/SplashOnboarding";
 import { LibraryScreen } from "./screens/LibraryScreen";
-import { ImportPreviewScreen } from "./screens/ImportPreviewScreen";
 import { ReaderScreen } from "./screens/ReaderScreen";
 import { NowPlayingScreen } from "./screens/NowPlayingScreen";
 import { SearchScreen } from "./screens/SearchScreen";
@@ -33,7 +32,6 @@ interface IncomingAndroidFilePayload {
   scheme?: string;
   persisted?: boolean;
   lastModified?: number;
-  canDeleteOriginal?: boolean;
 }
 
 declare global {
@@ -67,7 +65,6 @@ export default function App() {
   const passwordPrompt = useAppStore((s) => s.passwordPrompt);
   const restoreSummary = useAppStore((s) => s.restoreSummary);
   const duplicatePrompt = useAppStore((s) => s.duplicatePrompt);
-  const migrationState = useAppStore((s) => s.migrationState);
   const deletePrompt = useAppStore((s) => s.deletePrompt);
   const isPlaying = useAppStore((s) => s.playback.ttsState.isPlaying);
 
@@ -86,14 +83,6 @@ export default function App() {
   const confirmDeleteBooks = useAppStore((s) => s.confirmDeleteBooks);
   const cancelDeletePrompt = useAppStore((s) => s.cancelDeletePrompt);
   const showToast = useAppStore((s) => s.showToast);
-
-  const [alsoDeleteOriginal, setAlsoDeleteOriginal] = useState(false);
-
-  useEffect(() => {
-    if (deletePrompt) {
-      setAlsoDeleteOriginal(false);
-    }
-  }, [deletePrompt]);
 
   useEffect(() => {
     void initApp();
@@ -131,7 +120,6 @@ export default function App() {
             scheme: payload.scheme,
             persisted: payload.persisted,
             lastModified: payload.lastModified,
-            canDeleteOriginal: payload.canDeleteOriginal,
           });
           return;
         }
@@ -221,32 +209,8 @@ export default function App() {
           {t(settings.uiLanguage, "appTitle")}
         </div>
         <div className="text-xs text-[var(--ks-text-muted)]">
-          {migrationState?.active
-            ? t(settings.uiLanguage, "restoringLibraryTitle")
-            : t(settings.uiLanguage, "appSubtitle")}
+          {t(settings.uiLanguage, "appSubtitle")}
         </div>
-        {migrationState?.active && (
-          <div className="w-full max-w-xs ks-card p-3 space-y-2 mt-1">
-            <div className="text-[11px] font-medium text-[var(--ks-text-secondary)] truncate">
-              {migrationState.detail}
-            </div>
-            {migrationState.total > 0 && (
-              <div className="h-1.5 rounded-full bg-[var(--ks-bg-subtle)] overflow-hidden">
-                <div
-                  className="h-full bg-[var(--ks-accent)] transition-all duration-200"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (migrationState.current / migrationState.total) * 100
-                      )
-                    )}%`,
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        )}
       </div>
     );
   }
@@ -260,8 +224,6 @@ export default function App() {
       switch (subScreen.type) {
         case "reader":
           return <ReaderScreen bookId={subScreen.bookId} />;
-        case "importPreview":
-          return <ImportPreviewScreen />;
         case "search":
           return (
             <SearchScreen
@@ -297,34 +259,6 @@ export default function App() {
         libraryView={<LibraryScreen />}
         mainContent={renderMainContent()}
       />
-
-      {migrationState?.active && (
-        <div className="fixed bottom-24 inset-x-0 z-40 px-4 pointer-events-none">
-          <div className="max-w-sm mx-auto ks-card p-3.5 shadow-xl border border-[var(--ks-accent)]/35 space-y-2">
-            <div className="text-xs font-bold">
-              {t(uiLang, "restoringLibraryTitle")}
-            </div>
-            <div className="text-[11px] text-[var(--ks-text-muted)] truncate">
-              {migrationState.detail}
-            </div>
-            {migrationState.total > 0 && (
-              <div className="h-1.5 rounded-full bg-[var(--ks-bg-subtle)] overflow-hidden">
-                <div
-                  className="h-full bg-[var(--ks-accent)] transition-all duration-200"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (migrationState.current / migrationState.total) * 100
-                      )
-                    )}%`,
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       <ImageCropModal
         isOpen={Boolean(cropPrompt)}
@@ -465,96 +399,65 @@ export default function App() {
         </div>
       )}
 
-      {/* Non-Destructive Default Delete Confirmation Modal (Add-on F) */}
-      {deletePrompt && (() => {
-        const allAllowDeleteOriginal = deletePrompt.books.every(
-          (b) => Boolean(b.sourceUri && b.canDeleteOriginal)
-        );
-        const effectiveMode =
-          allAllowDeleteOriginal && alsoDeleteOriginal
-            ? "deleteFiles"
-            : "appOnly";
-
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-book-modal-title"
-          >
-            <div className="w-full max-w-md rounded-3xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-2xl p-5 space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-[var(--ks-danger-soft)] text-[var(--ks-danger)] flex items-center justify-center shrink-0">
-                  <Trash2 className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <h2
-                    id="delete-book-modal-title"
-                    className="text-base font-bold leading-snug"
-                  >
-                    {deletePrompt.books.length === 1
-                      ? t(uiLang, "deleteAppOnlySafeTitle", {
-                          title: deletePrompt.books[0].title,
-                        })
-                      : t(uiLang, "deleteAppOnlyMultiTitle", {
-                          count: deletePrompt.books.length,
-                        })}
-                  </h2>
-                  <p className="text-xs text-[var(--ks-text-secondary)] leading-relaxed">
-                    {t(uiLang, "deleteAppOnlyDefaultDesc")}
-                  </p>
-                  <p className="text-[11px] font-mono-tabular text-[var(--ks-text-muted)]">
-                    {t(uiLang, "deleteTotalSize", {
-                      size: formatBytes(deletePrompt.totalBytes),
-                    })}
-                  </p>
-                </div>
+      {/* Safe Remove Confirmation Modal (never touches original files) */}
+      {deletePrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-book-modal-title"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[var(--ks-danger-soft)] text-[var(--ks-danger)] flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
               </div>
-
-              {allAllowDeleteOriginal && (
-                <label className="min-h-[48px] p-3 rounded-2xl border border-[var(--ks-danger)]/35 bg-[var(--ks-danger-soft)]/50 flex items-center gap-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={alsoDeleteOriginal}
-                    onChange={(e) => {
-                      triggerHaptic("selection");
-                      setAlsoDeleteOriginal(e.target.checked);
-                    }}
-                    className="w-5 h-5 accent-[var(--ks-danger)] shrink-0"
-                  />
-                  <span className="text-xs font-semibold text-[var(--ks-danger)] leading-snug">
-                    {t(uiLang, "deleteOnlyOriginalAllowedHint")}
-                  </span>
-                </label>
-              )}
-
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={cancelDeletePrompt}
-                  className="min-h-[48px] rounded-2xl border border-[var(--ks-border-strong)] text-sm font-semibold"
+              <div className="min-w-0 space-y-1">
+                <h2
+                  id="delete-book-modal-title"
+                  className="text-base font-bold leading-snug"
                 >
-                  {t(uiLang, "cancel")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("medium");
-                    void confirmDeleteBooks(effectiveMode);
-                  }}
-                  className={`min-h-[48px] rounded-2xl text-sm font-semibold ${
-                    effectiveMode === "deleteFiles"
-                      ? "bg-[var(--ks-danger)] text-white"
-                      : "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
-                  }`}
-                >
-                  {t(uiLang, "deleteConfirmBtn")}
-                </button>
+                  {deletePrompt.books.length === 1
+                    ? t(uiLang, "deleteAppOnlySafeTitle", {
+                        title: deletePrompt.books[0].title,
+                      })
+                    : t(uiLang, "deleteAppOnlyMultiTitle", {
+                        count: deletePrompt.books.length,
+                      })}
+                </h2>
+                <p className="text-xs text-[var(--ks-text-secondary)] leading-relaxed">
+                  {t(uiLang, "deleteAppOnlyDefaultDesc")}
+                </p>
+                <p className="text-[11px] font-mono-tabular text-[var(--ks-text-muted)]">
+                  {t(uiLang, "deleteTotalSize", {
+                    size: formatBytes(deletePrompt.totalBytes),
+                  })}
+                </p>
               </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={cancelDeletePrompt}
+                className="min-h-[48px] rounded-2xl border border-[var(--ks-border-strong)] text-sm font-semibold"
+              >
+                {t(uiLang, "cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("medium");
+                  void confirmDeleteBooks("appOnly");
+                }}
+                className="min-h-[48px] rounded-2xl text-sm font-semibold bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
+              >
+                {t(uiLang, "deleteConfirmBtn")}
+              </button>
+            </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
     </>
   );
 }

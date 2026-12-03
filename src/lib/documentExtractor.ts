@@ -5,7 +5,16 @@ import {
   openPdfFromBlob,
   openPdfFromExternalUri,
   openPdfFromFolder,
+  openPdfForBook,
+  withTimeout,
+  PDF_PAGE_OP_TIMEOUT_MS,
 } from "./pdfConfig";
+import OcrPreprocessWorker from "./ocrPreprocess.worker?worker";
+import {
+  preprocessRgbaForOcr,
+  type PreprocessOcrOptions,
+  type PreprocessOcrResult,
+} from "./ocrPreprocess.worker";
 import type {
   Book,
   BookPage,
@@ -25,6 +34,7 @@ import {
   joinBrokenLines,
   normalizeArabicPresentationForms,
   normalizeArabicUrduVariants,
+  repairReversedRtlLine,
   stripRepeatingHeadersFooters,
   stripWatermarksAndUrls,
 } from "./textProcessor";
@@ -34,7 +44,9 @@ import {
   checkExternalUriStatusNative,
   computeContentHash,
   computeUriFingerprintNative,
+  fetchBookStreamArrayBuffer,
   readExternalUriBlobNative,
+  registerBookUriNative,
   syncFullBookToFolder,
   writeCoverToCache,
 } from "./folderStorage";
@@ -773,101 +785,78 @@ export function reconcileTwoPassParagraphs(
   };
 }
 
-/**
- * Horizontal projection variance deskew: checks small angles (-5°..+5° in 0.5° steps)
- * on downscaled luminance buffer and rotates the canvas if skew >= 0.8°.
- */
-function deskewCanvasInPlace(canvas: HTMLCanvasElement): void {
-  const { width, height } = canvas;
-  if (width < 120 || height < 120) return;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return;
+let sharedPreprocessWorker: Worker | null = null;
+let preprocessSeq = 1;
 
-  const sampleMax = 360;
-  const scale = Math.min(1, sampleMax / Math.max(width, height));
-  const sw = Math.max(40, Math.round(width * scale));
-  const sh = Math.max(40, Math.round(height * scale));
-
-  const sampleCanvas = document.createElement("canvas");
-  sampleCanvas.width = sw;
-  sampleCanvas.height = sh;
-  let bestAngleDeg = 0;
-
-  try {
-    const sCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
-    if (!sCtx) return;
-    sCtx.drawImage(canvas, 0, 0, sw, sh);
-    const data = sCtx.getImageData(0, 0, sw, sh).data;
-    const bin = new Uint8Array(sw * sh);
-    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
-      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      bin[p] = lum < 165 ? 1 : 0;
-    }
-
-    const cx = sw * 0.5;
-    const cy = sh * 0.5;
-    let bestScore = -1;
-
-    for (let deg = -5.0; deg <= 5.001; deg += 0.5) {
-      const rad = (deg * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      const rowSums = new Uint32Array(sh);
-
-      for (let y = 0; y < sh; y += 2) {
-        const dy = y - cy;
-        const rowOff = y * sw;
-        for (let x = 0; x < sw; x += 2) {
-          if (bin[rowOff + x] === 0) continue;
-          const ry = Math.round(cy + -(x - cx) * sin + dy * cos);
-          if (ry >= 0 && ry < sh) {
-            rowSums[ry]++;
-          }
-        }
-      }
-
-      let score = 0;
-      for (let r = 0; r < sh; r++) {
-        const c = rowSums[r];
-        score += c * c;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestAngleDeg = deg;
-      }
-    }
-  } finally {
-    sampleCanvas.width = 0;
-    sampleCanvas.height = 0;
+async function runPreprocessInWorker(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options: PreprocessOcrOptions
+): Promise<PreprocessOcrResult> {
+  if (typeof Worker === "undefined") {
+    return preprocessRgbaForOcr(rgba, width, height, options);
   }
-
-  if (Math.abs(bestAngleDeg) < 0.8) return;
-
-  const rotatedCanvas = document.createElement("canvas");
-  rotatedCanvas.width = width;
-  rotatedCanvas.height = height;
   try {
-    const rCtx = rotatedCanvas.getContext("2d", { willReadFrequently: true });
-    if (!rCtx) return;
-    rCtx.fillStyle = "#FFFFFF";
-    rCtx.fillRect(0, 0, width, height);
-    rCtx.translate(width / 2, height / 2);
-    rCtx.rotate((bestAngleDeg * Math.PI) / 180);
-    rCtx.drawImage(canvas, -width / 2, -height / 2);
+    if (!sharedPreprocessWorker) {
+      sharedPreprocessWorker = new OcrPreprocessWorker();
+    }
+    const worker = sharedPreprocessWorker;
+    const reqId = preprocessSeq++;
+    const copyBuf = rgba.buffer.slice(
+      rgba.byteOffset,
+      rgba.byteOffset + rgba.byteLength
+    ) as ArrayBuffer;
 
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(rotatedCanvas, 0, 0);
-  } finally {
-    rotatedCanvas.width = 0;
-    rotatedCanvas.height = 0;
+    return await withTimeout(
+      new Promise<PreprocessOcrResult>((resolve, reject) => {
+        const onMsg = (ev: MessageEvent) => {
+          const d = ev.data;
+          if (!d || d.id !== reqId) return;
+          cleanup();
+          if (d.ok) {
+            resolve({
+              rgba: new Uint8ClampedArray(d.buffer),
+              width: d.width,
+              height: d.height,
+              analysis: d.analysis,
+              skewDeg: d.skewDeg,
+              croppedMarginPx: d.croppedMarginPx,
+            });
+          } else {
+            reject(new Error(d.error || "Preprocess worker failed"));
+          }
+        };
+        const onErr = (err: ErrorEvent) => {
+          cleanup();
+          reject(new Error(err.message || "Preprocess worker error"));
+        };
+        const cleanup = () => {
+          worker.removeEventListener("message", onMsg);
+          worker.removeEventListener("error", onErr);
+        };
+        worker.addEventListener("message", onMsg);
+        worker.addEventListener("error", onErr);
+        worker.postMessage(
+          { id: reqId, buffer: copyBuf, width, height, options },
+          [copyBuf]
+        );
+      }),
+      15_000,
+      "OCR image preprocess"
+    );
+  } catch {
+    // Graceful direct fallback if worker terminates or is blocked
+    sharedPreprocessWorker = null;
+    return preprocessRgbaForOcr(rgba, width, height, options);
   }
 }
 
 async function preprocessDataUrlForTesseract(
   imageDataUrl: string,
   metricProfile: FontMetricProfile = "nastaliq",
-  skipWatermarks = true
+  skipWatermarks = false,
+  binarize = true
 ): Promise<{
   dataUrl: string;
   width: number;
@@ -904,12 +893,13 @@ async function preprocessDataUrlForTesseract(
         height: 1400,
         analysis: emptyAnalysis,
       });
-    img.onload = () => {
+    img.onload = async () => {
       const canvas = document.createElement("canvas");
       try {
         const maxAxis = Math.max(img.width, img.height);
-        const targetMinAxis = metricProfile === "nastaliq" ? 2100 : 1900;
-        const maxScale = metricProfile === "nastaliq" ? 2.5 : 2.3;
+        // Upscale to ~300 DPI equivalent (approx 2400px vertical) for crisp Nastaliq/Naskh nuqtas
+        const targetMinAxis = metricProfile === "nastaliq" ? 2350 : 2100;
+        const maxScale = metricProfile === "nastaliq" ? 2.8 : 2.5;
         const scale =
           maxAxis < targetMinAxis
             ? Math.min(maxScale, targetMinAxis / Math.max(1, maxAxis))
@@ -932,47 +922,37 @@ async function preprocessDataUrlForTesseract(
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        const rawPixels = ctx.getImageData(
-          0,
-          0,
+        const rawImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const processed = await runPreprocessInWorker(
+          rawImageData.data,
           canvas.width,
-          canvas.height
-        ).data;
-        const analysis = analyzeImagePixelsForOcr(
-          rawPixels,
-          canvas.width,
-          canvas.height
+          canvas.height,
+          {
+            metricProfile,
+            skipWatermarks,
+            binarize,
+            deskew: true,
+            cropMargins: true,
+          }
         );
 
-        // White out edge watermark/URL header/footer strips before OCR
-        if (skipWatermarks && analysis.maskedBands.length > 0) {
-          ctx.fillStyle = "#FFFFFF";
-          for (const band of analysis.maskedBands) {
-            const topPx = Math.max(
-              0,
-              Math.floor((band.topPct / 100) * canvas.height) - 2
-            );
-            const hPx = Math.min(
-              canvas.height - topPx,
-              Math.ceil((band.heightPct / 100) * canvas.height) + 4
-            );
-            if (hPx > 0) {
-              ctx.fillRect(0, topPx, canvas.width, hPx);
-            }
-          }
+        canvas.width = processed.width;
+        canvas.height = processed.height;
+        const outCtx = canvas.getContext("2d", { willReadFrequently: true });
+        if (outCtx) {
+          const outImgData = new ImageData(
+            new Uint8ClampedArray(processed.rgba),
+            processed.width,
+            processed.height
+          );
+          outCtx.putImageData(outImgData, 0, 0);
         }
-
-        enhanceCanvasForOcr(canvas, {
-          suppressWatermarks: skipWatermarks,
-          metricProfile,
-        });
-        deskewCanvasInPlace(canvas);
 
         resolve({
           dataUrl: canvas.toDataURL("image/png"),
-          width: canvas.width,
-          height: canvas.height,
-          analysis,
+          width: processed.width,
+          height: processed.height,
+          analysis: processed.analysis,
         });
       } catch {
         resolve({
@@ -1035,8 +1015,10 @@ export async function runOnDeviceTesseractOcr(
     bookId?: string;
   }
 ): Promise<OcrApiResponse> {
+  const ocrStartMs = Date.now();
   const { PSM } = await import("tesseract.js");
-  const skipWatermarks = options?.skipWatermarksAndUrls !== false;
+  // OFF by default per Fix Pack G: never white-fill unless explicitly opted in
+  const skipWatermarks = Boolean(options?.skipWatermarksAndUrls);
   const requestedEngine = options?.engine || "auto";
   const normalizedHint: LanguageCode | undefined =
     !languageHint || languageHint === "auto" ? undefined : languageHint;
@@ -1045,7 +1027,7 @@ export async function runOnDeviceTesseractOcr(
   );
 
   const preprocessedCache = new Map<
-    FontMetricProfile,
+    string,
     {
       dataUrl: string;
       width: number;
@@ -1053,15 +1035,20 @@ export async function runOnDeviceTesseractOcr(
       analysis: ImageScriptAnalysis;
     }
   >();
-  const getPrepared = async (profile: FontMetricProfile) => {
-    const cached = preprocessedCache.get(profile);
+  const getPrepared = async (
+    profile: FontMetricProfile,
+    binarize = true
+  ) => {
+    const key = `${profile}_${binarize ? "bin" : "gray"}`;
+    const cached = preprocessedCache.get(key);
     if (cached) return cached;
     const built = await preprocessDataUrlForTesseract(
       imageDataUrl,
       profile,
-      skipWatermarks
+      skipWatermarks,
+      binarize
     );
-    preprocessedCache.set(profile, built);
+    preprocessedCache.set(key, built);
     return built;
   };
 
@@ -1069,7 +1056,8 @@ export async function runOnDeviceTesseractOcr(
   const initialPrepared = await getPrepared(
     normalizedHint === "ar" || requestedEngine === "tesseract-arabic-naskh"
       ? "naskh"
-      : "nastaliq"
+      : "nastaliq",
+    true
   );
   const pixelAnalysis = initialPrepared.analysis;
 
@@ -1080,7 +1068,7 @@ export async function runOnDeviceTesseractOcr(
   } else if (requestedEngine === "tesseract-arabic-naskh") {
     primaryBundle = "ara+eng";
   } else if (requestedEngine === "tesseract-eng") {
-    primaryBundle = "eng";
+    primaryBundle = pixelAnalysis.detectedImageScript === "arabic_script" ? "urd+eng" : "eng";
   } else if (!manualOverride) {
     if (pixelAnalysis.detectedImageScript === "arabic_script") {
       primaryBundle = normalizedHint === "ar" ? "ara+eng" : "urd+eng";
@@ -1092,6 +1080,12 @@ export async function runOnDeviceTesseractOcr(
     } else if (pixelAnalysis.detectedImageScript === "mixed") {
       primaryBundle = "urd+eng";
     }
+  } else if (
+    normalizedHint === "en" &&
+    pixelAnalysis.detectedImageScript === "arabic_script"
+  ) {
+    // Hard safety guard: never run English-only on an Arabic-script page
+    primaryBundle = "urd+eng";
   }
 
   const primaryProfile: FontMetricProfile =
@@ -1104,39 +1098,48 @@ export async function runOnDeviceTesseractOcr(
     bundle: TesseractLangBundle,
     metricProfile: FontMetricProfile,
     psmMode = PSM.AUTO,
-    engineTag?: string
+    engineTag?: string,
+    binarize = true
   ): Promise<
-    TwoPassCandidate & { quality: OcrQualityBreakdown; skippedLines: string[] }
+    TwoPassCandidate & {
+      quality: OcrQualityBreakdown;
+      skippedLines: string[];
+      unfilteredRawText: string;
+    }
   > => {
-    const prepared = await getPrepared(metricProfile);
+    const prepared = await getPrepared(metricProfile, binarize);
     const worker = await getOnDeviceTesseractWorker(bundle);
     try {
       await worker.setParameters({
         preserve_interword_spaces: "1",
-        user_defined_dpi: metricProfile === "nastaliq" ? "300" : "320",
+        user_defined_dpi: "300",
         tessedit_pageseg_mode: psmMode,
       });
     } catch {
       // Ignore optional parameter tuning error
     }
-    const { data } = await worker.recognize(prepared.dataUrl, undefined, {
-      text: true,
-      blocks: true,
-    });
-    const rawText = data.text || "";
+    const { data } = await withTimeout(
+      worker.recognize(prepared.dataUrl, undefined, {
+        text: true,
+        blocks: true,
+      }),
+      35_000,
+      `Tesseract (${bundle})`
+    );
+    const unfilteredRawText = data.text || "";
     const confidence = Number.isFinite(data.confidence) ? data.confidence : 0;
     const { cleanText, skippedLines } = partitionWatermarkAndUrlLines(
-      rawText,
+      unfilteredRawText,
       skipWatermarks
     );
     for (const s of skippedLines) {
       if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
     }
 
-    const paragraphs = cleanTesseractOcrText(cleanText || rawText, bundle);
+    const paragraphs = cleanTesseractOcrText(cleanText || unfilteredRawText, bundle);
     const blocks = extractParagraphBlocksFromPage(
       data.blocks,
-      cleanText || rawText,
+      cleanText || unfilteredRawText,
       bundle,
       prepared.width,
       prepared.height
@@ -1146,7 +1149,7 @@ export async function runOnDeviceTesseractOcr(
       b.words.map((w) => w.confidence)
     );
     const quality = scoreOcrQuality({
-      text: paragraphs.join("\n\n") || cleanText || rawText,
+      text: paragraphs.join("\n\n") || cleanText || unfilteredRawText,
       wordConfidences,
       pageConfidence: confidence,
       expectedImageScript: pixelAnalysis.detectedImageScript,
@@ -1166,14 +1169,15 @@ export async function runOnDeviceTesseractOcr(
       charPlausibility: quality.charPlausibility,
       passed: quality.passed,
       failureReasons: quality.failureReasons,
-      preview: (paragraphs[0] || cleanText || rawText).slice(0, 120),
+      preview: (paragraphs[0] || cleanText || unfilteredRawText).slice(0, 120),
     });
 
     return {
       bundle,
       metricProfile,
       confidence,
-      rawText: cleanText || rawText,
+      rawText: cleanText || unfilteredRawText,
+      unfilteredRawText,
       paragraphs,
       blocks,
       metrics,
@@ -1187,6 +1191,7 @@ export async function runOnDeviceTesseractOcr(
     | (TwoPassCandidate & {
         quality: OcrQualityBreakdown;
         skippedLines: string[];
+        unfilteredRawText: string;
       })
     | null = null;
 
@@ -1284,6 +1289,32 @@ export async function runOnDeviceTesseractOcr(
     }
   }
 
+  // Automatic alternate-parameter retry before failing when both passes failed quality gate
+  const bestPreRetry =
+    pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+      ? pass2
+      : pass1;
+  if (!bestPreRetry.quality.passed) {
+    try {
+      const retryPass = await runPass(
+        bestPreRetry.bundle,
+        bestPreRetry.metricProfile,
+        PSM.SINGLE_BLOCK,
+        `${engineLabelForSelection(bestPreRetry.bundle, requestedEngine)}-retry-gray`,
+        false
+      );
+      if (retryPass.quality.qualityScore > bestPreRetry.quality.qualityScore) {
+        if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
+          pass1 = retryPass;
+        } else {
+          pass2 = retryPass;
+        }
+      }
+    } catch {
+      // Ignore retry error; final gate handles low_quality cleanly
+    }
+  }
+
   const { paragraphs: reconciledParagraphs, dominantBundle } =
     reconcileTwoPassParagraphs(pass1, pass2);
 
@@ -1327,6 +1358,8 @@ export async function runOnDeviceTesseractOcr(
             : "ur"
           : "en";
 
+  const elapsedMs = Math.max(1, Date.now() - ocrStartMs);
+
   const diagnostics: OcrDiagnostics = {
     detectedImageScript: pixelAnalysis.detectedImageScript,
     imageScriptScores: {
@@ -1345,9 +1378,15 @@ export async function runOnDeviceTesseractOcr(
     charPlausibility: finalQuality.charPlausibility,
     passedGate: finalQuality.passed,
     watermarkMasked:
-      pixelAnalysis.maskedBands.length > 0 || allSkippedLines.length > 0,
+      Boolean(skipWatermarks && pixelAnalysis.maskedBands.length > 0) ||
+      allSkippedLines.length > 0,
     maskedBands: pixelAnalysis.maskedBands,
     skippedLines: allSkippedLines.slice(0, 12),
+    rawOcrText: winnerCandidate.unfilteredRawText.slice(0, 4000),
+    finalText: finalJoinedText.slice(0, 4000),
+    elapsedMs,
+    pageWidthPx: initialPrepared.width,
+    pageHeightPx: initialPrepared.height,
     attemptHistory,
     failureReason: finalQuality.passed
       ? undefined
@@ -1364,7 +1403,7 @@ export async function runOnDeviceTesseractOcr(
       detectedPrimaryLanguage: effectiveHint,
       notes:
         finalQuality.failureReasons.length > 0
-          ? `OCR quality low (${finalQuality.failureReasons.join(", ")}) — please review or retry.`
+          ? `OCR quality low (${finalQuality.failureReasons.join(", ")}) — retry, pick language, crop, or edit.`
           : "OCR quality low — please review or retry.",
       ocrStatus: "low_quality",
       confidence: finalQuality.meanConfidence,
@@ -1425,152 +1464,6 @@ export async function rescanPageOnDevice(
     diagnostics: result.diagnostics,
     wordBoxes: result.wordBoxes,
   };
-}
-
-function enhanceCanvasForOcr(
-  canvas: HTMLCanvasElement,
-  options: {
-    suppressWatermarks?: boolean;
-    metricProfile?: FontMetricProfile;
-  } = {}
-): void {
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return;
-  const { width, height } = canvas;
-  const imgData = ctx.getImageData(0, 0, width, height);
-  const d = imgData.data;
-  const pixelCount = Math.floor(d.length / 4);
-  if (pixelCount === 0) return;
-
-  const hist = new Uint32Array(256);
-  const lums = new Uint8Array(pixelCount);
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-    const lum = Math.min(
-      255,
-      Math.max(0, Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]))
-    );
-    lums[p] = lum;
-    hist[lum]++;
-  }
-
-  let cumulative = 0;
-  let medianLum = 128;
-  const halfPixels = pixelCount >> 1;
-  for (let b = 0; b < 256; b++) {
-    cumulative += hist[b];
-    if (cumulative >= halfPixels) {
-      medianLum = b;
-      break;
-    }
-  }
-  const shouldInvert = medianLum < 120;
-
-  const lowTarget = Math.max(1, Math.floor(pixelCount * 0.02));
-  const highTarget = Math.max(lowTarget + 1, Math.floor(pixelCount * 0.9));
-  let cumLow = 0;
-  let lowBound = 0;
-  let highBound = 255;
-
-  if (!shouldInvert) {
-    for (let b = 0; b < 256; b++) {
-      cumLow += hist[b];
-      if (lowBound === 0 && cumLow >= lowTarget) lowBound = b;
-      if (cumLow >= highTarget) {
-        highBound = b;
-        break;
-      }
-    }
-  } else {
-    for (let b = 255; b >= 0; b--) {
-      cumLow += hist[b];
-      const inv = 255 - b;
-      if (lowBound === 0 && cumLow >= lowTarget) lowBound = inv;
-      if (cumLow >= highTarget) {
-        highBound = inv;
-        break;
-      }
-    }
-  }
-
-  const suppressWatermarks = Boolean(options.suppressWatermarks);
-  const metricProfile: FontMetricProfile = options.metricProfile || "nastaliq";
-
-  const cols = 12;
-  const rows = 16;
-  const tileBg = new Float32Array(cols * rows);
-  if (suppressWatermarks && !shouldInvert && width >= 48 && height >= 48) {
-    const cellW = width / cols;
-    const cellH = height / rows;
-    for (let r = 0; r < rows; r++) {
-      const yStart = Math.floor(r * cellH);
-      const yEnd = Math.min(height, Math.floor((r + 1) * cellH));
-      for (let c = 0; c < cols; c++) {
-        const xStart = Math.floor(c * cellW);
-        const xEnd = Math.min(width, Math.floor((c + 1) * cellW));
-        let sumTop = 0;
-        let countTop = 0;
-        for (let y = yStart; y < yEnd; y += 2) {
-          const rowOff = y * width;
-          for (let x = xStart; x < xEnd; x += 2) {
-            const v = lums[rowOff + x];
-            if (v >= 145) {
-              sumTop += v;
-              countTop++;
-            }
-          }
-        }
-        tileBg[r * cols + c] =
-          countTop >= 8 ? sumTop / countTop : Math.max(200, highBound);
-      }
-    }
-  }
-
-  const span = Math.max(24, highBound - lowBound);
-  const contrast = suppressWatermarks
-    ? metricProfile === "naskh"
-      ? 1.72
-      : 1.48
-    : 1.38;
-  const bgClamp = metricProfile === "naskh" ? 174 : 182;
-  const inkCurve = metricProfile === "naskh" ? 0.68 : 0.84;
-
-  for (let y = 0; y < height; y++) {
-    const rowGrid = Math.min(rows - 1, Math.floor((y * rows) / height));
-    const rowOff = y * width;
-    for (let x = 0; x < width; x++) {
-      const p = rowOff + x;
-      const i = p * 4;
-      let lum = lums[p];
-      if (shouldInvert) lum = 255 - lum;
-
-      let effectiveHigh = highBound;
-      if (suppressWatermarks && !shouldInvert && tileBg[0] > 0) {
-        const colGrid = Math.min(cols - 1, Math.floor((x * cols) / width));
-        const localBg = tileBg[rowGrid * cols + colGrid];
-        if (localBg > lowBound + 32) {
-          effectiveHigh = localBg;
-        }
-      }
-
-      const localSpan = Math.max(24, effectiveHigh - lowBound);
-      const stretched =
-        ((lum - lowBound) / (suppressWatermarks ? localSpan : span)) * 255;
-      let adj = (stretched - 128) * contrast + 128;
-
-      if (suppressWatermarks && !shouldInvert && stretched >= bgClamp) {
-        adj = 255;
-      } else if (suppressWatermarks && stretched <= 96) {
-        adj = Math.min(adj, stretched * inkCurve);
-      }
-
-      if (adj < 0) adj = 0;
-      else if (adj > 255) adj = 255;
-      d[i] = adj;
-      d[i + 1] = adj;
-      d[i + 2] = adj;
-    }
-  }
-  ctx.putImageData(imgData, 0, 0);
 }
 
 export async function fileToPreviewDataUrl(
@@ -1747,7 +1640,7 @@ function reconstructPdfPageLines(items: TextItemLike[]): string {
       built += (needsSpace ? " " : "") + cur.str;
     }
 
-    return cleanPdfExtractedText(built.replace(/\s+/g, " ").trim());
+    return cleanPdfExtractedText(repairReversedRtlLine(built.replace(/\s+/g, " ").trim()));
   });
 
   const paragraphs: string[] = [];
@@ -1772,6 +1665,28 @@ function reconstructPdfPageLines(items: TextItemLike[]): string {
   return cleanPdfExtractedText(paragraphs.join("\n\n"));
 }
 
+export async function inspectSinglePdfPageText(
+  page: pdfjsLib.PDFPageProxy
+): Promise<{ text: string; needsOcr: boolean }> {
+  const textContent = await withTimeout(
+    page.getTextContent(),
+    PDF_PAGE_OP_TIMEOUT_MS,
+    `PDF text layer (page ${page.pageNumber})`
+  );
+  const extractedText = reconstructPdfPageLines(
+    textContent.items as TextItemLike[]
+  );
+  const needsOcr = await withTimeout(
+    pageNeedsOcr(page, extractedText),
+    PDF_PAGE_OP_TIMEOUT_MS,
+    `PDF image check (page ${page.pageNumber})`
+  );
+  return {
+    text: needsOcr ? "" : extractedText,
+    needsOcr,
+  };
+}
+
 export async function renderPdfPageToDataUrl(
   page: pdfjsLib.PDFPageProxy,
   maxWidth = 2100
@@ -1793,12 +1708,16 @@ export async function renderPdfPageToDataUrl(
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    await page.render({
-      canvasContext: ctx,
-      viewport,
-      canvas,
-      background: "#FFFFFF",
-    }).promise;
+    await withTimeout(
+      page.render({
+        canvasContext: ctx,
+        viewport,
+        canvas,
+        background: "#FFFFFF",
+      }).promise,
+      PDF_PAGE_OP_TIMEOUT_MS,
+      `PDF render (page ${page.pageNumber})`
+    );
 
     return canvas.toDataURL("image/jpeg", 0.88);
   } finally {
@@ -2432,528 +2351,68 @@ function buildSampleLines(pages: BookPage[], maxLines = 5): string[] {
   return lines;
 }
 
-export async function prepareImportPreview(
-  file: File,
-  onProgress?: (progress: ExtractionProgress) => void,
-  options?: {
-    password?: string;
-    ocrLanguageOverride?: OcrLanguageOverride;
-    autoOcrDefault?: boolean;
+async function renderPdfPageThumbnailDataUrl(
+  page: pdfjsLib.PDFPageProxy,
+  scale = 0.48
+): Promise<string | undefined> {
+  const thumbCanvas = document.createElement("canvas");
+  try {
+    const vp = page.getViewport({ scale });
+    thumbCanvas.width = Math.max(1, Math.round(vp.width));
+    thumbCanvas.height = Math.max(1, Math.round(vp.height));
+    const tCtx = thumbCanvas.getContext("2d", { alpha: false });
+    if (!tCtx) return undefined;
+    tCtx.fillStyle = "#FFFFFF";
+    tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+    await withTimeout(
+      page.render({
+        canvasContext: tCtx,
+        viewport: vp,
+        canvas: thumbCanvas,
+        background: "#FFFFFF",
+      }).promise,
+      PDF_PAGE_OP_TIMEOUT_MS,
+      "PDF page 1 preview render"
+    );
+    return thumbCanvas.toDataURL("image/jpeg", 0.78);
+  } finally {
+    thumbCanvas.width = 0;
+    thumbCanvas.height = 0;
   }
-): Promise<import("../types/book").ImportPreviewDraft> {
-  if (!file || file.size === 0) {
-    throw new Error("The selected file is empty or unreadable on this device.");
-  }
+}
 
-  const ext = file.name.split(".").pop()?.toLowerCase() || "";
-  const baseTitle =
-    file.name
-      .replace(/\.[^.]+$/, "")
-      .replace(/[_-]+/g, " ")
-      .trim() || "Untitled Document";
-  const now = Date.now();
-  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
-
-  const sniff = await sniffFileHeader(file);
-  const isPdfFile =
-    sniff.isPdf || ext === "pdf" || file.type === "application/pdf";
-  const isEpubFile =
-    ext === "epub" || file.type === "application/epub+zip";
-  const isDocxFile =
-    !isEpubFile &&
-    (ext === "docx" ||
-      file.type ===
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-      (sniff.isZip && !file.type.startsWith("image/")));
-  const isImageFile =
-    file.type.startsWith("image/") ||
-    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext) ||
-    sniff.isImage;
-
-  let pages: BookPage[] = [];
-  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
-  let sourceType: BookSourceType = "text";
-  let title = baseTitle;
-  let author = "";
-  let coverDataUrl: string | undefined;
-
-  if (isPdfFile) {
-    sourceType = "pdf";
-    onProgress?.({
-      stage: "Indexing PDF",
-      currentPage: 0,
-      totalPages: 1,
-      detail: "Inspecting PDF pages locally...",
-    });
-
-    const managedPdf = await openPdfFromBlob(file, options?.password);
-    try {
-      const { pdf } = managedPdf;
-      const totalPages = pdf.numPages;
-
-      try {
-        const meta = await pdf.getMetadata();
-        const info = (meta?.info || {}) as { Title?: string; Author?: string };
-        if (info.Title && info.Title.trim().length > 1) {
-          title = info.Title.trim();
-        }
-        if (info.Author && info.Author.trim().length > 0) {
-          author = info.Author.trim();
-        }
-      } catch {
-        // Ignore optional metadata errors
-      }
-
-      const SCAN_BATCH = 5;
-      for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
-        const end = Math.min(totalPages, start + SCAN_BATCH - 1);
-        onProgress?.({
-          stage: "Inspecting PDF",
-          currentPage: end,
-          totalPages,
-          detail: `${end} / ${totalPages}`,
-        });
-        for (let pNum = start; pNum <= end; pNum++) {
-          const page = await pdf.getPage(pNum);
-          try {
-            const textContent = await page.getTextContent();
-            const extractedText = reconstructPdfPageLines(
-              textContent.items as TextItemLike[]
-            );
-            const needsOcr = await pageNeedsOcr(page, extractedText);
-            pages.push({
-              pageNumber: pNum,
-              text: needsOcr ? "" : extractedText,
-              isScanned: needsOcr,
-              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
-            });
-          } finally {
-            page.cleanup();
-          }
-        }
-        await new Promise((r) => setTimeout(r, 0));
-      }
-
-      const watermarkPages = findRepeatingWatermarkPageNumbers(pages);
-      if (watermarkPages.size > 0) {
-        for (let i = 0; i < pages.length; i++) {
-          if (watermarkPages.has(pages[i].pageNumber)) {
-            pages[i] = {
-              ...pages[i],
-              text: "",
-              isScanned: true,
-              ocrStatus: "pending",
-            };
-          }
-        }
-      }
-      pages = stripRepeatingHeadersFooters(pages);
-
-      try {
-        const firstPage = await pdf.getPage(1);
-        const thumbCanvas = document.createElement("canvas");
-        try {
-          const vp = firstPage.getViewport({ scale: 0.45 });
-          thumbCanvas.width = Math.max(1, Math.round(vp.width));
-          thumbCanvas.height = Math.max(1, Math.round(vp.height));
-          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
-          if (tCtx) {
-            tCtx.fillStyle = "#FFFFFF";
-            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
-            await firstPage.render({
-              canvasContext: tCtx,
-              viewport: vp,
-              canvas: thumbCanvas,
-              background: "#FFFFFF",
-            }).promise;
-            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
-          }
-        } finally {
-          thumbCanvas.width = 0;
-          thumbCanvas.height = 0;
-          firstPage.cleanup();
-        }
-      } catch {
-        // Optional cover
-      }
-    } finally {
-      await managedPdf.destroy();
-    }
-  } else if (isEpubFile) {
-    sourceType = "epub";
-    const epub = await extractEpubArchive(file, baseTitle, onProgress);
-    title = epub.title || baseTitle;
-    pages = stripRepeatingHeadersFooters(epub.pages);
-    chapters = epub.chapters;
-  } else if (isDocxFile) {
-    sourceType = "docx";
-    onProgress?.({
-      stage: "Inspecting DOCX",
-      currentPage: 1,
-      totalPages: 1,
-      detail: "Reading paragraphs locally...",
-    });
-    const buffer = await file.arrayBuffer();
-    const result = await mammoth.extractRawText({ arrayBuffer: buffer });
-    const text = joinBrokenLines(
-      normalizeArabicPresentationForms(result.value || "")
-    )
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-    pages.push({
+function buildStubPagesForPdf(
+  totalPages: number,
+  page1Info: { text: string; needsOcr: boolean }
+): BookPage[] {
+  const pages: BookPage[] = [
+    {
       pageNumber: 1,
-      text: text || "[Empty document]",
-      isScanned: false,
-      ocrStatus: "done",
-    });
-  } else if (isImageFile) {
-    sourceType = "image";
-    const imgUrl = await fileToPreviewDataUrl(file, 1800);
-    coverDataUrl = imgUrl;
+      text: page1Info.text,
+      isScanned: page1Info.needsOcr,
+      ocrStatus: page1Info.needsOcr ? "pending" : "done",
+    },
+  ];
+  for (let pNum = 2; pNum <= totalPages; pNum++) {
     pages.push({
-      pageNumber: 1,
+      pageNumber: pNum,
       text: "",
       isScanned: true,
       ocrStatus: "pending",
-      imageDataUrl: imgUrl,
-    });
-  } else {
-    sourceType = "text";
-    const raw = await file.text();
-    const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
-    pages.push({
-      pageNumber: 1,
-      text: cleaned || raw.trim(),
-      isScanned: false,
-      ocrStatus: "done",
     });
   }
-
-  const sampleText = pages
-    .filter((p) => p.text)
-    .slice(0, 5)
-    .map((p) => p.text)
-    .join("\n\n");
-  const isScannedDoc = pages.some((p) => p.isScanned);
-  const sampleLines = buildSampleLines(pages, 5);
-  const hasGarbledText =
-    Boolean(sampleText.trim()) &&
-    (isLikelyOcrGibberish(sampleText) || isSparseOrWatermarkText(sampleText));
-  const detectedLanguage: LanguageCode = sampleText.trim()
-    ? detectLanguage(sampleText, isScannedDoc ? "mixed" : undefined)
-    : isScannedDoc
-      ? "mixed"
-      : "en";
-
-  const contentHash = await computeContentHash(file);
-  const resolvedExt =
-    ext ||
-    (sourceType === "pdf"
-      ? "pdf"
-      : sourceType === "docx"
-        ? "docx"
-        : sourceType === "epub"
-          ? "epub"
-          : sourceType === "image"
-            ? "jpg"
-            : "txt");
-
-  return {
-    id: bookId,
-    fileName: file.name,
-    fileSizeBytes: file.size,
-    title,
-    author,
-    sourceType,
-    pageCount: Math.max(1, pages.length),
-    detectedLanguage,
-    isScannedDoc,
-    autoRunOcr:
-      options?.autoOcrDefault !== undefined
-        ? options.autoOcrDefault
-        : isScannedDoc,
-    languageOverride: options?.ocrLanguageOverride || "auto",
-    sampleLines,
-    hasGarbledText,
-    coverDataUrl,
-    pages,
-    chapters,
-    sourceFile: file,
-    contentHash,
-    originalExt: resolvedExt,
-  };
+  return pages;
 }
 
 /**
- * Handles ALL Android external/shared URIs (`content://` / `file://`) IN PLACE without copying
- * the book binary into app storage (Add-on F). Reads PDF lazily via native range slices, or parses
- * EPUB/DOCX/TXT/Image transiently in RAM.
+ * Fix Pack G: Instant zero-copy native URI book import (~1s preview).
+ * - Registers content:// URI in BookStreamServer immediately (no copying, no base64).
+ * - For PDFs: renders ONLY page 1 into cover/preview canvas and inspects ONLY page 1.
+ *   Pages 2..N start as lightweight stubs and are inspected in background.
+ * - For Images: builds preview DataURL immediately with ocrStatus="pending" (never awaits OCR).
+ * - Never blocks on full-file fingerprinting or all-page text analysis.
  */
-export async function prepareImportPreviewFromContentUri(
-  payload: {
-    name: string;
-    mimeType?: string;
-    contentUri: string;
-    size?: number;
-    persisted?: boolean;
-    lastModified?: number;
-    canDeleteOriginal?: boolean;
-  },
-  onProgress?: (progress: ExtractionProgress) => void,
-  options?: {
-    password?: string;
-    ocrLanguageOverride?: OcrLanguageOverride;
-    autoOcrDefault?: boolean;
-  }
-): Promise<import("../types/book").ImportPreviewDraft> {
-  const fileName = payload.name || "SharedDocument.pdf";
-  const ext = fileName.split(".").pop()?.toLowerCase() || "pdf";
-  const baseTitle =
-    fileName
-      .replace(/\.[^.]+$/, "")
-      .replace(/[_-]+/g, " ")
-      .trim() || "Untitled Document";
-  const now = Date.now();
-  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
-
-  onProgress?.({
-    stage: "Linking Book In Place",
-    currentPage: 0,
-    totalPages: 1,
-    detail: fileName,
-  });
-
-  const [fpRes, uriStatus] = await Promise.all([
-    computeUriFingerprintNative(payload.contentUri).catch(() => null),
-    checkExternalUriStatusNative(payload.contentUri).catch(() => null),
-  ]);
-  const fileSizeBytes = fpRes?.size || uriStatus?.size || payload.size || 0;
-  const fingerprint =
-    fpRes?.fingerprint || `uri_${fileSizeBytes}_${fileName}`;
-  const persisted = uriStatus ? uriStatus.persisted : Boolean(payload.persisted);
-  const canDeleteOriginal = uriStatus
-    ? Boolean(uriStatus.canDeleteOriginal)
-    : Boolean(payload.canDeleteOriginal);
-  const lastModified = uriStatus?.lastModified || payload.lastModified || now;
-
-  let pages: BookPage[] = [];
-  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
-  let sourceType: BookSourceType = "pdf";
-  let title = baseTitle;
-  let author = "";
-  let coverDataUrl: string | undefined;
-
-  const isPdf = ext === "pdf" || payload.mimeType === "application/pdf";
-  const isEpub = ext === "epub" || payload.mimeType === "application/epub+zip";
-  const isDocx =
-    ext === "docx" ||
-    payload.mimeType ===
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  const isImage =
-    Boolean(payload.mimeType?.startsWith("image/")) ||
-    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext);
-
-  if (isPdf) {
-    sourceType = "pdf";
-    const managedPdf = await openPdfFromExternalUri(
-      payload.contentUri,
-      fileSizeBytes > 0 ? fileSizeBytes : undefined,
-      options?.password
-    );
-    if (!managedPdf) {
-      throw new Error(
-        "Could not read PDF directly from its storage link. Re-select the file."
-      );
-    }
-    try {
-      const { pdf } = managedPdf;
-      const totalPages = pdf.numPages;
-
-      try {
-        const meta = await pdf.getMetadata();
-        const info = (meta?.info || {}) as { Title?: string; Author?: string };
-        if (info.Title && info.Title.trim().length > 1) title = info.Title.trim();
-        if (info.Author && info.Author.trim().length > 0) author = info.Author.trim();
-      } catch {
-        // Ignore metadata failure
-      }
-
-      const SCAN_BATCH = 5;
-      for (let start = 1; start <= totalPages; start += SCAN_BATCH) {
-        const end = Math.min(totalPages, start + SCAN_BATCH - 1);
-        onProgress?.({
-          stage: "Inspecting PDF",
-          currentPage: end,
-          totalPages,
-          detail: `${end} / ${totalPages}`,
-        });
-        for (let pNum = start; pNum <= end; pNum++) {
-          const page = await pdf.getPage(pNum);
-          try {
-            const textContent = await page.getTextContent();
-            const extractedText = reconstructPdfPageLines(
-              textContent.items as TextItemLike[]
-            );
-            const needsOcr = await pageNeedsOcr(page, extractedText);
-            pages.push({
-              pageNumber: pNum,
-              text: needsOcr ? "" : extractedText,
-              isScanned: needsOcr,
-              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
-            });
-          } finally {
-            page.cleanup();
-          }
-        }
-        await new Promise((r) => setTimeout(r, 0));
-      }
-
-      pages = stripRepeatingHeadersFooters(pages);
-
-      try {
-        const firstPage = await pdf.getPage(1);
-        const thumbCanvas = document.createElement("canvas");
-        try {
-          const vp = firstPage.getViewport({ scale: 0.45 });
-          thumbCanvas.width = Math.max(1, Math.round(vp.width));
-          thumbCanvas.height = Math.max(1, Math.round(vp.height));
-          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
-          if (tCtx) {
-            tCtx.fillStyle = "#FFFFFF";
-            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
-            await firstPage.render({
-              canvasContext: tCtx,
-              viewport: vp,
-              canvas: thumbCanvas,
-              background: "#FFFFFF",
-            }).promise;
-            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
-          }
-        } finally {
-          thumbCanvas.width = 0;
-          thumbCanvas.height = 0;
-          firstPage.cleanup();
-        }
-      } catch {
-        // Optional cover
-      }
-    } finally {
-      await managedPdf.destroy();
-    }
-  } else {
-    const blob = await readExternalUriBlobNative(
-      payload.contentUri,
-      payload.mimeType
-    );
-    if (!blob || blob.size === 0) {
-      throw new Error("Could not read this file from its Android storage link.");
-    }
-    if (isEpub) {
-      sourceType = "epub";
-      const epub = await extractEpubArchive(blob, baseTitle, onProgress);
-      title = epub.title || baseTitle;
-      pages = stripRepeatingHeadersFooters(epub.pages);
-      chapters = epub.chapters;
-    } else if (isDocx) {
-      sourceType = "docx";
-      onProgress?.({
-        stage: "Inspecting DOCX",
-        currentPage: 1,
-        totalPages: 1,
-        detail: "Reading paragraphs locally...",
-      });
-      const buffer = await blob.arrayBuffer();
-      const result = await mammoth.extractRawText({ arrayBuffer: buffer });
-      const text = joinBrokenLines(
-        normalizeArabicPresentationForms(result.value || "")
-      )
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
-      pages.push({
-        pageNumber: 1,
-        text: text || "[Empty document]",
-        isScanned: false,
-        ocrStatus: "done",
-      });
-    } else if (isImage) {
-      sourceType = "image";
-      const fileObj = new File([blob], fileName, {
-        type: payload.mimeType || "image/jpeg",
-      });
-      const imgUrl = await fileToPreviewDataUrl(fileObj, 1800);
-      coverDataUrl = imgUrl;
-      pages.push({
-        pageNumber: 1,
-        text: "",
-        isScanned: true,
-        ocrStatus: "pending",
-        imageDataUrl: imgUrl,
-      });
-    } else {
-      sourceType = "text";
-      const raw = await blob.text();
-      const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
-      pages.push({
-        pageNumber: 1,
-        text: cleaned || raw.trim(),
-        isScanned: false,
-        ocrStatus: "done",
-      });
-    }
-  }
-
-  const sampleText = pages
-    .filter((p) => p.text)
-    .slice(0, 5)
-    .map((p) => p.text)
-    .join("\n\n");
-  const isScannedDoc = pages.some((p) => p.isScanned);
-  const detectedLanguage: LanguageCode = sampleText.trim()
-    ? detectLanguage(sampleText, isScannedDoc ? "mixed" : undefined)
-    : isScannedDoc
-      ? "mixed"
-      : "en";
-
-  return {
-    id: bookId,
-    fileName,
-    fileSizeBytes: fileSizeBytes || undefined || 0,
-    title,
-    author,
-    sourceType,
-    pageCount: Math.max(1, pages.length),
-    detectedLanguage,
-    isScannedDoc,
-    autoRunOcr:
-      options?.autoOcrDefault !== undefined
-        ? options.autoOcrDefault
-        : isScannedDoc,
-    languageOverride: options?.ocrLanguageOverride || "auto",
-    sampleLines: buildSampleLines(pages, 5),
-    hasGarbledText:
-      Boolean(sampleText.trim()) &&
-      (isLikelyOcrGibberish(sampleText) || isSparseOrWatermarkText(sampleText)),
-    coverDataUrl,
-    pages,
-    chapters,
-    sourceContentUri: payload.contentUri,
-    sourceUri: payload.contentUri,
-    sourceUriPersisted: persisted,
-    sourceUriAccess: persisted ? "persisted" : "temporary",
-    canDeleteOriginal,
-    lastModified,
-    fingerprint,
-    originalExt: ext,
-    contentHash: fingerprint,
-  };
-}
-
-/**
- * Fast batch in-place importer for Add-on F multi-file picker & Add Folder scans.
- * Never copies original files into app storage; reads metadata, page count, sample pages,
- * and first-page cover thumbnail in <1-2s per PDF.
- */
-export async function importNativeExternalBookInPlace(
+export async function createInstantBookFromNativeUri(
   entry: {
     uri: string;
     name: string;
@@ -2961,42 +2420,22 @@ export async function importNativeExternalBookInPlace(
     size?: number;
     lastModified?: number;
     persisted?: boolean;
-    canDeleteOriginal?: boolean;
-    linkedFolderId?: string;
-    linkedFolderName?: string;
   },
   options?: {
-    existingByFingerprint?: Map<string, Book>;
-    ocrLanguageOverride?: OcrLanguageOverride;
+    password?: string;
   }
-): Promise<{ status: "imported" | "duplicate" | "skipped"; book?: Book }> {
-  const fileName = entry.name || "Book.pdf";
-  const ext = fileName.split(".").pop()?.toLowerCase() || "";
-  const [fpRes, uriStatus] = await Promise.all([
-    computeUriFingerprintNative(entry.uri).catch(() => null),
-    checkExternalUriStatusNative(entry.uri).catch(() => null),
-  ]);
-  const size = fpRes?.size || uriStatus?.size || entry.size || 0;
-  const fingerprint = fpRes?.fingerprint || `uri_${size}_${fileName}`;
-  const existing = options?.existingByFingerprint?.get(fingerprint);
-  if (existing) {
-    return { status: "duplicate", book: existing };
-  }
-
+): Promise<Book> {
   const now = Date.now();
   const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+  const fileName = entry.name || "Book.pdf";
+  const ext = fileName.split(".").pop()?.toLowerCase() || "";
   const baseTitle =
     fileName
       .replace(/\.[^.]+$/, "")
       .replace(/[_-]+/g, " ")
       .trim() || "Untitled Book";
 
-  let title = baseTitle;
-  let author: string | undefined;
-  let sourceType: BookSourceType = "text";
-  let pages: BookPage[] = [];
-  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
-  let coverDataUrl: string | undefined;
+  await registerBookUriNative(bookId, entry.uri).catch(() => false);
 
   const isPdf = ext === "pdf" || entry.mimeType === "application/pdf";
   const isEpub = ext === "epub" || entry.mimeType === "application/epub+zip";
@@ -3006,94 +2445,86 @@ export async function importNativeExternalBookInPlace(
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   const isImage =
     Boolean(entry.mimeType?.startsWith("image/")) ||
-    ["png", "jpg", "jpeg", "webp", "bmp"].includes(ext);
+    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext);
+
+  let title = baseTitle;
+  let author: string | undefined;
+  let sourceType: BookSourceType = "text";
+  let pages: BookPage[] = [];
+  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
+  let coverDataUrl: string | undefined;
+  let previewStatus: "ready" | "error" = "ready";
+  let previewError: string | undefined;
+  let backgroundStatus: Book["backgroundStatus"] = "ready";
 
   if (isPdf) {
     sourceType = "pdf";
+    backgroundStatus = "idle";
     const managedPdf = await openPdfFromExternalUri(
       entry.uri,
-      size > 0 ? size : undefined
+      entry.size || 0,
+      options?.password,
+      bookId
     );
     if (!managedPdf) {
-      return { status: "skipped" };
+      throw new Error(
+        "Could not open PDF stream from this storage link. Tap Retry or re-select the file."
+      );
     }
     try {
       const { pdf } = managedPdf;
       const totalPages = Math.max(1, pdf.numPages);
+
       try {
-        const meta = await pdf.getMetadata();
+        const meta = await withTimeout(pdf.getMetadata(), 2500, "PDF metadata");
         const info = (meta?.info || {}) as { Title?: string; Author?: string };
         if (info.Title && info.Title.trim().length > 1) title = info.Title.trim();
         if (info.Author && info.Author.trim().length > 0) author = info.Author.trim();
       } catch {
-        // Ignore optional metadata
+        // Metadata is optional — never block page 1 preview
       }
 
-      // Inspect up to first 12 pages immediately for ultra-fast batch import,
-      // and lazily populate remaining pages for instant opening
-      const eagerCount = totalPages <= 40 ? totalPages : 12;
-      for (let pNum = 1; pNum <= totalPages; pNum++) {
-        if (pNum <= eagerCount) {
-          const page = await pdf.getPage(pNum);
-          try {
-            const tc = await page.getTextContent();
-            const extractedText = reconstructPdfPageLines(
-              tc.items as TextItemLike[]
-            );
-            const needsOcr = await pageNeedsOcr(page, extractedText);
-            pages.push({
-              pageNumber: pNum,
-              text: needsOcr ? "" : extractedText,
-              isScanned: needsOcr,
-              ocrStatus: (needsOcr ? "pending" : "done") as BookPage["ocrStatus"],
-            });
-          } finally {
-            page.cleanup();
-          }
-        } else {
-          pages.push({
-            pageNumber: pNum,
-            text: "",
-            isScanned: true,
-            ocrStatus: "pending",
-          });
-        }
-      }
-      pages = stripRepeatingHeadersFooters(pages);
-
+      let p1Info: { text: string; needsOcr: boolean } = {
+        text: "",
+        needsOcr: true,
+      };
+      const firstPage = await withTimeout(
+        pdf.getPage(1),
+        PDF_PAGE_OP_TIMEOUT_MS,
+        "PDF page 1 load"
+      );
       try {
-        const firstPage = await pdf.getPage(1);
-        const thumbCanvas = document.createElement("canvas");
         try {
-          const vp = firstPage.getViewport({ scale: 0.4 });
-          thumbCanvas.width = Math.max(1, Math.round(vp.width));
-          thumbCanvas.height = Math.max(1, Math.round(vp.height));
-          const tCtx = thumbCanvas.getContext("2d", { alpha: false });
-          if (tCtx) {
-            tCtx.fillStyle = "#FFFFFF";
-            tCtx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
-            await firstPage.render({
-              canvasContext: tCtx,
-              viewport: vp,
-              canvas: thumbCanvas,
-              background: "#FFFFFF",
-            }).promise;
-            coverDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.7);
-          }
-        } finally {
-          thumbCanvas.width = 0;
-          thumbCanvas.height = 0;
-          firstPage.cleanup();
+          coverDataUrl = await renderPdfPageThumbnailDataUrl(firstPage, 0.48);
+        } catch (renderErr) {
+          previewStatus = "error";
+          previewError =
+            renderErr instanceof Error
+              ? renderErr.message
+              : "Could not render first page preview.";
         }
-      } catch {
-        // Optional cover
+        try {
+          p1Info = await inspectSinglePdfPageText(firstPage);
+        } catch {
+          p1Info = { text: "", needsOcr: true };
+        }
+      } finally {
+        firstPage.cleanup();
       }
+
+      pages = buildStubPagesForPdf(totalPages, p1Info);
     } finally {
       await managedPdf.destroy();
     }
   } else {
-    const blob = await readExternalUriBlobNative(entry.uri, entry.mimeType);
-    if (!blob || blob.size === 0) return { status: "skipped" };
+    const streamBuf = await fetchBookStreamArrayBuffer(bookId, entry.uri, 25_000);
+    const blob = streamBuf
+      ? new Blob([streamBuf], { type: entry.mimeType || "application/octet-stream" })
+      : await readExternalUriBlobNative(entry.uri, entry.mimeType);
+    if (!blob || blob.size === 0) {
+      throw new Error("Could not read this file from its storage link.");
+    }
+
     if (isEpub) {
       sourceType = "epub";
       const epub = await extractEpubArchive(blob, baseTitle);
@@ -3120,9 +2551,10 @@ export async function importNativeExternalBookInPlace(
       ];
     } else if (isImage) {
       sourceType = "image";
+      backgroundStatus = "idle";
       const imgUrl = await fileToPreviewDataUrl(
         new File([blob], fileName, { type: entry.mimeType || "image/jpeg" }),
-        1800
+        1500
       );
       coverDataUrl = imgUrl;
       pages = [
@@ -3149,19 +2581,13 @@ export async function importNativeExternalBookInPlace(
     }
   }
 
-  const sampleText = pages
-    .filter((p) => p.text)
-    .slice(0, 5)
-    .map((p) => p.text)
-    .join("\n\n");
-  const isScannedDoc = pages.some((p) => p.isScanned);
-  const primaryLanguage: LanguageCode = sampleText.trim()
-    ? detectLanguage(sampleText, isScannedDoc ? "mixed" : undefined)
-    : isScannedDoc
+  const p1Text = pages[0]?.text || "";
+  const primaryLanguage: LanguageCode = p1Text.trim()
+    ? detectLanguage(p1Text, pages[0]?.isScanned ? "mixed" : undefined)
+    : sourceType === "pdf" || sourceType === "image"
       ? "mixed"
       : "en";
 
-  const persisted = uriStatus ? uriStatus.persisted : Boolean(entry.persisted);
   const book: Book = {
     id: bookId,
     title,
@@ -3172,22 +2598,18 @@ export async function importNativeExternalBookInPlace(
     updatedAt: now,
     pages,
     chapters,
-    rawText: sampleText.slice(0, 1200),
+    rawText: p1Text.slice(0, 1200),
     hasStoredPdfBlob: false,
     hasFolderOriginal: false,
     sourceUri: entry.uri,
-    sourceUriPersisted: persisted,
-    sourceUriAccess: persisted ? "persisted" : "temporary",
-    linkedFolderId: entry.linkedFolderId,
-    linkedFolderName: entry.linkedFolderName,
-    fingerprint,
-    lastModified: uriStatus?.lastModified || entry.lastModified || now,
-    canDeleteOriginal:
-      (uriStatus ? uriStatus.canDeleteOriginal : undefined) ??
-      entry.canDeleteOriginal,
+    sourceUriPersisted: entry.persisted ?? true,
+    sourceUriAccess: entry.persisted === false ? "temporary" : "persisted",
+    lastModified: entry.lastModified || now,
     coverDataUrl,
-    contentHash: fingerprint,
-    fileSizeBytes: size,
+    previewStatus,
+    previewError,
+    backgroundStatus,
+    fileSizeBytes: entry.size || 0,
     originalFileName: fileName,
     originalExt: ext || (sourceType === "pdf" ? "pdf" : "txt"),
     lastRead: {
@@ -3200,164 +2622,184 @@ export async function importNativeExternalBookInPlace(
   };
 
   if (coverDataUrl) {
-    await writeCoverToCache(book.id, coverDataUrl).catch(() => {});
+    void writeCoverToCache(book.id, coverDataUrl).catch(() => {});
   }
-  await syncFullBookToFolder(book).catch(() => {});
-  return { status: "imported", book };
+  return book;
 }
 
-export async function runPreviewSampleOcr(
-  draft: import("../types/book").ImportPreviewDraft,
-  languageOverride?: OcrLanguageOverride
-): Promise<import("../types/book").ImportPreviewDraft> {
-  const lang = languageOverride || draft.languageOverride || "auto";
-  let imageUrl = draft.pages[0]?.imageDataUrl;
-
-  if (!imageUrl && draft.sourceType === "pdf") {
-    const managedPdf = draft.sourceUri || draft.sourceContentUri
-      ? await openPdfFromExternalUri(
-          (draft.sourceUri || draft.sourceContentUri)!,
-          draft.fileSizeBytes
-        )
-      : draft.sourceFile
-        ? await openPdfFromBlob(draft.sourceFile)
-        : await openPdfFromFolder(draft.id, draft.originalExt || "pdf");
-    if (managedPdf) {
-      try {
-        const firstPage = await managedPdf.pdf.getPage(1);
-        try {
-          imageUrl = await renderPdfPageToDataUrl(firstPage, 2100);
-        } finally {
-          firstPage.cleanup();
-        }
-      } finally {
-        await managedPdf.destroy();
-      }
-    }
-  }
-
-  if (!imageUrl) return draft;
-
-  const ocr = await runOnDeviceTesseractOcr(imageUrl, lang);
-  const ocrText = ocr.paragraphs.map((p) => p.text).join("\n\n").trim();
-
-  const updatedPages = draft.pages.map((p, idx) =>
-    idx === 0
-      ? {
-          ...p,
-          text: ocrText || p.text,
-          isScanned: true,
-          ocrStatus: ocr.ocrStatus || ("done" as const),
-          ocrNotes: ocr.notes,
-          ocrConfidence: ocr.confidence,
-          ocrEngine: ocr.engine,
-          ocrDiagnostics: ocr.diagnostics,
-          ocrWordBoxes: ocr.wordBoxes,
-        }
-      : draft.sourceType === "pdf" && draft.hasGarbledText
-        ? {
-            ...p,
-            text: "",
-            isScanned: true,
-            ocrStatus: "pending" as const,
-          }
-        : p
-  );
-
-  const sampleLines = buildSampleLines(updatedPages, 5);
-  const detectedLanguage: LanguageCode = ocrText
-    ? detectLanguage(ocrText, ocr.detectedPrimaryLanguage)
-    : draft.detectedLanguage;
-
-  return {
-    ...draft,
-    isScannedDoc: true,
-    autoRunOcr: true,
-    hasGarbledText:
-      ocr.ocrStatus === "low_quality" ||
-      !ocrText ||
-      isLikelyOcrGibberish(ocrText),
-    detectedLanguage,
-    sampleLines,
-    pages: updatedPages,
-  };
-}
-
-export async function commitImportPreviewToLibrary(
-  draft: import("../types/book").ImportPreviewDraft,
-  onProgress?: (written: number, total: number) => void,
-  options?: { keepSharedIntentCopy?: boolean }
+/**
+ * Fix Pack G: Instant web/desktop File importer (~1s preview).
+ * Never scans all pages or awaits OCR before showing page 1 in library & reader.
+ */
+export async function createInstantBookFromFile(
+  file: File,
+  options?: { password?: string }
 ): Promise<Book> {
-  const effectiveSourceUri = draft.sourceUri || draft.sourceContentUri;
-  let hasStoredPdfBlob = false;
-  let hasFolderOriginal = false;
-
-  // Add-on F: Never copy SAF/external-URI files into app storage unless caller explicitly opted into
-  // keepSharedIntentCopy for temporary shared intents
-  const shouldKeepIntentCopy =
-    Boolean(options?.keepSharedIntentCopy) &&
-    draft.sourceUriAccess === "temporary" &&
-    Boolean(effectiveSourceUri);
-
-  if (
-    draft.sourceFile &&
-    !effectiveSourceUri &&
-    draft.sourceType === "pdf" &&
-    draft.sourceFile.size <= 32 * 1024 * 1024
-  ) {
-    try {
-      await saveBookFileBlob(draft.id, draft.sourceFile);
-      hasStoredPdfBlob = true;
-    } catch {
-      hasStoredPdfBlob = false;
-    }
+  if (!file || file.size === 0) {
+    throw new Error("The selected file is empty or unreadable.");
   }
 
   const now = Date.now();
-  const previewText = draft.pages
-    .filter((p) => p.text)
-    .slice(0, 5)
-    .map((p) => p.text)
-    .join("\n\n");
+  const bookId = `book-${now}-${Math.random().toString(36).slice(2, 7)}`;
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  const baseTitle =
+    file.name
+      .replace(/\.[^.]+$/, "")
+      .replace(/[_-]+/g, " ")
+      .trim() || "Untitled Document";
 
-  const resolvedLanguage: LanguageCode =
-    draft.languageOverride !== "auto"
-      ? draft.languageOverride
-      : previewText.trim()
-        ? detectLanguage(previewText, draft.detectedLanguage)
-        : draft.detectedLanguage;
+  const sniff = await sniffFileHeader(file);
+  const isPdf = sniff.isPdf || ext === "pdf" || file.type === "application/pdf";
+  const isEpub = ext === "epub" || file.type === "application/epub+zip";
+  const isDocx =
+    !isEpub &&
+    (ext === "docx" ||
+      file.type ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      (sniff.isZip && !file.type.startsWith("image/")));
+  const isImage =
+    file.type.startsWith("image/") ||
+    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext) ||
+    sniff.isImage;
 
-  const baseBook: Book = {
-    id: draft.id,
-    title: draft.title.trim() || draft.fileName,
-    author: draft.author.trim() || undefined,
-    sourceType: draft.sourceType,
-    primaryLanguage: resolvedLanguage,
+  let title = baseTitle;
+  let author: string | undefined;
+  let sourceType: BookSourceType = "text";
+  let pages: BookPage[] = [];
+  let chapters: Array<{ title: string; pageNumber: number }> | undefined;
+  let coverDataUrl: string | undefined;
+  let previewStatus: "ready" | "error" = "ready";
+  let previewError: string | undefined;
+  let backgroundStatus: Book["backgroundStatus"] = "ready";
+
+  if (isPdf) {
+    sourceType = "pdf";
+    backgroundStatus = "idle";
+    const managedPdf = await openPdfFromBlob(file, options?.password);
+    try {
+      const { pdf } = managedPdf;
+      const totalPages = Math.max(1, pdf.numPages);
+
+      try {
+        const meta = await withTimeout(pdf.getMetadata(), 2500, "PDF metadata");
+        const info = (meta?.info || {}) as { Title?: string; Author?: string };
+        if (info.Title && info.Title.trim().length > 1) title = info.Title.trim();
+        if (info.Author && info.Author.trim().length > 0) author = info.Author.trim();
+      } catch {
+        // Optional metadata
+      }
+
+      let p1Info: { text: string; needsOcr: boolean } = {
+        text: "",
+        needsOcr: true,
+      };
+      const firstPage = await withTimeout(
+        pdf.getPage(1),
+        PDF_PAGE_OP_TIMEOUT_MS,
+        "PDF page 1 load"
+      );
+      try {
+        try {
+          coverDataUrl = await renderPdfPageThumbnailDataUrl(firstPage, 0.48);
+        } catch (renderErr) {
+          previewStatus = "error";
+          previewError =
+            renderErr instanceof Error
+              ? renderErr.message
+              : "Could not render first page preview.";
+        }
+        try {
+          p1Info = await inspectSinglePdfPageText(firstPage);
+        } catch {
+          p1Info = { text: "", needsOcr: true };
+        }
+      } finally {
+        firstPage.cleanup();
+      }
+
+      pages = buildStubPagesForPdf(totalPages, p1Info);
+    } finally {
+      await managedPdf.destroy();
+    }
+  } else if (isEpub) {
+    sourceType = "epub";
+    const epub = await extractEpubArchive(file, baseTitle);
+    title = epub.title || baseTitle;
+    pages = stripRepeatingHeadersFooters(epub.pages);
+    chapters = epub.chapters;
+  } else if (isDocx) {
+    sourceType = "docx";
+    const result = await mammoth.extractRawText({
+      arrayBuffer: await file.arrayBuffer(),
+    });
+    const text = joinBrokenLines(
+      normalizeArabicPresentationForms(result.value || "")
+    )
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    pages = [
+      {
+        pageNumber: 1,
+        text: text || "[Empty document]",
+        isScanned: false,
+        ocrStatus: "done",
+      },
+    ];
+  } else if (isImage) {
+    sourceType = "image";
+    backgroundStatus = "idle";
+    const imgUrl = await fileToPreviewDataUrl(file, 1500);
+    coverDataUrl = imgUrl;
+    pages = [
+      {
+        pageNumber: 1,
+        text: "",
+        isScanned: true,
+        ocrStatus: "pending",
+        imageDataUrl: imgUrl,
+      },
+    ];
+  } else {
+    sourceType = "text";
+    const raw = await file.text();
+    const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
+    pages = [
+      {
+        pageNumber: 1,
+        text: cleaned || raw.trim(),
+        isScanned: false,
+        ocrStatus: "done",
+      },
+    ];
+  }
+
+  const p1Text = pages[0]?.text || "";
+  const primaryLanguage: LanguageCode = p1Text.trim()
+    ? detectLanguage(p1Text, pages[0]?.isScanned ? "mixed" : undefined)
+    : sourceType === "pdf" || sourceType === "image"
+      ? "mixed"
+      : "en";
+
+  return {
+    id: bookId,
+    title,
+    author,
+    sourceType,
+    primaryLanguage,
     createdAt: now,
     updatedAt: now,
-    pages: draft.pages,
-    chapters: draft.chapters,
-    rawText: previewText.slice(0, 1200),
-    hasStoredPdfBlob,
-    hasFolderOriginal,
-    sourceUri: effectiveSourceUri,
-    sourceUriPersisted: draft.sourceUriPersisted,
-    sourceUriAccess: effectiveSourceUri
-      ? shouldKeepIntentCopy
-        ? "cache-copy"
-        : draft.sourceUriAccess ||
-          (draft.sourceUriPersisted ? "persisted" : "temporary")
-      : undefined,
-    linkedFolderId: draft.linkedFolderId,
-    linkedFolderName: draft.linkedFolderName,
-    fingerprint: draft.fingerprint || draft.contentHash,
-    lastModified: draft.lastModified,
-    canDeleteOriginal: draft.canDeleteOriginal,
-    coverDataUrl: draft.coverDataUrl || draft.pages[0]?.imageDataUrl,
-    contentHash: draft.contentHash,
-    fileSizeBytes: draft.fileSizeBytes,
-    originalFileName: draft.fileName,
-    originalExt: draft.originalExt,
+    pages,
+    chapters,
+    rawText: p1Text.slice(0, 1200),
+    hasStoredPdfBlob: false,
+    coverDataUrl,
+    previewStatus,
+    previewError,
+    backgroundStatus,
+    fileSizeBytes: file.size,
+    lastModified: file.lastModified || now,
+    originalFileName: file.name,
+    originalExt: ext || (sourceType === "pdf" ? "pdf" : "txt"),
     lastRead: {
       pageIndex: 0,
       sentenceIndex: 0,
@@ -3366,29 +2808,123 @@ export async function commitImportPreviewToLibrary(
       updatedAt: now,
     },
   };
+}
 
-  if (baseBook.coverDataUrl) {
-    await writeCoverToCache(baseBook.id, baseBook.coverDataUrl).catch(() => {});
+/**
+ * Background inspector triggered AFTER Page-1 preview is visible.
+ * Inspects PDF text layers in small chunks and yields cleanly between batches.
+ */
+export async function inspectPdfBookInBackground(
+  book: Book,
+  callbacks: {
+    isCancelled?: () => boolean;
+    onBatch?: (pages: BookPage[], primaryLanguage: LanguageCode) => void;
+    onComplete?: (pages: BookPage[], primaryLanguage: LanguageCode) => void;
+    onError?: (errorMessage: string) => void;
   }
+): Promise<void> {
+  if (book.sourceType !== "pdf") return;
 
-  const syncedOriginal = await (async () => {
-    let copyBlob: Blob | undefined = !effectiveSourceUri
-      ? draft.sourceFile
-      : undefined;
-    if (shouldKeepIntentCopy && effectiveSourceUri) {
-      copyBlob = (await readExternalUriBlobNative(effectiveSourceUri)) || undefined;
+  let managedPdf: Awaited<ReturnType<typeof openPdfForBook>> = null;
+  try {
+    managedPdf = await openPdfForBook(book, book.originalExt || "pdf");
+    if (!managedPdf) {
+      callbacks.onError?.("Could not open PDF for background indexing.");
+      return;
     }
-    const wantCopy = Boolean(copyBlob) && (!effectiveSourceUri || shouldKeepIntentCopy);
-    return await syncFullBookToFolder(baseBook, {
-      sourceFile: wantCopy ? copyBlob : undefined,
-      copyOriginal: wantCopy,
-      onFileProgress: onProgress,
-    });
-  })();
 
-  if (syncedOriginal) {
-    baseBook.hasFolderOriginal = true;
+    const { pdf } = managedPdf;
+    const totalPages = Math.max(book.pages.length, pdf.numPages);
+    const workingPages: BookPage[] = [];
+    for (let i = 1; i <= totalPages; i++) {
+      workingPages.push(
+        book.pages[i - 1]
+          ? { ...book.pages[i - 1] }
+          : {
+              pageNumber: i,
+              text: "",
+              isScanned: true,
+              ocrStatus: "pending",
+            }
+      );
+    }
+
+    const BATCH_SIZE = 6;
+    for (let start = 1; start <= totalPages; start += BATCH_SIZE) {
+      if (callbacks.isCancelled?.()) return;
+      const end = Math.min(totalPages, start + BATCH_SIZE - 1);
+
+      for (let pNum = start; pNum <= end; pNum++) {
+        if (callbacks.isCancelled?.()) return;
+        const existing = workingPages[pNum - 1];
+        // Skip pages already populated via OCR or user edit or already extracted text
+        if (
+          existing &&
+          (existing.userEdited ||
+            (existing.ocrStatus === "done" && existing.text.trim().length > 0))
+        ) {
+          continue;
+        }
+        const pdfPage = await withTimeout(
+          pdf.getPage(pNum),
+          PDF_PAGE_OP_TIMEOUT_MS,
+          `PDF page ${pNum} load`
+        );
+        try {
+          const info = await inspectSinglePdfPageText(pdfPage);
+          if (!workingPages[pNum - 1]?.userEdited) {
+            workingPages[pNum - 1] = {
+              ...workingPages[pNum - 1],
+              pageNumber: pNum,
+              text: info.needsOcr ? workingPages[pNum - 1]?.text || "" : info.text,
+              isScanned: info.needsOcr,
+              ocrStatus: info.needsOcr
+                ? workingPages[pNum - 1]?.ocrStatus === "done"
+                  ? "done"
+                  : "pending"
+                : "done",
+            };
+          }
+        } finally {
+          pdfPage.cleanup();
+        }
+      }
+
+      const sampleText = workingPages
+        .filter((p) => p.text)
+        .slice(0, 6)
+        .map((p) => p.text)
+        .join("\n\n");
+      const lang: LanguageCode = sampleText.trim()
+        ? detectLanguage(
+            sampleText,
+            workingPages.some((p) => p.isScanned) ? "mixed" : undefined
+          )
+        : book.primaryLanguage;
+
+      callbacks.onBatch?.([...workingPages], lang);
+      await new Promise((r) => setTimeout(r, 8));
+    }
+
+    const sampleText = workingPages
+      .filter((p) => p.text)
+      .slice(0, 6)
+      .map((p) => p.text)
+      .join("\n\n");
+    const finalLang: LanguageCode = sampleText.trim()
+      ? detectLanguage(
+          sampleText,
+          workingPages.some((p) => p.isScanned) ? "mixed" : undefined
+        )
+      : book.primaryLanguage;
+    callbacks.onComplete?.(workingPages, finalLang);
+  } catch (err) {
+    callbacks.onError?.(
+      err instanceof Error ? err.message : "Background PDF inspection failed."
+    );
+  } finally {
+    if (managedPdf) {
+      await managedPdf.destroy().catch(() => {});
+    }
   }
-
-  return baseBook;
 }

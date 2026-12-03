@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import type {
   Book,
   BookPage,
+  ImportErrorLogEntry,
   ReaderSettings,
   ReadingProgress,
 } from "../types/book";
@@ -12,8 +13,8 @@ import {
   isSparseOrWatermarkText,
 } from "./textProcessor";
 import {
+  getActiveFolderDriver,
   inferOriginalExtension,
-  loadFolderConfig,
   readExternalUriBlobNative,
   readOriginalBookBlobFromFolder,
   syncFullBookToFolder,
@@ -29,6 +30,7 @@ const STORE_AUDIO_CACHE = "audioCache";
 const SETTINGS_KEY = "kitabsuno_settings_v1";
 const VOICE_MIGRATED_KEY = "kitabsuno_voice_migrated_v3_offline";
 const SEEDED_KEY = "kitabsuno_seeded_v1";
+const IMPORT_ERROR_LOGS_KEY = "kitabsuno_import_error_logs_v1";
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: "system",
@@ -50,7 +52,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   ocrLanguageOverride: "auto",
   stripDiacriticsForSpeech: false,
   autoOcr: true,
-  skipWatermarksAndUrls: true,
+  skipWatermarksAndUrls: false,
   autoContinueNextPage: true,
   volumeButtonPageTurn: false,
   highlightColor: "gold",
@@ -63,8 +65,48 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   onboardingCompleted: false,
   cacheMaxMb: 250,
   keepSharedIntentCopy: false,
+  showMaskDebugOverlay: false,
   preferredVoices: {},
 };
+
+export function loadImportErrorLogs(): ImportErrorLogEntry[] {
+  try {
+    const raw = localStorage.getItem(IMPORT_ERROR_LOGS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as ImportErrorLogEntry[];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export function appendImportErrorLog(
+  entry: Omit<ImportErrorLogEntry, "id" | "timestamp"> & { timestamp?: number }
+): ImportErrorLogEntry[] {
+  const nextEntry: ImportErrorLogEntry = {
+    id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: entry.timestamp ?? Date.now(),
+    bookId: entry.bookId,
+    title: entry.title,
+    step: entry.step,
+    message: entry.message,
+  };
+  const updated = [nextEntry, ...loadImportErrorLogs()].slice(0, 100);
+  try {
+    localStorage.setItem(IMPORT_ERROR_LOGS_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage quota issues
+  }
+  return updated;
+}
+
+export function clearImportErrorLogs(): void {
+  try {
+    localStorage.removeItem(IMPORT_ERROR_LOGS_KEY);
+  } catch {
+    // Ignore
+  }
+}
 
 export function isStrictLocalPrivacyEnabled(): boolean {
   return true;
@@ -123,7 +165,7 @@ export function loadSettings(): ReaderSettings {
       ocrLanguageOverride: parsed.ocrLanguageOverride || "auto",
       stripDiacriticsForSpeech: Boolean(parsed.stripDiacriticsForSpeech),
       autoOcr: parsed.autoOcr !== false,
-      skipWatermarksAndUrls: parsed.skipWatermarksAndUrls !== false,
+      skipWatermarksAndUrls: Boolean(parsed.skipWatermarksAndUrls),
       autoContinueNextPage: parsed.autoContinueNextPage !== false,
       volumeButtonPageTurn: Boolean(parsed.volumeButtonPageTurn),
       highlightColor:
@@ -146,6 +188,7 @@ export function loadSettings(): ReaderSettings {
           ? Math.min(2000, Math.round(parsed.cacheMaxMb))
           : DEFAULT_SETTINGS.cacheMaxMb,
       keepSharedIntentCopy: Boolean(parsed.keepSharedIntentCopy),
+      showMaskDebugOverlay: Boolean(parsed.showMaskDebugOverlay),
       preferredVoices: {
         ...DEFAULT_SETTINGS.preferredVoices,
         ...(parsed.preferredVoices || {}),
@@ -399,8 +442,7 @@ export async function getAllBooks(): Promise<Book[]> {
       req.onerror = () => reject(req.error);
     });
 
-    const folderCfg = loadFolderConfig();
-    if (rawBooks.length === 0 && !localStorage.getItem(SEEDED_KEY) && !folderCfg) {
+    if (rawBooks.length === 0 && !localStorage.getItem(SEEDED_KEY)) {
       const samples = getSampleBooks();
       for (const sample of samples) {
         await saveBook(sample);
@@ -939,7 +981,8 @@ export async function buildLibraryBackupZipBlob(
           blob = await readExternalUriBlobNative(
             b.sourceUri,
             b.sourceType === "pdf" ? "application/pdf" : "application/octet-stream",
-            150 * 1024 * 1024
+            150 * 1024 * 1024,
+            b.id
           );
         }
         if (blob && blob.size > 0 && blob.size <= 150 * 1024 * 1024) {
@@ -1064,14 +1107,14 @@ export async function importLibraryBackupZip(
       updatedAt: Date.now(),
     };
 
-    if (loadFolderConfig()) {
+    if (await getActiveFolderDriver()) {
       try {
         const syncedOrig = await syncFullBookToFolder(nextBook, {
           sourceFile: restoredBlob,
         });
         if (syncedOrig) nextBook.hasFolderOriginal = true;
       } catch {
-        // Keep IDB save even if folder write hits transient error
+        // Keep IDB save even if persistent root write hits transient error
       }
     }
 
@@ -1080,7 +1123,7 @@ export async function importLibraryBackupZip(
   }
 
   localStorage.setItem(SEEDED_KEY, "1");
-  if (loadFolderConfig()) {
+  if (await getActiveFolderDriver()) {
     const allBooks = await getAllBooks();
     await syncLibraryManifestToFolder(allBooks, loadSettings()).catch(() => {});
   }

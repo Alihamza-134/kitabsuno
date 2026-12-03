@@ -407,62 +407,51 @@ export function analyzeImagePixelsForOcr(
   const medianBandH =
     bandHeights.length > 0 ? bandHeights[Math.floor(bandHeights.length / 2)] : Math.round(ah * 0.04);
 
-  // Detect edge watermark / URL header & footer bands
+  // Detect thin top/bottom <= 6% edge strips confirmed to contain Latin-only text (never inside main body)
   const maskedIndices = new Set<number>();
   const maskedBands: MaskedBandInfo[] = [];
 
   const checkEdgeWatermarkBand = (idx: number, role: "top_watermark" | "bottom_watermark") => {
     const b = validBands[idx];
     if (!b) return;
-    const bandW = b.x1 - b.x0 + 1;
     const bandH = b.y1 - b.y0 + 1;
-    const bandArea = Math.max(1, bandW * bandH);
-    const hasColoredBanner = b.coloredBgPixels / Math.max(1, aw * bandH) > 0.14;
-    const isTinyCornerPageNum = bandW < aw * 0.14 && bandH < ah * 0.06;
+    if (bandH > ah * 0.06) return;
 
-    // Evaluate geometry of just this band
+    // Evaluate geometry of this edge band to confirm Latin-only (never Arabic/Urdu ink)
     const bandStats = classifyRegionScriptMetrics(bin, aw, ah, [b], bandH);
-    const isLatinWatermarkLike =
-      bandStats.componentCount >= 6 &&
+    const isLatinOnlyEdge =
+      bandStats.componentCount >= 4 &&
+      bandStats.latinScore >= 24 &&
       bandStats.latinScore >= bandStats.arabicScore + 18 &&
-      bandStats.dotShare <= 0.14;
+      bandStats.dotShare <= 0.14 &&
+      bandStats.wideLigatureShare <= 0.16;
 
-    // Also check top horizontal border rule / box framing top strip
-    const hasBannerRatio = bandH <= ah * 0.12 && bandArea > 0;
-    if (
-      hasBannerRatio &&
-      (hasColoredBanner || isLatinWatermarkLike || isTinyCornerPageNum)
-    ) {
+    if (isLatinOnlyEdge) {
+      const clampedTopPct = Math.max(0, Number(((b.y0 / ah) * 100).toFixed(1)));
+      const clampedHeightPct = Math.min(6, Number((((bandH + 2) / ah) * 100).toFixed(1)));
       maskedIndices.add(idx);
       maskedBands.push({
         role,
-        topPct: Number(((b.y0 / ah) * 100).toFixed(1)),
-        heightPct: Number((((bandH + 2) / ah) * 100).toFixed(1)),
-        reason: hasColoredBanner
-          ? "colored_watermark_banner"
-          : isLatinWatermarkLike
-            ? "edge_latin_url_banner"
-            : "isolated_margin_number",
+        topPct: clampedTopPct,
+        heightPct: clampedHeightPct,
+        reason: "edge_latin_only_strip",
       });
     }
   };
 
   if (validBands.length >= 2) {
-    // Check top bands falling inside top 14% of page
-    for (let i = 0; i < Math.min(2, validBands.length - 1); i++) {
-      if (validBands[i].y1 <= ah * 0.15) {
-        checkEdgeWatermarkBand(i, "top_watermark");
-      }
+    // Only consider the outermost top band strictly within the top 6% of the page
+    if (validBands[0].y1 <= ah * 0.06) {
+      checkEdgeWatermarkBand(0, "top_watermark");
     }
-    // Check bottom bands falling inside bottom 12% of page
-    for (let i = validBands.length - 1; i >= Math.max(1, validBands.length - 2); i--) {
-      if (validBands[i].y0 >= ah * 0.86) {
-        checkEdgeWatermarkBand(i, "bottom_watermark");
-      }
+    // Only consider the outermost bottom band strictly within the bottom 6% of the page
+    const lastIdx = validBands.length - 1;
+    if (validBands[lastIdx].y0 >= ah * 0.94) {
+      checkEdgeWatermarkBand(lastIdx, "bottom_watermark");
     }
   }
 
-  // Body bands excluding masked edge watermark banners drive primary script detection!
+  // Body bands excluding any edge strip drive primary script detection
   const bodyBands = validBands.filter((_, idx) => !maskedIndices.has(idx));
   const scriptBands = bodyBands.length > 0 ? bodyBands : validBands;
   const metrics = classifyRegionScriptMetrics(bin, aw, ah, scriptBands, medianBandH);

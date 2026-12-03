@@ -1,0 +1,440 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
+
+// Minimal localStorage shim for Node execution
+const lsStore = new Map<string, string>();
+(globalThis as unknown as { localStorage: Storage }).localStorage = {
+  get length() {
+    return lsStore.size;
+  },
+  clear: () => lsStore.clear(),
+  getItem: (k: string) => lsStore.get(k) ?? null,
+  key: (i: number) => Array.from(lsStore.keys())[i] ?? null,
+  removeItem: (k: string) => {
+    lsStore.delete(k);
+  },
+  setItem: (k: string, v: string) => {
+    lsStore.set(k, String(v));
+  },
+};
+
+import { DEFAULT_SETTINGS } from "../src/lib/storage";
+import { analyzeImagePixelsForOcr } from "../src/lib/ocrImageAnalyzer";
+import { preprocessRgbaForOcr } from "../src/lib/ocrPreprocess.worker";
+import { scoreOcrQuality } from "../src/lib/ocrQualityGate";
+import {
+  buildDeviceTtsSegments,
+  parseDocumentText,
+  splitParagraphIntoSentences,
+} from "../src/lib/textProcessor";
+
+function fillRect(
+  buf: Uint8ClampedArray,
+  width: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  r: number,
+  g: number,
+  b: number
+) {
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const idx = (y * width + x) * 4;
+      buf[idx] = r;
+      buf[idx + 1] = g;
+      buf[idx + 2] = b;
+      buf[idx + 3] = 255;
+    }
+  }
+}
+
+/**
+ * Writes a structurally valid PDF file with valid byte-offset xref & trailer.
+ * Supports arbitrary page counts and huge target sizes (10MB/100MB/500MB)
+ * by streaming trailing padding inside an unused indirect stream object.
+ */
+async function generateValidPdfFile(
+  filePath: string,
+  pageCount: number,
+  targetMinBytes = 0
+): Promise<number> {
+  const fh = await fs.promises.open(filePath, "w");
+  const offsets: number[] = [0];
+  let cursor = 0;
+
+  const writeStr = async (str: string) => {
+    const buf = Buffer.from(str, "binary");
+    await fh.write(buf, 0, buf.length, cursor);
+    cursor += buf.length;
+  };
+
+  try {
+    await writeStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    const catalogId = 1;
+    const pagesId = 2;
+    const fontId = 3;
+    const firstPageObjId = 4;
+
+    // 1: Catalog
+    offsets[catalogId] = cursor;
+    await writeStr(`${catalogId} 0 obj\n<< /Type /Catalog /Pages ${pagesId} 0 R >>\nendobj\n`);
+
+    // 2: Pages
+    const kidRefs: string[] = [];
+    for (let i = 0; i < pageCount; i++) {
+      kidRefs.push(`${firstPageObjId + i * 2} 0 R`);
+    }
+    offsets[pagesId] = cursor;
+    await writeStr(
+      `${pagesId} 0 obj\n<< /Type /Pages /Kids [${kidRefs.join(" ")}] /Count ${pageCount} >>\nendobj\n`
+    );
+
+    // 3: Helvetica font
+    offsets[fontId] = cursor;
+    await writeStr(
+      `${fontId} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`
+    );
+
+    // Page + Content stream pairs
+    for (let i = 0; i < pageCount; i++) {
+      const pageObjId = firstPageObjId + i * 2;
+      const contentObjId = pageObjId + 1;
+      offsets[pageObjId] = cursor;
+      await writeStr(
+        `${pageObjId} 0 obj\n<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`
+      );
+
+      const streamBody = `BT /F1 18 Tf 72 720 Td (KitabSuno Benchmark Page ${i + 1}) Tj ET\n`;
+      offsets[contentObjId] = cursor;
+      await writeStr(
+        `${contentObjId} 0 obj\n<< /Length ${Buffer.byteLength(streamBody, "binary")} >>\nstream\n${streamBody}endstream\nendobj\n`
+      );
+    }
+
+    // Optional detached payload stream to reach exact 10MB / 100MB / 500MB size
+    let totalObjects = firstPageObjId + pageCount * 2;
+    const padBytesNeeded = Math.max(0, targetMinBytes - cursor - 1024);
+    if (padBytesNeeded > 0) {
+      const padObjId = totalObjects++;
+      offsets[padObjId] = cursor;
+      await writeStr(
+        `${padObjId} 0 obj\n<< /Length ${padBytesNeeded} >>\nstream\n`
+      );
+      const chunkBuf = Buffer.alloc(1024 * 1024, 0x20);
+      let rem = padBytesNeeded;
+      while (rem > 0) {
+        const writeLen = Math.min(rem, chunkBuf.length);
+        await fh.write(chunkBuf, 0, writeLen, cursor);
+        cursor += writeLen;
+        rem -= writeLen;
+      }
+      await writeStr(`\nendstream\nendobj\n`);
+    }
+
+    const xrefOffset = cursor;
+    await writeStr(`xref\n0 ${totalObjects}\n0000000000 65535 f \n`);
+    for (let id = 1; id < totalObjects; id++) {
+      await writeStr(`${String(offsets[id]).padStart(10, "0")} 00000 n \n`);
+    }
+    await writeStr(
+      `trailer\n<< /Size ${totalObjects} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+    );
+
+    return cursor;
+  } finally {
+    await fh.close();
+  }
+}
+
+class NodeFileRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+  private readonly fdPromise: Promise<fs.promises.FileHandle>;
+  public bytesTransferred: number;
+  public rangeCalls = 0;
+
+  constructor(
+    private readonly filePath: string,
+    totalLength: number,
+    initialData: Uint8Array
+  ) {
+    super(totalLength, initialData, false);
+    this.bytesTransferred = initialData.byteLength;
+    this.fdPromise = fs.promises.open(filePath, "r");
+  }
+
+  override async requestDataRange(begin: number, end: number): Promise<void> {
+    try {
+      const fh = await this.fdPromise;
+      const len = Math.max(0, end - begin);
+      const buf = Buffer.allocUnsafe(len);
+      const res = await fh.read(buf, 0, len, begin);
+      const slice = new Uint8Array(buf.buffer, buf.byteOffset, res.bytesRead);
+      this.bytesTransferred += res.bytesRead;
+      this.rangeCalls++;
+      this.onDataRange(begin, slice);
+    } catch {
+      this.onDataRange(begin, null);
+    }
+  }
+
+  override abort(): void {
+    void this.fdPromise.then((fh) => fh.close().catch(() => {}));
+  }
+}
+
+async function openPdfWithRangeAndRenderPage1Meta(filePath: string) {
+  const t0 = performance.now();
+  const stat = await fs.promises.stat(filePath);
+  const fh = await fs.promises.open(filePath, "r");
+  const initialLen = Math.min(stat.size, 64 * 1024);
+  const initBuf = Buffer.allocUnsafe(initialLen);
+  const initRead = await fh.read(initBuf, 0, initialLen, 0);
+  await fh.close();
+
+  const transport = new NodeFileRangeTransport(
+    filePath,
+    stat.size,
+    new Uint8Array(initBuf.buffer, initBuf.byteOffset, initRead.bytesRead)
+  );
+  const loadingTask = pdfjsLib.getDocument({
+    range: transport,
+    rangeChunkSize: 64 * 1024,
+    disableAutoFetch: true,
+    disableStream: false,
+    cMapUrl: path.resolve("public/pdfjs/cmaps") + "/",
+    cMapPacked: true,
+    standardFontDataUrl: path.resolve("public/pdfjs/standard_fonts") + "/",
+    useSystemFonts: true,
+  });
+
+  const pdf = await loadingTask.promise;
+  const page1 = await pdf.getPage(1);
+  const textContent = await page1.getTextContent();
+  page1.cleanup();
+  const elapsedMs = performance.now() - t0;
+  const numPages = pdf.numPages;
+  const bytesRead = transport.bytesTransferred;
+  const rangeCalls = transport.rangeCalls;
+  await pdf.cleanup(false);
+  await loadingTask.destroy();
+  transport.abort();
+
+  return {
+    fileSize: stat.size,
+    numPages,
+    elapsedMs,
+    bytesRead,
+    rangeCalls,
+    page1Text: textContent.items
+      .map((i) => ("str" in i ? i.str : ""))
+      .join(" ")
+      .trim(),
+  };
+}
+
+/**
+ * Simulates pre-Fix-Pack-G import bottleneck:
+ * reads entire file + copies chunks through Base64 Capacitor bridge encode/decode
+ * + scans document pages synchronously before preview is shown.
+ */
+async function simulateLegacyBridgeImportAndPreScan(filePath: string) {
+  const t0 = performance.now();
+  const fh = await fs.promises.open(filePath, "r");
+  const chunkSize = 256 * 1024;
+  const buf = Buffer.allocUnsafe(chunkSize);
+  let offset = 0;
+  let totalRead = 0;
+  try {
+    while (true) {
+      const { bytesRead } = await fh.read(buf, 0, chunkSize, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+      totalRead += bytesRead;
+      // Legacy bridge base64 encode (Java) -> JSON -> JS atob decode
+      const b64 = buf.subarray(0, bytesRead).toString("base64");
+      const decoded = Buffer.from(b64, "base64");
+      assert.equal(decoded.length, bytesRead);
+    }
+  } finally {
+    await fh.close();
+  }
+  const elapsedMs = performance.now() - t0;
+  return { totalRead, elapsedMs };
+}
+
+async function run() {
+  console.log("=== Fix Pack G Verification & Import Benchmarks ===");
+
+  // 1) Defaults verification
+  assert.equal(DEFAULT_SETTINGS.skipWatermarksAndUrls, false, "White-fill masking must be OFF by default");
+  assert.equal(DEFAULT_SETTINGS.showMaskDebugOverlay, false, "Mask debug overlay must default OFF");
+  assert.equal(DEFAULT_SETTINGS.keepSharedIntentCopy, false, "Shared intent copy must default OFF");
+  assert.equal(DEFAULT_SETTINGS.preferredViewMode, "original", "Default reader mode must show original page immediately");
+
+  // 2) <= 6% Latin-only edge strip protection vs body calligraphy safety
+  const imgW = 400;
+  const imgH = 300;
+  const arabicOnlyPage = new Uint8ClampedArray(imgW * imgH * 4);
+  fillRect(arabicOnlyPage, imgW, 0, 0, imgW - 1, imgH - 1, 255, 255, 255);
+  // Arabic header line around 9% depth (y=24..46) must NEVER be masked
+  for (let x = 50; x < 340; x += 36) {
+    fillRect(arabicOnlyPage, imgW, x, 26, x + 24, 38, 20, 20, 20);
+    fillRect(arabicOnlyPage, imgW, x + 8, 20, x + 11, 23, 20, 20, 20); // nuqta
+  }
+  // Body Arabic lines
+  for (const ly of [80, 140, 200]) {
+    for (let x = 50; x < 340; x += 36) {
+      fillRect(arabicOnlyPage, imgW, x, ly, x + 24, ly + 12, 20, 20, 20);
+      fillRect(arabicOnlyPage, imgW, x + 26, ly - 8, x + 29, ly + 18, 20, 20, 20);
+      fillRect(arabicOnlyPage, imgW, x + 8, ly - 6, x + 11, ly - 3, 20, 20, 20);
+      fillRect(arabicOnlyPage, imgW, x + 16, ly + 15, x + 19, ly + 18, 20, 20, 20);
+    }
+  }
+  const safeArabicAnalysis = analyzeImagePixelsForOcr(arabicOnlyPage, imgW, imgH);
+  assert.equal(safeArabicAnalysis.maskedBands.length, 0, "Header at ~9% with Arabic ink must NEVER be masked");
+  assert.equal(safeArabicAnalysis.detectedImageScript, "arabic_script");
+
+  // Strip inside top <= 6% (y=3..14 -> 4.7% of 300px) with Latin-only stems -> safely flagged
+  const stripPage = new Uint8ClampedArray(arabicOnlyPage);
+  for (let x = 60; x < 320; x += 9) {
+    fillRect(stripPage, imgW, x, 3, x + 3, 14, 15, 70, 25);
+  }
+  const edgeStripAnalysis = analyzeImagePixelsForOcr(stripPage, imgW, imgH);
+  assert.equal(edgeStripAnalysis.maskedBands.length, 1, "Top <=6% Latin-only strip should be flagged for optional masking");
+  assert.ok(edgeStripAnalysis.maskedBands[0].heightPct <= 6, "Masked strip height must stay <= 6%");
+
+  // Confirm preprocessRgbaForOcr leaves pixels unmasked when skipWatermarks: false (default)
+  const ppOff = preprocessRgbaForOcr(stripPage, imgW, imgH, {
+    skipWatermarks: false,
+    deskew: false,
+    cropMargins: false,
+  });
+  let topStripBlackCountOff = 0;
+  for (let y = 3; y <= 14; y++) {
+    for (let x = 60; x < 320; x++) {
+      if (ppOff.rgba[(y * ppOff.width + x) * 4] < 200) topStripBlackCountOff++;
+    }
+  }
+  assert.ok(topStripBlackCountOff > 100, "With skipWatermarks=false, top strip pixels must remain intact");
+
+  const ppOn = preprocessRgbaForOcr(stripPage, imgW, imgH, {
+    skipWatermarks: true,
+    deskew: false,
+    cropMargins: false,
+  });
+  let topStripBlackCountOn = 0;
+  for (let y = 3; y <= 14; y++) {
+    for (let x = 60; x < 320; x++) {
+      if (ppOn.rgba[(y * ppOn.width + x) * 4] < 200) topStripBlackCountOn++;
+    }
+  }
+  assert.equal(topStripBlackCountOn, 0, "With skipWatermarks=true, confirmed <=6% Latin strip is masked");
+
+  // 3) Hard Garbage Gate on Urdu scans
+  const gibberish = scoreOcrQuality({
+    text: "xiq zxv qwp lkj fgh mnb vcx asd",
+    pageConfidence: 42,
+    expectedImageScript: "arabic_script",
+    languageHint: "ur",
+  });
+  assert.equal(gibberish.passed, false);
+  assert.ok(gibberish.failureReasons.includes("script_mismatch_latin_on_arabic_page"));
+
+  // 4) Urdu sentence splitting (۔ ؟ ؛ ،) & non-merging Latin/Urdu voice segmentation
+  const longUrdu =
+    "یہ اردو کی پہلی کتاب ہے جس کا مطالعہ ہم کر رہے ہیں، اور اس میں کئی اہم تاریخی واقعات، علمی مباحث اور ادبی نکات تفصیل سے بیان کیے گئے ہیں تاکہ پڑھنے والوں کو مکمل فائدہ ہو۔ دوسرا جملہ کیا ہے؟ تیسرا جملہ!";
+  const split = splitParagraphIntoSentences(longUrdu, 90);
+  assert.ok(split.length >= 3, `Expected >=3 Urdu sentence/clause splits, got ${split.length}`);
+
+  const parsedMixed = parseDocumentText("میں نے Oxford Dictionary میں دیکھا۔", "mixed");
+  assert.equal(parsedMixed.sentences.length, 1);
+  const segs = buildDeviceTtsSegments(parsedMixed.sentences[0], 0);
+  assert.ok(segs.length >= 3, "Mixed Urdu + English sentence must split into separate script voice segments");
+  assert.equal(segs[0].language, "ur");
+  assert.equal(segs[1].language, "en");
+  assert.ok(segs[1].text.includes("Oxford"), "English words must route to English TTS voice segment");
+
+  // 5) Real File Import + Range Streaming Benchmarks (10 MB, 100 MB, 500 MB + 600-page PDF)
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "kitabsuno-g-"));
+  const filesToDelete: string[] = [];
+  const results: Array<{
+    label: string;
+    sizeMb: string;
+    beforeMs: number;
+    afterMs: number;
+    afterBytesRead: number;
+    speedup: string;
+  }> = [];
+
+  try {
+    // One-time pdf.js worker cold start (occurs once per app session)
+    const warmupPath = path.join(tmpDir, "warmup.pdf");
+    filesToDelete.push(warmupPath);
+    await generateValidPdfFile(warmupPath, 1, 0);
+    const warmupRes = await openPdfWithRangeAndRenderPage1Meta(warmupPath);
+
+    const specs = [
+      { label: "10 MB PDF", pages: 10, targetBytes: 10 * 1024 * 1024 },
+      { label: "100 MB PDF", pages: 20, targetBytes: 100 * 1024 * 1024 },
+      { label: "500 MB PDF", pages: 20, targetBytes: 500 * 1024 * 1024 },
+    ];
+
+    for (const s of specs) {
+      const p = path.join(tmpDir, `${s.label.replace(/\s+/g, "_")}.pdf`);
+      filesToDelete.push(p);
+      await generateValidPdfFile(p, s.pages, s.targetBytes);
+
+      const before = await simulateLegacyBridgeImportAndPreScan(p);
+      const after = await openPdfWithRangeAndRenderPage1Meta(p);
+      assert.ok(
+        after.page1Text.includes("KitabSuno Benchmark Page 1"),
+        `${s.label}: Page 1 must decode cleanly via 64KB Range transport`
+      );
+      results.push({
+        label: s.label,
+        sizeMb: `${(after.fileSize / (1024 * 1024)).toFixed(1)} MB`,
+        beforeMs: Number(before.elapsedMs.toFixed(1)),
+        afterMs: Number(after.elapsedMs.toFixed(1)),
+        afterBytesRead: after.bytesRead,
+        speedup: `${(before.elapsedMs / Math.max(0.1, after.elapsedMs)).toFixed(1)}x`,
+      });
+    }
+
+    // 600-page PDF lazy Page 1 open check
+    const pdf600Path = path.join(tmpDir, "600_pages.pdf");
+    filesToDelete.push(pdf600Path);
+    await generateValidPdfFile(pdf600Path, 600, 0);
+    const open600 = await openPdfWithRangeAndRenderPage1Meta(pdf600Path);
+    assert.equal(open600.numPages, 600);
+    assert.ok(open600.page1Text.includes("KitabSuno Benchmark Page 1"));
+    assert.ok(open600.elapsedMs < 1500, `600-page PDF Page 1 must open fast, took ${open600.elapsedMs}ms`);
+
+    console.log(`\nMeasured Import + Page-1 Ready Benchmarks (pdf.js cold worker boot: ${warmupRes.elapsedMs.toFixed(1)}ms):`);
+    for (const r of results) {
+      console.log(
+        `  - ${r.label} (${r.sizeMb}): BEFORE=${r.beforeMs}ms (full bridge read+base64) | AFTER=${r.afterMs}ms (${(r.afterBytesRead / 1024).toFixed(0)} KB Range stream) | speedup=${r.speedup}`
+      );
+    }
+    console.log(
+      `  - 600-page PDF open + Page 1 text: ${open600.elapsedMs.toFixed(1)}ms (${(open600.bytesRead / 1024).toFixed(0)} KB read, ${open600.rangeCalls} range chunks)`
+    );
+  } finally {
+    for (const f of filesToDelete) {
+      await fs.promises.unlink(f).catch(() => {});
+    }
+    await fs.promises.rmdir(tmpDir).catch(() => {});
+  }
+
+  console.log("ALL FIX PACK G VERIFICATION CHECKS PASSED.");
+}
+
+run().catch((err) => {
+  console.error("Fix Pack G verification failed:", err);
+  process.exit(1);
+});

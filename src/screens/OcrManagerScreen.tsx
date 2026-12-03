@@ -125,6 +125,7 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
   const books = useAppStore((s) => s.books);
   const ocrStatuses = useAppStore((s) => s.ocrStatuses);
   const settings = useAppStore((s) => s.settings);
+  const importErrorLogs = useAppStore((s) => s.importErrorLogs);
   const uiLang = settings.uiLanguage;
 
   const popSubScreen = useAppStore((s) => s.popSubScreen);
@@ -134,6 +135,9 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
   const resumeOcr = useAppStore((s) => s.resumeOcr);
   const cancelOcr = useAppStore((s) => s.cancelOcr);
   const clearBookOcrCache = useAppStore((s) => s.clearBookOcrCache);
+  const clearImportErrorLogsAction = useAppStore(
+    (s) => s.clearImportErrorLogsAction
+  );
   const showToast = useAppStore((s) => s.showToast);
 
   const [selectedDiagBookId, setSelectedDiagBookId] = useState<string>(
@@ -626,20 +630,87 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                           {Math.round(diag.meanConfidence)}%
                         </span>
                       </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugLanguage")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.chosenLanguage || "auto"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--ks-text-muted)]">
+                          {t(uiLang, "ocrDebugElapsed")}:{" "}
+                        </span>
+                        <span className="font-mono-tabular font-semibold">
+                          {diag.elapsedMs ? `${diag.elapsedMs} ms` : "—"}
+                          {diag.pageWidthPx && diag.pageHeightPx
+                            ? ` (${diag.pageWidthPx}×${diag.pageHeightPx})`
+                            : ""}
+                        </span>
+                      </div>
                     </div>
 
-                    {(diag.maskedBands || []).length > 0 && (
-                      <div className="text-[11px] text-[var(--ks-text-secondary)]">
-                        {t(uiLang, "ocrDebugWatermarksMasked")}:{" "}
-                        {(diag.maskedBands || [])
-                          .map((b) => `${b.role} (${b.reason})`)
-                          .join(", ")}
-                      </div>
-                    )}
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--ks-border)]">
+                      <span className="text-[11px] text-[var(--ks-text-secondary)]">
+                        {(diag.maskedBands || []).length > 0
+                          ? `${t(uiLang, "ocrDebugWatermarksMasked")}: ${(diag.maskedBands || [])
+                              .map(
+                                (b) =>
+                                  `${b.role} (${b.topPct.toFixed(1)}%+${b.heightPct.toFixed(1)}%, ${b.reason})`
+                              )
+                              .join(", ")}`
+                          : `${t(uiLang, "ocrDebugWatermarksMasked")}: 0`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSettings({
+                            showMaskDebugOverlay: !settings.showMaskDebugOverlay,
+                          })
+                        }
+                        className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 ${
+                          settings.showMaskDebugOverlay
+                            ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                            : "border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)]"
+                        }`}
+                      >
+                        {t(uiLang, "ocrDebugOverlayToggle")}:{" "}
+                        {settings.showMaskDebugOverlay ? "ON" : "OFF"}
+                      </button>
+                    </div>
 
                     {diag.failureReason && (
                       <div className="text-[11px] font-medium text-[var(--ks-warning)]">
                         {t(uiLang, "ocrDiagnosticsFailure")}: {diag.failureReason}
+                      </div>
+                    )}
+
+                    {(diag.rawOcrText !== undefined ||
+                      diag.finalText !== undefined) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--ks-border)]">
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                            {t(uiLang, "ocrDebugRawText")}
+                          </div>
+                          <pre
+                            dir="auto"
+                            className="max-h-28 overflow-y-auto rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg)] p-2 text-[11px] whitespace-pre-wrap break-words font-sans"
+                          >
+                            {diag.rawOcrText || "—"}
+                          </pre>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
+                            {t(uiLang, "ocrDebugFinalText")}
+                          </div>
+                          <pre
+                            dir="auto"
+                            className="max-h-28 overflow-y-auto rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg)] p-2 text-[11px] whitespace-pre-wrap break-words font-sans"
+                          >
+                            {diag.finalText || activeDiagPage.text || "—"}
+                          </pre>
+                        </div>
                       </div>
                     )}
 
@@ -669,6 +740,48 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                   </div>
                 );
               })()}
+            </div>
+          )}
+        </section>
+
+        {/* Import, Render & OCR Failure Logs */}
+        <section className="ks-card p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold">
+              {t(uiLang, "importErrorLogTitle")}
+            </div>
+            {importErrorLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => clearImportErrorLogsAction()}
+                className="min-h-[34px] px-2.5 rounded-lg border border-[var(--ks-border)] text-xs font-semibold text-[var(--ks-text-secondary)]"
+              >
+                {t(uiLang, "clearLogsBtn")}
+              </button>
+            )}
+          </div>
+          {importErrorLogs.length === 0 ? (
+            <p className="text-xs text-[var(--ks-text-muted)]">
+              {t(uiLang, "importErrorLogEmpty")}
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {importErrorLogs.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-2.5 text-xs space-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold truncate">{entry.title}</span>
+                    <span className="text-[10px] font-mono-tabular text-[var(--ks-text-muted)] shrink-0">
+                      {entry.step} · {new Date(entry.timestamp).toLocaleTimeString()}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--ks-danger)] break-words">
+                    {entry.message}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </section>

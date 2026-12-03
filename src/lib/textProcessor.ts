@@ -511,7 +511,7 @@ export function splitParagraphIntoSentences(
 ): string[] {
   const safeMax = Math.min(ANDROID_TTS_MAX_CHARS, Math.max(80, maxChunkChars));
   const normalized = paragraphText
-    .replace(/([۔؟؛])(?=\S)/g, "$1 ")
+    .replace(/([۔؟؛،])(?=\S)/g, "$1 ")
     .replace(/\s+/g, " ")
     .trim();
   if (!normalized) return [];
@@ -539,20 +539,22 @@ export function splitParagraphIntoSentences(
 
   const chunks: string[] = [];
   for (const part of rawParts) {
-    if (part.length <= safeMax) {
+    const hasUrduComma = part.includes("،");
+    if (part.length <= safeMax && (!hasUrduComma || part.length < 90)) {
       chunks.push(part);
       continue;
     }
 
-    // Sub-split long sentences on Urdu/English commas & semicolons
+    // Sub-split long sentences or substantial Urdu comma (،) clauses cleanly
     const clauses = part
       .split(/(?<=[,،;:])\s+/)
       .map((c) => c.trim())
       .filter(Boolean);
 
     let buffer = "";
+    const clauseSoftMax = hasUrduComma ? Math.min(safeMax, 130) : safeMax;
     for (const clause of clauses) {
-      if (buffer && buffer.length + 1 + clause.length > safeMax) {
+      if (buffer && buffer.length + 1 + clause.length > clauseSoftMax) {
         chunks.push(buffer);
         buffer = clause;
       } else {
@@ -1039,19 +1041,7 @@ export function buildDeviceTtsSegments(
 
   for (const seg of baseSegments) {
     const lang = seg.language;
-    const wordCount = seg.endWordIndex - seg.startWordIndex + 1;
-
     const prev = mergedRanges[mergedRanges.length - 1];
-    if (
-      prev &&
-      (prev.language === "ur" || prev.language === "ar") &&
-      lang === "en" &&
-      wordCount <= 2
-    ) {
-      prev.endWordIndex = seg.endWordIndex;
-      continue;
-    }
-
     if (prev && prev.language === lang) {
       prev.endWordIndex = seg.endWordIndex;
     } else {
@@ -1061,16 +1051,6 @@ export function buildDeviceTtsSegments(
         endWordIndex: seg.endWordIndex,
       });
     }
-  }
-
-  if (
-    mergedRanges.length >= 2 &&
-    mergedRanges[0].language === "en" &&
-    mergedRanges[0].endWordIndex - mergedRanges[0].startWordIndex + 1 <= 2 &&
-    (mergedRanges[1].language === "ur" || mergedRanges[1].language === "ar")
-  ) {
-    mergedRanges[1].startWordIndex = mergedRanges[0].startWordIndex;
-    mergedRanges.shift();
   }
 
   const collapsed: typeof mergedRanges = [];

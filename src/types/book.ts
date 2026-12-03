@@ -85,6 +85,21 @@ export interface OcrAttemptDiagnostic {
   preview?: string;
 }
 
+export interface OcrMaskedBand {
+  role: string;
+  topPct: number;
+  heightPct: number;
+  reason: string;
+}
+
+export interface OcrWordBox {
+  text: string;
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+}
+
 export interface OcrDiagnostics {
   detectedImageScript: "arabic_script" | "latin" | "mixed" | "unknown";
   imageScriptScores?: {
@@ -103,13 +118,13 @@ export interface OcrDiagnostics {
   charPlausibility: number;
   passedGate: boolean;
   watermarkMasked: boolean;
-  maskedBands?: Array<{
-    role: string;
-    topPct: number;
-    heightPct: number;
-    reason: string;
-  }>;
+  maskedBands?: OcrMaskedBand[];
   skippedLines?: string[];
+  rawOcrText?: string;
+  finalText?: string;
+  elapsedMs?: number;
+  pageWidthPx?: number;
+  pageHeightPx?: number;
   attemptHistory?: OcrAttemptDiagnostic[];
   failureReason?: string;
   timestamp: number;
@@ -122,19 +137,14 @@ export interface BookPage {
   isScanned?: boolean;
   ocrStatus?: "done" | "pending" | "processing" | "error" | "low_quality";
   imageDataUrl?: string;
+  renderError?: string;
   ocrNotes?: string;
   ocrConfidence?: number;
   ocrEngine?: string;
   ocrVersion?: number;
   ocrDiagnostics?: OcrDiagnostics;
   userEdited?: boolean;
-  ocrWordBoxes?: Array<{
-    text: string;
-    leftPct: number;
-    topPct: number;
-    widthPct: number;
-    heightPct: number;
-  }>;
+  ocrWordBoxes?: OcrWordBox[];
 }
 
 export interface ReadingProgress {
@@ -174,14 +184,13 @@ export interface BookHighlight {
 
 export type SourceUriAccess = "persisted" | "temporary" | "missing" | "cache-copy";
 
-export interface LinkedFolder {
+export interface ImportErrorLogEntry {
   id: string;
-  uri: string;
-  displayName: string;
-  addedAt: number;
-  lastScannedAt: number;
-  bookCount: number;
-  valid?: boolean;
+  bookId?: string;
+  title: string;
+  step: string;
+  message: string;
+  timestamp: number;
 }
 
 export interface Book {
@@ -207,12 +216,12 @@ export interface Book {
   sourceUri?: string;
   sourceUriPersisted?: boolean;
   sourceUriAccess?: SourceUriAccess;
-  linkedFolderId?: string;
-  linkedFolderName?: string;
   fingerprint?: string;
   lastModified?: number;
-  canDeleteOriginal?: boolean;
   coverDataUrl?: string;
+  previewStatus?: "ready" | "error";
+  previewError?: string;
+  backgroundStatus?: "idle" | "inspecting" | "ready" | "error";
   contentHash?: string;
   fileSizeBytes?: number;
   originalFileName?: string;
@@ -256,6 +265,7 @@ export interface ReaderSettings {
   onboardingCompleted: boolean;
   cacheMaxMb?: number;
   keepSharedIntentCopy?: boolean;
+  showMaskDebugOverlay?: boolean;
   preferredVoices: {
     ur?: string;
     ar?: string;
@@ -287,43 +297,7 @@ export interface DeviceVoiceStatus {
   nativeEngineName: string;
 }
 
-export interface ImportPreviewDraft {
-  id: string;
-  fileName: string;
-  fileSizeBytes: number;
-  title: string;
-  author: string;
-  sourceType: BookSourceType;
-  pageCount: number;
-  detectedLanguage: LanguageCode;
-  isScannedDoc: boolean;
-  autoRunOcr: boolean;
-  languageOverride: OcrLanguageOverride;
-  sampleLines: string[];
-  hasGarbledText: boolean;
-  coverDataUrl?: string;
-  pages: BookPage[];
-  chapters?: Array<{ title: string; pageNumber: number }>;
-  sourceFile?: File;
-  sourceContentUri?: string;
-  sourceUri?: string;
-  sourceUriPersisted?: boolean;
-  sourceUriAccess?: SourceUriAccess;
-  linkedFolderId?: string;
-  linkedFolderName?: string;
-  fingerprint?: string;
-  lastModified?: number;
-  canDeleteOriginal?: boolean;
-  contentHash?: string;
-  originalExt?: string;
-}
-
-export type LibraryFolderBackend =
-  | "android-media"
-  | "android-saf"
-  | "web-fsa"
-  | "opfs"
-  | "none";
+export type LibraryFolderBackend = "android-media" | "opfs" | "none";
 
 export interface LibraryFolderConfig {
   backend: LibraryFolderBackend;
@@ -335,7 +309,7 @@ export interface LibraryFolderConfig {
   configuredAt: number;
 }
 
-export type DeleteBookMode = "appOnly" | "deleteFiles";
+export type DeleteBookMode = "appOnly";
 
 export interface DeleteFailureDetail {
   bookId: string;
@@ -353,5 +327,3 @@ export interface PendingDeleteBatch {
   expiresAt: number;
   snapshots: Book[];
 }
-
-

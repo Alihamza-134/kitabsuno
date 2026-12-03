@@ -139,7 +139,6 @@ async function runTests() {
   const bookA = makeSampleBook("book_a", "کتاب الف", "hash_a");
   const bookB = makeSampleBook("book_b", "کتاب ب", "hash_b", {
     sourceUri: "content://com.android.externalstorage.documents/document/primary%3ADownload%2FbookB.pdf",
-    canDeleteOriginal: false,
     hasFolderOriginal: false,
   });
   const idbBooks = new Map<string, Book>([
@@ -208,8 +207,8 @@ async function runTests() {
     "bookB files must stay intact when bookA is deleted"
   );
 
-  // Delete bookB with deleteFiles (canDeleteOriginal=false) -> cleans app data safely
-  const failB = await executeTransactionalBookDelete(bookB, "deleteFiles", {
+  // Delete bookB with appOnly -> cleans app metadata & cache safely without touching original URI
+  const failB = await executeTransactionalBookDelete(bookB, "appOnly", {
     deleteFromIndexedDb: async (id) => {
       idbBooks.delete(id);
     },
@@ -371,10 +370,10 @@ async function runTests() {
   const imgH = 260;
   const rgba = new Uint8ClampedArray(imgW * imgH * 4);
   fillRect(rgba, imgW, 0, 0, imgW - 1, imgH - 1, 252, 250, 245); // Off-white paper
-  // Green watermark banner at top (y=8..28) with small Latin URL-like stems
-  fillRect(rgba, imgW, 0, 8, imgW - 1, 28, 190, 232, 195);
+  // Thin top <=6% Latin watermark banner (y=2..14 on 260px height = 5.4%) with small Latin stems
+  fillRect(rgba, imgW, 0, 2, imgW - 1, 14, 190, 232, 195);
   for (let x = 70; x < 320; x += 9) {
-    fillRect(rgba, imgW, x, 13, x + 3, 24, 15, 70, 25);
+    fillRect(rgba, imgW, x, 4, x + 3, 13, 15, 70, 25);
   }
   // Body RTL lines (y=60..210) with ascender stems + wide cursive ligatures + detached nuqta dots
   for (const lineY of [65, 115, 165]) {

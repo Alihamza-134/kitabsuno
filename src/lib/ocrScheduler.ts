@@ -36,6 +36,7 @@ export interface OcrSchedulerStatus {
 export interface OcrSchedulerCallbacks {
   onPagesUpdated: (pages: BookPage[], primaryLanguage: LanguageCode) => void;
   onStatusChange: (status: OcrSchedulerStatus) => void;
+  onError?: (bookId: string, pageNumber: number, message: string) => void;
 }
 
 /**
@@ -74,7 +75,7 @@ export class PdfOcrScheduler {
     callbacks: OcrSchedulerCallbacks,
     ocrLanguageOverride: OcrLanguageOverride = "auto",
     autoOcr = true,
-    skipWatermarksAndUrls = true
+    skipWatermarksAndUrls = false
   ) {
     this.book = book;
     this.bookId = book.id;
@@ -139,8 +140,17 @@ export class PdfOcrScheduler {
       const inc = incomingByNum.get(existing.pageNumber);
       if (!inc) return existing;
       if (
+        !existing.userEdited &&
         (inc.ocrStatus === "done" || inc.ocrStatus === "low_quality") &&
         existing.ocrStatus !== "done"
+      ) {
+        return inc;
+      }
+      if (
+        !existing.userEdited &&
+        existing.ocrStatus === "pending" &&
+        inc.isScanned === false &&
+        inc.text.trim().length > 0
       ) {
         return inc;
       }
@@ -505,6 +515,11 @@ export class PdfOcrScheduler {
             err instanceof Error
               ? err.message
               : "On-device OCR could not read this page.";
+          this.callbacks.onError?.(
+            this.bookId,
+            targetPage.pageNumber,
+            this.errorMessage
+          );
         } finally {
           // Allow GC of temporary base64 page render immediately
           renderedUrl = undefined;

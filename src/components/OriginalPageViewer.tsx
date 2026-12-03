@@ -1,11 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Link2, Loader2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
-import type { Book } from "../types/book";
+import {
+  Eye,
+  Link2,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import type { Book, OcrMaskedBand, OcrWordBox } from "../types/book";
 import { useAppStore } from "../store/useAppStore";
 import { t } from "../i18n";
 import {
   pdfjsLib,
   openPdfForBook,
+  PDF_OPEN_TIMEOUT_MS,
+  PDF_PAGE_OP_TIMEOUT_MS,
+  withTimeout,
   type ManagedPdfDocument,
 } from "../lib/pdfConfig";
 
@@ -18,6 +29,10 @@ interface OriginalPageViewerProps {
   pageNumber: number;
   imageDataUrl?: string;
   isScanned?: boolean;
+  ocrWordBoxes?: OcrWordBox[];
+  maskedBands?: OcrMaskedBand[];
+  showMaskDebugOverlay?: boolean;
+  onToggleMaskDebug?: () => void;
   activeSentenceText?: string;
   activeWordText?: string;
 }
@@ -39,11 +54,18 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   pageNumber,
   imageDataUrl,
   isScanned,
+  ocrWordBoxes,
+  maskedBands,
+  showMaskDebugOverlay,
+  onToggleMaskDebug,
   activeSentenceText,
   activeWordText,
 }) => {
   const uiLang = useAppStore((s) => s.settings.uiLanguage);
   const relinkBookFile = useAppStore((s) => s.relinkBookFile);
+  const retryBookPreview = useAppStore((s) => s.retryBookPreview);
+  const logImportError = useAppStore((s) => s.logImportError);
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
@@ -54,6 +76,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
   const [containerWidth, setContainerWidth] = useState(0);
   const [isRendering, setIsRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [textBoxes, setTextBoxes] = useState<TextBox[]>([]);
 
   // Observe container resize so PDF sheet re-fits smoothly on rotation or split-view toggle
@@ -92,7 +115,14 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
     const hasExternalSource = Boolean(
       book?.sourceUri && book.sourceUriAccess !== "missing"
     );
-    if ((!hasStoredPdfBlob && !hasFolderOriginal && !hasExternalSource) || imageDataUrl) {
+    const isPdfSource = !book || book.sourceType === "pdf";
+    const hasAnySource =
+      Boolean(hasStoredPdfBlob) ||
+      Boolean(hasFolderOriginal) ||
+      hasExternalSource ||
+      isPdfSource;
+
+    if (imageDataUrl || !hasAnySource) {
       return;
     }
 
@@ -106,6 +136,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
       setTextBoxes([]);
 
       let activePage: pdfjsLib.PDFPageProxy | null = null;
+      let stage1Canvas: HTMLCanvasElement | null = null;
       let offscreen: HTMLCanvasElement | null = null;
 
       try {
@@ -114,18 +145,25 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
-          const loaded = await openPdfForBook(
-            book || bookId,
-            originalExt || "pdf"
+          const loaded = await withTimeout(
+            openPdfForBook(book || bookId, originalExt || "pdf"),
+            PDF_OPEN_TIMEOUT_MS,
+            "open original PDF"
           );
           if (cancelled || mySeq !== renderSeqRef.current) {
             await loaded?.destroy().catch(() => {});
             return;
           }
           if (!loaded) {
-            setRenderError(
-              "Original PDF file is unavailable locally. Switch to Text View above to continue reading."
-            );
+            const msg =
+              "Original PDF file is unavailable locally. Tap Retry or relink the file.";
+            setRenderError(msg);
+            logImportError({
+              bookId,
+              title: book?.title || bookId,
+              step: "viewer_open_pdf",
+              message: msg,
+            });
             return;
           }
           managedPdfRef.current = loaded;
@@ -135,7 +173,11 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         const pdf = managedPdfRef.current?.pdf;
         if (!pdf || cancelled || mySeq !== renderSeqRef.current) return;
 
-        const page = await pdf.getPage(pageNumber);
+        const page = await withTimeout(
+          pdf.getPage(pageNumber),
+          PDF_PAGE_OP_TIMEOUT_MS,
+          `load page ${pageNumber}`
+        );
         activePage = page;
         if (cancelled || mySeq !== renderSeqRef.current) return;
 
@@ -146,11 +188,51 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         const baseViewport = page.getViewport({ scale: 1.0 });
         const measuredWidth = containerWidth || container.clientWidth || 640;
         const availableWidth = Math.max(280, measuredWidth - 2);
-        const cssScale = (availableWidth / Math.max(1, baseViewport.width)) * zoom;
-
-        // Clamp render pixel dimensions to avoid mobile GPU black-canvas overflow
-        const desiredDpr = Math.min(2.0, window.devicePixelRatio || 1.5);
+        const cssScale =
+          (availableWidth / Math.max(1, baseViewport.width)) * zoom;
         const displayViewport = page.getViewport({ scale: cssScale });
+
+        // Stage 1: Fast low-res immediate paint so Page 1 / page turns appear cleanly under 1s
+        const fastScale = Math.min(cssScale, 0.55);
+        const fastViewport = page.getViewport({ scale: fastScale });
+        stage1Canvas = document.createElement("canvas");
+        stage1Canvas.width = Math.max(1, Math.round(fastViewport.width));
+        stage1Canvas.height = Math.max(1, Math.round(fastViewport.height));
+        const s1Ctx = stage1Canvas.getContext("2d", { alpha: false });
+        if (s1Ctx) {
+          s1Ctx.fillStyle = "#FFFFFF";
+          s1Ctx.fillRect(0, 0, stage1Canvas.width, stage1Canvas.height);
+          activeRenderTask = page.render({
+            canvasContext: s1Ctx,
+            viewport: fastViewport,
+            canvas: stage1Canvas,
+            background: "#FFFFFF",
+          });
+          await withTimeout(
+            activeRenderTask.promise,
+            PDF_PAGE_OP_TIMEOUT_MS,
+            `fast preview page ${pageNumber}`
+          );
+          if (cancelled || mySeq !== renderSeqRef.current) return;
+
+          canvas.width = stage1Canvas.width;
+          canvas.height = stage1Canvas.height;
+          canvas.style.width = `${Math.round(displayViewport.width)}px`;
+          canvas.style.height = `${Math.round(displayViewport.height)}px`;
+          const vCtx1 = canvas.getContext("2d", { alpha: false });
+          if (vCtx1) {
+            vCtx1.fillStyle = "#FFFFFF";
+            vCtx1.fillRect(0, 0, canvas.width, canvas.height);
+            vCtx1.drawImage(stage1Canvas, 0, 0);
+          }
+          // Preview is now visible — hide spinner immediately before sharpening
+          setIsRendering(false);
+        }
+        stage1Canvas.width = 0;
+        stage1Canvas.height = 0;
+
+        // Stage 2: Crisp DPR upgrade in background
+        const desiredDpr = Math.min(2.0, window.devicePixelRatio || 1.5);
         const maxSide = 2200;
         const maxArea = 4_200_000;
         let effectiveScale = cssScale * desiredDpr;
@@ -159,7 +241,12 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         if (Math.max(rawW, rawH) > maxSide) {
           effectiveScale *= maxSide / Math.max(rawW, rawH);
         }
-        if (baseViewport.width * effectiveScale * (baseViewport.height * effectiveScale) > maxArea) {
+        if (
+          baseViewport.width *
+            effectiveScale *
+            (baseViewport.height * effectiveScale) >
+          maxArea
+        ) {
           effectiveScale *= Math.sqrt(
             maxArea /
               (baseViewport.width *
@@ -167,39 +254,43 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
                 (baseViewport.height * effectiveScale))
           );
         }
-        const renderViewport = page.getViewport({ scale: effectiveScale });
 
-        // Render onto a fresh offscreen canvas first so visible canvas never flashes black or collides
-        offscreen = document.createElement("canvas");
-        offscreen.width = Math.max(1, Math.round(renderViewport.width));
-        offscreen.height = Math.max(1, Math.round(renderViewport.height));
-        const offCtx = offscreen.getContext("2d", { alpha: false });
-        if (!offCtx) return;
+        if (effectiveScale > fastScale * 1.15 && !cancelled && mySeq === renderSeqRef.current) {
+          const renderViewport = page.getViewport({ scale: effectiveScale });
+          offscreen = document.createElement("canvas");
+          offscreen.width = Math.max(1, Math.round(renderViewport.width));
+          offscreen.height = Math.max(1, Math.round(renderViewport.height));
+          const offCtx = offscreen.getContext("2d", { alpha: false });
+          if (offCtx) {
+            offCtx.fillStyle = "#FFFFFF";
+            offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
 
-        offCtx.fillStyle = "#FFFFFF";
-        offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+            activeRenderTask = page.render({
+              canvasContext: offCtx,
+              viewport: renderViewport,
+              canvas: offscreen,
+              background: "#FFFFFF",
+            });
+            await withTimeout(
+              activeRenderTask.promise,
+              PDF_PAGE_OP_TIMEOUT_MS,
+              `sharpen page ${pageNumber}`
+            );
 
-        activeRenderTask = page.render({
-          canvasContext: offCtx,
-          viewport: renderViewport,
-          canvas: offscreen,
-          background: "#FFFFFF",
-        });
-        await activeRenderTask.promise;
+            if (cancelled || mySeq !== renderSeqRef.current) return;
 
-        if (cancelled || mySeq !== renderSeqRef.current) return;
+            canvas.width = offscreen.width;
+            canvas.height = offscreen.height;
+            canvas.style.width = `${Math.round(displayViewport.width)}px`;
+            canvas.style.height = `${Math.round(displayViewport.height)}px`;
 
-        // Composite finished offscreen sheet onto white-backed visible canvas
-        canvas.width = offscreen.width;
-        canvas.height = offscreen.height;
-        canvas.style.width = `${Math.round(displayViewport.width)}px`;
-        canvas.style.height = `${Math.round(displayViewport.height)}px`;
-
-        const visibleCtx = canvas.getContext("2d", { alpha: false });
-        if (visibleCtx) {
-          visibleCtx.fillStyle = "#FFFFFF";
-          visibleCtx.fillRect(0, 0, canvas.width, canvas.height);
-          visibleCtx.drawImage(offscreen, 0, 0);
+            const visibleCtx = canvas.getContext("2d", { alpha: false });
+            if (visibleCtx) {
+              visibleCtx.fillStyle = "#FFFFFF";
+              visibleCtx.fillRect(0, 0, canvas.width, canvas.height);
+              visibleCtx.drawImage(offscreen, 0, 0);
+            }
+          }
         }
 
         // Collect text boxes for live highlight overlays on native text PDFs
@@ -235,13 +326,21 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
         }
       } catch (err) {
         if (cancelled || mySeq !== renderSeqRef.current) return;
-        const msg = err instanceof Error ? err.message : "";
+        const msg = err instanceof Error ? err.message : "Could not render PDF page.";
         if (!msg.toLowerCase().includes("cancel")) {
-          setRenderError(
-            "Could not render this original PDF page. Switch to Text View above to read."
-          );
+          setRenderError(msg);
+          logImportError({
+            bookId,
+            title: `${book?.title || bookId} (p.${pageNumber})`,
+            step: "viewer_render_page",
+            message: msg,
+          });
         }
       } finally {
+        if (stage1Canvas) {
+          stage1Canvas.width = 0;
+          stage1Canvas.height = 0;
+        }
         if (offscreen) {
           offscreen.width = 0;
           offscreen.height = 0;
@@ -274,11 +373,23 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
     isScanned,
     zoom,
     containerWidth,
+    retryNonce,
+    logImportError,
   ]);
 
-  // Group text boxes into lines and locate the active sentence/word accurately
+  // Unified live highlight overlay: works on native text PDFs (textBoxes) AND scanned pages (ocrWordBoxes)
   const highlightOverlay = useMemo(() => {
-    if (isScanned || textBoxes.length === 0 || !activeSentenceText) {
+    const sourceBoxes: TextBox[] = !isScanned
+      ? textBoxes
+      : (ocrWordBoxes || []).map((b) => ({
+          str: b.text,
+          leftPct: b.leftPct,
+          topPct: b.topPct,
+          widthPct: b.widthPct,
+          heightPct: b.heightPct,
+        }));
+
+    if (sourceBoxes.length === 0 || !activeSentenceText) {
       return { lineBoxes: [] as TextBox[], wordBoxes: [] as TextBox[] };
     }
 
@@ -299,8 +410,8 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
     }
 
     const lines: Array<{ avgTop: number; boxes: TextBox[]; score: number }> = [];
-    for (const box of textBoxes) {
-      const existing = lines.find((l) => Math.abs(l.avgTop - box.topPct) < 1.2);
+    for (const box of sourceBoxes) {
+      const existing = lines.find((l) => Math.abs(l.avgTop - box.topPct) < 1.8);
       if (existing) {
         existing.boxes.push(box);
       } else {
@@ -325,12 +436,12 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
     }
 
     const maxScore = Math.max(...lines.map((l) => l.score), 0);
-    if (maxScore < 2) {
+    if (maxScore < 1) {
       return { lineBoxes: [] as TextBox[], wordBoxes: [] as TextBox[] };
     }
 
     const matchedLines = lines.filter(
-      (l) => l.score >= Math.max(2, Math.floor(maxScore * 0.6))
+      (l) => l.score >= Math.max(1, Math.floor(maxScore * 0.6))
     );
     const lineBoxes = matchedLines.flatMap((l) => l.boxes);
     const wordBoxes = cleanWord
@@ -343,11 +454,26 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
       : [];
 
     return { lineBoxes, wordBoxes };
-  }, [isScanned, textBoxes, activeSentenceText, activeWordText]);
+  }, [isScanned, textBoxes, ocrWordBoxes, activeSentenceText, activeWordText]);
+
+  const handleRetryClick = () => {
+    setRenderError(null);
+    if (managedPdfRef.current) {
+      void managedPdfRef.current.destroy().catch(() => {});
+      managedPdfRef.current = null;
+      loadedBookIdRef.current = null;
+    }
+    setRetryNonce((n) => n + 1);
+    if (pageNumber === 1) {
+      void retryBookPreview(bookId);
+    }
+  };
+
+  const hasMaskBands = Boolean(maskedBands && maskedBands.length > 0);
 
   return (
     <div className="space-y-2">
-      {/* Compact Adobe/WPS Sheet Control Strip */}
+      {/* Compact Sheet Control Strip */}
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#141922]">
         <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
           <span className="font-semibold text-slate-900 dark:text-slate-100 font-mono-tabular">
@@ -358,6 +484,20 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
               <span aria-hidden="true">·</span>
               <span>Scanned Sheet</span>
             </>
+          )}
+          {hasMaskBands && onToggleMaskDebug && (
+            <button
+              type="button"
+              onClick={onToggleMaskDebug}
+              className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors ${
+                showMaskDebugOverlay
+                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50"
+                  : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+              }`}
+            >
+              <Eye className="w-3 h-3" />
+              <span>{t(uiLang, "ocrMaskOverlayShort")}</span>
+            </button>
           )}
         </div>
 
@@ -423,25 +563,54 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
             </button>
           </div>
         ) : renderError ? (
-          <div className="p-8 text-center text-sm text-slate-600 bg-white">
-            {renderError}
+          <div className="p-8 text-center space-y-3 bg-white">
+            <p className="text-sm text-slate-600">{renderError}</p>
+            <button
+              type="button"
+              onClick={handleRetryClick}
+              className="min-h-[44px] px-4 rounded-xl bg-teal-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{t(uiLang, "retryPreviewBtn")}</span>
+            </button>
           </div>
-        ) : imageDataUrl ? (
-          <img
-            src={imageDataUrl}
-            alt={`Original page ${pageNumber}`}
-            referrerPolicy="no-referrer"
-            style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: "none" }}
-            className="block mx-auto h-auto select-none bg-white"
-          />
         ) : (
           <div className="relative inline-block min-w-full bg-white">
-            <canvas ref={canvasRef} className="block mx-auto bg-white" />
+            {imageDataUrl ? (
+              <img
+                src={imageDataUrl}
+                alt={`Original page ${pageNumber}`}
+                referrerPolicy="no-referrer"
+                style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: "none" }}
+                className="block mx-auto h-auto select-none bg-white"
+              />
+            ) : (
+              <canvas ref={canvasRef} className="block mx-auto bg-white" />
+            )}
+
+            {/* Debug Overlay: Visual Masked Watermark Strips (<= 6% edge strips) */}
+            {showMaskDebugOverlay &&
+              (maskedBands || []).map((band, idx) => (
+                <div
+                  key={`mask-${idx}`}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 border-2 border-dashed border-amber-600 bg-amber-400/28 flex items-center justify-center"
+                  style={{
+                    top: `${band.topPct}%`,
+                    height: `${Math.max(1.5, band.heightPct)}%`,
+                  }}
+                >
+                  <span className="px-2 py-0.5 rounded bg-amber-900/80 text-white text-[10px] font-mono-tabular">
+                    MASKED ({band.role})
+                  </span>
+                </div>
+              ))}
+
             {highlightOverlay.lineBoxes.map((b, i) => (
               <div
                 key={`line-${i}`}
                 aria-hidden="true"
-                className="pointer-events-none absolute rounded-xs bg-teal-500/12 transition-opacity duration-150"
+                className="pointer-events-none absolute rounded-xs bg-teal-500/14 transition-opacity duration-150"
                 style={{
                   left: `${b.leftPct}%`,
                   top: `${b.topPct}%`,
@@ -454,7 +623,7 @@ export const OriginalPageViewer: React.FC<OriginalPageViewerProps> = ({
               <div
                 key={`word-${i}`}
                 aria-hidden="true"
-                className="pointer-events-none absolute rounded-xs bg-teal-500/28 ring-1 ring-teal-700/45 transition-all duration-120"
+                className="pointer-events-none absolute rounded-xs bg-teal-500/32 ring-1 ring-teal-700/50 transition-all duration-120"
                 style={{
                   left: `${b.leftPct}%`,
                   top: `${b.topPct}%`,

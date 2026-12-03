@@ -25,6 +25,10 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
@@ -34,6 +38,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -226,6 +231,33 @@ public class MainActivity extends BridgeActivity {
             webView.addJavascriptInterface(new NativeTtsBridge(), "KitabSunoNativeTts");
             webView.addJavascriptInterface(new MediaBridge(), "KitabSunoMedia");
             webView.addJavascriptInterface(new FileSaverBridge(), "KitabSunoFileSaver");
+
+            getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    WebResourceResponse bookResp = BookStreamServer.maybeIntercept(MainActivity.this, request);
+                    if (bookResp != null) {
+                        return bookResp;
+                    }
+                    return super.shouldInterceptRequest(view, request);
+                }
+            });
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                            WebResourceResponse bookResp = BookStreamServer.maybeIntercept(MainActivity.this, request);
+                            if (bookResp != null) {
+                                return bookResp;
+                            }
+                            return getBridge().getLocalServer().shouldInterceptRequest(request);
+                        }
+                    });
+                } catch (Exception ignored) {
+                }
+            }
         } catch (Exception ignored) {
         }
     }

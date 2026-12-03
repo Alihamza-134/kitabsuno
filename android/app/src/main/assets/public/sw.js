@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "cc24ba16414de7c7fa3e2c9510d915a5"
   }, {
     "url": "index.html",
-    "revision": "4e4d91d3576007984596ad42892eefde"
+    "revision": "05197b9c1295b6421f6195b074a8e636"
   }, {
     "url": "icon.svg",
     "revision": "dd59ad80e22f058b279c50bd072ed6e4"
@@ -119,14 +119,14 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "tesseract/tesseract-core-lstm.wasm",
     "revision": "13071c2498108b146f004f69fe13df67"
   }, {
-    "url": "tessdata/urd.traineddata.gz",
-    "revision": "c277ce177666afd8294b0d7fb073bdc8"
+    "url": "tessdata/urd.traineddata",
+    "revision": "6150d7b7397b6f67b888e429adc94ba9"
   }, {
-    "url": "tessdata/eng.traineddata.gz",
-    "revision": "05608627d21ca303a9e0021d4a4128aa"
+    "url": "tessdata/eng.traineddata",
+    "revision": "d1be414fbb296b3ad777bfca655e194e"
   }, {
-    "url": "tessdata/ara.traineddata.gz",
-    "revision": "dfc6a10be2b74a6bfc3bced11983c4e8"
+    "url": "tessdata/ara.traineddata",
+    "revision": "5de9e65d1ee8fa9a4fd644cee2a7cbf9"
   }, {
     "url": "pdfjs/wasm/quickjs-eval.wasm",
     "revision": "6bb1f3fb5c3843d0a30ca66f4fb8b51f"
@@ -179,10 +179,13 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/src-CovI2tDE.js",
+    "url": "assets/src-CMrebGbS.js",
     "revision": null
   }, {
     "url": "assets/pdf.worker.min-CIqJB0yW.mjs",
+    "revision": null
+  }, {
+    "url": "assets/ocrPreprocess.worker-Dt7m-kqy.js",
     "revision": null
   }, {
     "url": "assets/inter-vietnamese-700-normal-DlLaEgI2.woff2",
@@ -353,10 +356,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/inter-cyrillic-400-normal-HOLc17fK.woff",
     "revision": null
   }, {
-    "url": "assets/index-DEU6SbM6.js",
+    "url": "assets/index-DonLpJEE.js",
     "revision": null
   }, {
-    "url": "assets/index-COW8mOCA.css",
+    "url": "assets/index-1EvZX1rJ.css",
     "revision": null
   }, {
     "url": "assets/aistudio/image_aca18687.png",

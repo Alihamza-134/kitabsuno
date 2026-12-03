@@ -86,7 +86,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
 
   const canShowOriginal = Boolean(
     book &&
-      (book.hasStoredPdfBlob ||
+      (book.sourceType === "pdf" ||
+        book.hasStoredPdfBlob ||
         book.hasFolderOriginal ||
         Boolean(book.sourceUri && book.sourceUriAccess !== "missing") ||
         book.pages.some((p) => p.imageDataUrl))
@@ -753,6 +754,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 pageNumber={currentPageNumber}
                 imageDataUrl={currentPage.imageDataUrl}
                 isScanned={currentPage.isScanned}
+                ocrWordBoxes={currentPage.ocrWordBoxes}
+                maskedBands={currentPage.ocrDiagnostics?.maskedBands}
+                showMaskDebugOverlay={Boolean(settings.showMaskDebugOverlay)}
+                onToggleMaskDebug={() =>
+                  updateSettings({
+                    showMaskDebugOverlay: !settings.showMaskDebugOverlay,
+                  })
+                }
                 activeSentenceText={activeSentence?.text}
                 activeWordText={activeWord?.text}
               />

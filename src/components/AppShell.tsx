@@ -2,7 +2,6 @@ import React from "react";
 import {
   AlertTriangle,
   BookOpen,
-  FolderOpen,
   Headphones,
   Loader2,
   Plus,
@@ -35,14 +34,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const setAddSheetOpen = useAppStore((s) => s.setAddSheetOpen);
   const extractionProgress = useAppStore((s) => s.extractionProgress);
-  const migrationState = useAppStore((s) => s.migrationState);
   const deleteProgress = useAppStore((s) => s.deleteProgress);
-  const folderIssue = useAppStore((s) => s.folderIssue);
   const failedCleanups = useAppStore((s) => s.failedCleanups);
   const undoDeleteToast = useAppStore((s) => s.undoDeleteToast);
   const toast = useAppStore((s) => s.toast);
   const dismissToast = useAppStore((s) => s.dismissToast);
-  const relinkLibraryFolder = useAppStore((s) => s.relinkLibraryFolder);
   const undoPendingDelete = useAppStore((s) => s.undoPendingDelete);
   const retryFailedCleanup = useAppStore((s) => s.retryFailedCleanup);
   const dismissFailedCleanup = useAppStore((s) => s.dismissFailedCleanup);
@@ -50,24 +46,14 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const { isTabletOrDesktop } = useResponsiveLayout();
   const isFullscreenSub =
-    hideBottomChrome ||
-    subScreen?.type === "reader" ||
-    subScreen?.type === "importPreview";
+    hideBottomChrome || subScreen?.type === "reader";
 
-  const activeProgressBanner = migrationState?.active
+  const activeProgressBanner = deleteProgress?.active
     ? {
-        stage: migrationState.detail,
-        detail:
-          migrationState.total > 0
-            ? `${migrationState.current} / ${migrationState.total}`
-            : "",
+        stage: t(uiLang, "deleteConfirmBtn"),
+        detail: `${deleteProgress.current} / ${deleteProgress.total}`,
       }
-    : deleteProgress?.active
-      ? {
-          stage: t(uiLang, "deleteConfirmBtn"),
-          detail: `${deleteProgress.current} / ${deleteProgress.total}`,
-        }
-      : extractionProgress;
+    : extractionProgress;
 
   return (
     <div className="min-h-dvh ks-surface flex flex-col">
@@ -75,39 +61,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         {t(uiLang, "tabLibrary")}
       </a>
 
-      {/* Top Recovery / Partial Delete Failure Banners */}
-      {(folderIssue || failedCleanups.length > 0) && !isFullscreenSub && (
+      {/* Partial Delete Failure Banners */}
+      {failedCleanups.length > 0 && !isFullscreenSub && (
         <div className="px-3 pt-2 max-w-2xl w-full mx-auto space-y-2 z-30">
-          {folderIssue && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-[var(--ks-warning)]/45 bg-[var(--ks-warning-soft)] p-3.5 flex items-start gap-3"
-            >
-              <AlertTriangle className="w-5 h-5 text-[var(--ks-warning)] shrink-0 mt-0.5" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="text-xs font-bold text-[var(--ks-warning)]">
-                  {t(uiLang, "folderPermissionLostTitle")}
-                </div>
-                <p className="text-xs text-[var(--ks-text)] leading-relaxed">
-                  {folderIssue.reason === "not_found"
-                    ? t(uiLang, "folderNotFoundDesc")
-                    : t(uiLang, "folderPermissionLostDesc")}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("medium");
-                    void relinkLibraryFolder();
-                  }}
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <FolderOpen className="w-4 h-4" />
-                  <span>{t(uiLang, "folderRelinkBtn")}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
           {failedCleanups.map((item) => (
             <div
               key={item.bookId}
