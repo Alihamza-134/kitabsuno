@@ -220,6 +220,18 @@ async function runTxtSuite() {
   assert.equal(d1252.encoding, "windows-1252");
   assert.ok(d1252.text.includes("“Hello—World”"), `Expected cp1252 punctuation, got: ${d1252.text}`);
 
+  // Windows-1252 English with isolated accented character ("Café © 2024") must NOT misclassify as windows-1256 Arabic
+  const cp1252Accent = new Uint8Array([
+    ...new TextEncoder().encode("Caf"),
+    0xe9, // é in cp1252 (also in 0xC1..0xED range!)
+    0x20,
+    0xa9, // ©
+    ...new TextEncoder().encode(" 2024 University Press"),
+  ]);
+  const d1252Accent = decodeTextFileBytes(cp1252Accent);
+  assert.equal(d1252Accent.encoding, "windows-1252", `Expected windows-1252, got ${d1252Accent.encoding}: ${d1252Accent.text}`);
+  assert.ok(d1252Accent.text.includes("Café © 2024"), `Expected 'Café © 2024', got: ${d1252Accent.text}`);
+
   // Wrapped 42-54 char English/Urdu prose joins cleanly while short poetry stays line-broken
   const wrappedEn = [
     "This historic manuscript explains the entire",
@@ -393,6 +405,23 @@ async function runPostCorrectionAndReconcilerSuite() {
     expectedImageScript: "arabic_script",
   });
   assert.equal(shortFramedRtlScore.passed, true, `Short framed RTL quote must pass, got: ${shortFramedRtlScore.failureReasons.join(",")}`);
+
+  // Short English chapter/copyright header (3-4 words) & Urdu initial-ھ / dictionary-backed title cover PASS
+  const shortEnHeader = scoreOcrQuality({
+    text: "Chapter 1: Introduction",
+    pageConfidence: 82,
+    languageHint: "en",
+    expectedImageScript: "latin",
+  });
+  assert.equal(shortEnHeader.passed, true, `Short English header must pass, got: ${shortEnHeader.failureReasons.join(",")}`);
+
+  const initialHeCoverScore = scoreOcrQuality({
+    text: "ھم نے سیرت نبوی کتاب لاہور پاکستان میں شائع کی ہے 2 7",
+    pageConfidence: 48,
+    languageHint: "ur",
+    expectedImageScript: "arabic_script",
+  });
+  assert.equal(initialHeCoverScore.passed, true, `Urdu initial-ھ & dictionary-backed cover must pass, got: ${initialHeCoverScore.failureReasons.join(",")}`);
 
   // Coverage Gate: oversized floral/frame bands (>15% pageH) must NOT trigger false possiblyIncomplete
   const framedCov = evaluateOcrCoverage({

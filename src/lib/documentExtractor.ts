@@ -778,7 +778,7 @@ export async function runOnDeviceTesseractOcr(
     } else if (requestedEngine === "tesseract-arabic-naskh") {
       primaryBundle = "ara";
     } else if (requestedEngine === "tesseract-eng") {
-      primaryBundle = pixelAnalysis.detectedImageScript === "arabic_script" ? "urd" : "eng";
+      primaryBundle = "eng";
     } else if (!manualOverride) {
       if (pixelAnalysis.detectedImageScript === "arabic_script") {
         primaryBundle = normalizedHint === "ar" ? "ara" : "urd";
@@ -795,11 +795,8 @@ export async function runOnDeviceTesseractOcr(
             ? "urd+eng"
             : "urd";
       }
-    } else if (
-      normalizedHint === "en" &&
-      pixelAnalysis.detectedImageScript === "arabic_script"
-    ) {
-      primaryBundle = "urd";
+    } else if (normalizedHint === "en") {
+      primaryBundle = "eng";
     }
 
     const primaryProfile: FontMetricProfile =
@@ -1578,8 +1575,8 @@ export async function runOnDeviceTesseractOcr(
         }
 
         // 2b. Ornate-frame / oval-border interior rescue:
-        // If coverage is still incomplete with <= 4 recognized lines on a bordered page,
-        // crop the centered interior box [20%..80%] x [12%..88%] on adaptive_binary so ornamental borders never hide center text.
+        // If coverage is still incomplete or <= 3 lines on a bordered page, try centered interior crops
+        // (both tight soft_contrast and adaptive_binary) so ornamental frames never hide or garble center text.
         const postRetryBest =
           pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
             ? pass2
@@ -1597,40 +1594,60 @@ export async function runOnDeviceTesseractOcr(
           pixelAnalysis.lineBands.length >= 2 &&
           pixelAnalysis.lineBands.length <= 16
         ) {
-          try {
-            const binPrepared = await getPrepared(
-              postRetryBest.metricProfile,
-              "adaptive_binary"
-            );
-            const interiorRes = await runRegionOcrPass(
-              binPrepared,
-              {
-                x0: Math.round(binPrepared.width * 0.2),
-                y0: Math.round(binPrepared.height * 0.12),
-                x1: Math.round(binPrepared.width * 0.8),
-                y1: Math.round(binPrepared.height * 0.88),
-              },
-              postRetryBest.bundle,
-              postRetryBest.metricProfile,
-              PSM.AUTO,
-              `${engineLabelForSelection(postRetryBest.bundle, requestedEngine)}-frame-interior`
-            );
-            if (
-              interiorRes &&
-              interiorRes.paragraphs.length > 0 &&
-              (interiorRes.quality.passed ||
-                interiorRes.quality.qualityScore >= postRetryBest.quality.qualityScore) &&
-              (interiorRes.metrics.lineCount > postRetryBest.metrics.lineCount ||
-                interiorRes.quality.qualityScore > postRetryBest.quality.qualityScore + 2)
-            ) {
-              if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
-                pass1 = interiorRes;
-              } else {
-                pass2 = interiorRes;
+          const interiorBoxes: Array<{
+            enhance: "soft_contrast" | "adaptive_binary";
+            x0r: number;
+            y0r: number;
+            x1r: number;
+            y1r: number;
+          }> = [
+            { enhance: "soft_contrast", x0r: 0.22, y0r: 0.18, x1r: 0.78, y1r: 0.82 },
+            { enhance: "adaptive_binary", x0r: 0.18, y0r: 0.14, x1r: 0.82, y1r: 0.86 },
+          ];
+          for (const box of interiorBoxes) {
+            try {
+              const curBest =
+                pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+                  ? pass2
+                  : pass1;
+              const preparedBox = await getPrepared(
+                curBest.metricProfile,
+                box.enhance
+              );
+              const interiorRes = await runRegionOcrPass(
+                preparedBox,
+                {
+                  x0: Math.round(preparedBox.width * box.x0r),
+                  y0: Math.round(preparedBox.height * box.y0r),
+                  x1: Math.round(preparedBox.width * box.x1r),
+                  y1: Math.round(preparedBox.height * box.y1r),
+                },
+                curBest.bundle,
+                curBest.metricProfile,
+                PSM.AUTO,
+                `${engineLabelForSelection(curBest.bundle, requestedEngine)}-frame-interior`
+              );
+              if (
+                interiorRes &&
+                interiorRes.paragraphs.length > 0 &&
+                (interiorRes.quality.passed ||
+                  interiorRes.quality.qualityScore >= curBest.quality.qualityScore) &&
+                (!curBest.quality.passed ||
+                  interiorRes.metrics.lineCount > curBest.metrics.lineCount ||
+                  interiorRes.quality.qualityScore > curBest.quality.qualityScore + 2)
+              ) {
+                if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
+                  pass1 = interiorRes;
+                } else {
+                  pass2 = interiorRes;
+                }
+                if (interiorRes.quality.passed && interiorRes.metrics.lineCount >= 2) {
+                  break;
+                }
               }
+            } catch (err) {
+              if (err instanceof OcrAbortedError) throw err;
             }
-          } catch (err) {
-            if (err instanceof OcrAbortedError) throw err;
           }
         }
       }
@@ -2856,6 +2873,7 @@ export async function extractImageBookFromDataUrl(
       ocrNotes: ocr.notes,
       ocrConfidence: ocr.confidence,
       ocrEngine: ocr.engine,
+      ocrVersion: 6,
       ocrDiagnostics: ocr.diagnostics,
       ocrWordBoxes: ocr.wordBoxes,
     };

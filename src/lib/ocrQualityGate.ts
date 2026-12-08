@@ -161,6 +161,7 @@ const RAW_URDU_WORDS = `
 انصار مہاجرین منافقین غزوہ غزوات قریش یہود ہجرت نبوت رسالت صحابہ صحابی تشریح تفصیل فہرست مضامین ہاشم ابوطالب خباب ارت احزاب حنین خیبر تبوک صلح قبیلہ قبائل سردار امیر لشکر معرکہ فتح شکست عہد پیمان وفاداری سازش فریب خوف خوفزدہ بزدل حفاظت انتظام مددگار تائید نصرت بشارت تبلیغ دعوت وحی غار حرا جبرائیل امین صادق بنو نضیر قینقاع قریظہ مدینہ منورہ مکہ مکرمہ بیت اللہ مسجد نبوی صفہ اصحاب عرض ناشر طبع جدید ایڈیشن قارئین تبصرہ معیار کاوش تقابل مسودہ کتابت اعراب
 اکیاون باون ترپن چون پچپن چھپن ستاون اٹھاون انسٹھ ساٹھ اکسٹھ باسٹھ تریسٹھ
 ایڈیشن حقوق اشاعت ترجمہ نقل محفوظ قیمت مجلد سفید آفسیٹ پیپر روڈ ٹیلیفون فیکس لاہور پاکستان ہندوستان فرمانبرداری راہ کرو گے پاؤ گے جملہ مکتبہ سلفیہ مولوی
+دارالکتب شیش محل اہتمام مطبع پرنٹرز تقسیم کنندگان واحد شاکر زاہد بشیر صفر مئی مرتب علامہ
 `;
 
 // High-frequency Arabic & Quranic/Islamic lexicon
@@ -180,6 +181,7 @@ const RAW_ARABIC_WORDS = `
 مكة المدينة رسول نبي صحابة التابعين صحيح مسلم البخاري الترمذي ابو داود النسائي ابن ماجه مسند احمد السيرة النبوية
 الدين الدنيا الاخرة الحياة الموت العمل القول القلب العقل الروح النفس العلم المعرفة القراءة الاستماع الفهم النظر البحث الدراسة التجربة
 منافقون المنافقون قلوبهم مرض وعد غرور طائفة يثرب مقام ارجعوا بيوتنا عورة فرارا اقطار الفتنة عاهدوا الادبار عهد مسؤولا الموت قليل قليلا اشحة احبط اعمالهم يسيرا احزاب الاحزاب انباء يبدو نصر يفرح ينصر عزيز رحيم
+تفسير مبحث مطلب جزء مجلد تحقيق دراسة نشر طبعة التوحيد العقيدة الايمان الاسلام الاحسان
 `;
 
 const RAW_ENGLISH_WORDS = `
@@ -191,6 +193,7 @@ islamic history defense defence military arms procurement buildup weekly researc
 university professor doctor general secretary foundation institute report article newspaper journal review analysis international
 free download online copyright permission commercial purpose email address website registration number telephone fax price rights reserved published publication publisher street road city country
 should could would may might must shall very much many more such same each every own life world hand time state house place system part number group problem
+introduction preface prologue epilogue appendix foreword contents index society culture science religion philosophy literature document edition
 `;
 
 function buildDictSet(raw: string, rtl: boolean): Set<string> {
@@ -418,10 +421,11 @@ export function scoreOcrQuality(
       mixedDigitLetterCount++;
     }
 
-    // Medial/final-only Urdu letters (ے, ں, ھ) or standalone harakat cannot start real words
+    // Medial/final-only Urdu letters (ے, ں) or standalone harakat cannot start real words
+    // Note: U+06BE (ھ) is intentionally excluded since Urdu OCR frequently outputs initial ھ (e.g. ھم، ھوا، ھیں)
     const trimmedTok = tok.replace(/^[^\p{L}\u064B-\u065F\u0670]+/u, "");
     const hasImpossibleInitial =
-      hasRtl && /^[\u06D2\u06BA\u06BE\u064B-\u065F\u0670]/.test(trimmedTok);
+      hasRtl && /^[\u06D2\u06BA\u064B-\u065F\u0670]/.test(trimmedTok);
     if (hasImpossibleInitial) {
       impossibleInitialRtlCount++;
     }
@@ -640,22 +644,38 @@ export function scoreOcrQuality(
 
   const isReadableEnglish =
     latinScriptShare >= 0.72 &&
-    tokenCount >= 6 &&
-    matchedTokenCount >= 3 &&
-    longMatchedCount >= 2 &&
-    dictionaryMatchRatio >= 0.14 &&
-    charPlausibility >= 0.62 &&
-    effectiveConfidence >= 0.36 &&
-    latinDictHitRatio >= 0.14 &&
-    rawScore >= 44 &&
+    ((tokenCount >= 6 &&
+      matchedTokenCount >= 3 &&
+      longMatchedCount >= 2 &&
+      dictionaryMatchRatio >= 0.14 &&
+      charPlausibility >= 0.62 &&
+      effectiveConfidence >= 0.36 &&
+      latinDictHitRatio >= 0.14 &&
+      rawScore >= 44) ||
+      (tokenCount >= 3 &&
+        matchedTokenCount >= 2 &&
+        charPlausibility >= 0.62 &&
+        effectiveConfidence >= 0.36 &&
+        latinDictHitRatio >= 0.3 &&
+        rawScore >= 46)) &&
     !hasLineNoiseExplosion;
+
+  const isDictionaryBackedShortOrTitle =
+    tokenCount >= 3 &&
+    matchedTokenCount >= 3 &&
+    dictionaryMatchRatio >= 0.34 &&
+    rawScore >= 46 &&
+    impossibleInitialRatio < 0.12 &&
+    !hasLineNoiseExplosion &&
+    !embeddedLatinNoiseInRtl;
 
   if (
     ((effectiveConfidence < 0.34 && dictionaryMatchRatio < 0.22) ||
       (effectiveConfidence < 0.3 && (longDictRatio < 0.05 || shortOneTwoRatio >= 0.6))) &&
     !isReadablePureRtl &&
     !isReadableShortOrMixed &&
-    !isReadableEnglish
+    !isReadableEnglish &&
+    !isDictionaryBackedShortOrTitle
   ) {
     rawScore = Math.min(rawScore, 30);
     failureReasons.push("very_low_ocr_confidence");
@@ -679,7 +699,8 @@ export function scoreOcrQuality(
       !(tokenCount >= 6 && dictionaryMatchRatio < 0.2 && !(meanConfidence >= 0.72 && charPlausibility >= 0.72))) ||
       isReadablePureRtl ||
       isReadableShortOrMixed ||
-      isReadableEnglish);
+      isReadableEnglish ||
+      isDictionaryBackedShortOrTitle);
 
   if (!passed && failureReasons.length === 0) {
     if (dictionaryMatchRatio < 0.2) failureReasons.push("low_dictionary_coverage");

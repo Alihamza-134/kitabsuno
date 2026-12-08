@@ -2089,20 +2089,36 @@ export function decodeTextFileBytes(
     // Disambiguate legacy Windows-1256 (Arabic/Urdu ANSI) vs Windows-1252 (English ANSI)
     let asciiLetters = 0;
     let win1256ArabicBytes = 0;
+    let win1256ConsecutiveRun = 0;
+    let maxWin1256Run = 0;
     let win1252PunctBytes = 0;
     const scanLen = Math.min(bytes.length, 4096);
     for (let i = 0; i < scanLen; i++) {
       const b = bytes[i];
       if ((b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)) {
         asciiLetters++;
+        win1256ConsecutiveRun = 0;
       } else if (b >= 0xc1 && b <= 0xed) {
         win1256ArabicBytes++;
-      } else if (b >= 0x91 && b <= 0x97) {
-        win1252PunctBytes++;
+        win1256ConsecutiveRun++;
+        if (win1256ConsecutiveRun > maxWin1256Run) {
+          maxWin1256Run = win1256ConsecutiveRun;
+        }
+      } else {
+        win1256ConsecutiveRun = 0;
+        if (b >= 0x91 && b <= 0x97) {
+          win1252PunctBytes++;
+        }
       }
     }
 
-    if (win1256ArabicBytes > 0 && (win1256ArabicBytes >= asciiLetters * 0.35 || win1252PunctBytes === 0)) {
+    const looksLikeWin1256 =
+      win1256ArabicBytes > 0 &&
+      (maxWin1256Run >= 2 ||
+        asciiLetters === 0 ||
+        (win1256ArabicBytes >= asciiLetters * 0.4 && win1252PunctBytes === 0));
+
+    if (looksLikeWin1256) {
       try {
         const win1256 = new TextDecoder("windows-1256").decode(bytes);
         return { text: win1256, encoding: "windows-1256" };
@@ -2237,7 +2253,7 @@ export function parseTxtToStructuredPages(
 
     const sections = bodyForSplit
       .split(EXPLICIT_BREAK_RE)
-      .map((s) => joinBrokenLines(s).replace(/^#{1,3}\s+/gm, "").trim())
+      .map((s) => joinBrokenLines(s).replace(/^#{1,6}\s+/gm, "").trim())
       .filter(Boolean);
 
     if (sections.length >= 1) {
@@ -2263,9 +2279,9 @@ export function parseTxtToStructuredPages(
     .split(/\n(?:\s*(?:[-=_*]{3,}|[۔]{3,})\s*\n+|\n+)/)
     .map((b) => {
       // Strip markdown heading hashes cleanly for display while detecting heading
-      const headingOnly = b.trim().match(/^#{1,3}\s+(.+)$/);
+      const headingOnly = b.trim().match(/^#{1,6}\s+(.+)$/);
       if (headingOnly) return headingOnly[1].trim();
-      return joinBrokenLines(b).replace(/^#{1,3}\s+/gm, "").trim();
+      return joinBrokenLines(b).replace(/^#{1,6}\s+/gm, "").trim();
     })
     .filter(Boolean);
 
