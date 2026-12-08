@@ -203,6 +203,8 @@ function sortVoicesUrduFirst(list: UnifiedVoiceOption[]): UnifiedVoiceOption[] {
     const rDiff = rank(a) - rank(b);
     if (rDiff !== 0) return rDiff;
     if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
+    const qDiff = (b.quality ?? 0) - (a.quality ?? 0);
+    if (qDiff !== 0) return qDiff;
     return a.name.localeCompare(b.name);
   });
 }
@@ -221,6 +223,7 @@ function readNativeAndroidVoices(): {
       name?: string;
       lang?: string;
       isLocal?: boolean;
+      quality?: number;
       engine?: string;
     }>;
     if (!Array.isArray(parsed)) return { voices: [], engineName: "" };
@@ -238,6 +241,7 @@ function readNativeAndroidVoices(): {
         languageCode: classifyVoiceLanguage(lang),
         isLocal: Boolean(item.isLocal ?? true),
         isNativeAndroid: true,
+        quality: typeof item.quality === "number" ? item.quality : undefined,
         label: item.name,
       });
     }
@@ -718,7 +722,9 @@ export class HybridTtsController {
     }
 
     const uttIds: string[] = [];
-    segments.forEach((seg, segIdx) => {
+    let dispatchedCount = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+      const seg = segments[segIdx];
       const voice = pickVoiceForLanguage(
         seg.language,
         this.voiceStatus,
@@ -727,11 +733,10 @@ export class HybridTtsController {
       const bcp47 = voice?.lang || getBcp47ForLanguage(seg.language);
       const voiceName = voice?.name || "";
       const uttId = `ks_${session}_${++this.uttCounter}`;
-      uttIds.push(uttId);
       this.nativeUtteranceMap.set(uttId, { sentenceIdx, segment: seg });
 
-      const queueMode = flushFirstSegment && segIdx === 0 ? 0 : 1;
-      bridge.speak!(
+      const queueMode = flushFirstSegment && dispatchedCount === 0 ? 0 : 1;
+      let ok = bridge.speak!(
         uttId,
         seg.text,
         bcp47,
@@ -741,6 +746,26 @@ export class HybridTtsController {
         this.config.volume,
         queueMode
       );
+      if (!ok && voiceName) {
+        // Retry once letting Android pick its default locale voice in case saved voiceName became unavailable
+        ok = bridge.speak!(
+          uttId,
+          seg.text,
+          bcp47,
+          "",
+          this.config.playbackRate,
+          this.config.pitch,
+          this.config.volume,
+          queueMode
+        );
+      }
+      if (!ok) {
+        this.nativeUtteranceMap.delete(uttId);
+        continue;
+      }
+
+      uttIds.push(uttId);
+      dispatchedCount++;
 
       if (seg.language === "ur" && !this.voiceStatus.hasUrduVoice) {
         this.fallbackNotice =
@@ -753,7 +778,11 @@ export class HybridTtsController {
         this.fallbackNotice =
           "Arabic voice is not installed in Android TextToSpeech. Open Voice Picker to install Google Arabic voice.";
       }
-    });
+    }
+
+    if (dispatchedCount === 0) {
+      return false;
+    }
 
     this.queuedSentenceCache.set(sentenceIdx, {
       sentenceIdx,
@@ -809,10 +838,15 @@ export class HybridTtsController {
     }
 
     if (!queuedCurrent && session === this.playSessionId) {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        void this.speakWithWebSpeech(session, startSentenceIdx, startWordIdx);
+        return;
+      }
       this.isPlaying = false;
       this.activeWordIdx = -1;
+      this.fallbackNotice =
+        "Android TextToSpeech could not start playback. Check system TTS engine in Voice Picker.";
       this.emitState();
-      this.onFinishAll();
     }
   }
 

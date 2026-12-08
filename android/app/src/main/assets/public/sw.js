@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "cc24ba16414de7c7fa3e2c9510d915a5"
   }, {
     "url": "index.html",
-    "revision": "71f101e51f2063fea95d613d8e7a9107"
+    "revision": "f378b246fac02b56700ccab79a92b8a4"
   }, {
     "url": "icon.svg",
     "revision": "dd59ad80e22f058b279c50bd072ed6e4"
@@ -179,10 +179,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/web-D4njPWXN.js",
+    "url": "assets/web-CrbF4Bhn.js",
     "revision": null
   }, {
-    "url": "assets/src-BnpN0GIk.js",
+    "url": "assets/src-DvP9LdLC.js",
     "revision": null
   }, {
     "url": "assets/pdf.worker.min-UqOn5EDC.js",
@@ -191,10 +191,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/pdf.worker.min-CIqJB0yW.mjs",
     "revision": null
   }, {
-    "url": "assets/ocrPreprocess.worker-Dby2YxM3.js",
+    "url": "assets/ocrPreprocess.worker-EWxnFxnQ.js",
     "revision": null
   }, {
-    "url": "assets/ocrPreprocess.worker-4x9ho87K.js",
+    "url": "assets/ocrPreprocess.worker-CFWeHpJV.js",
     "revision": null
   }, {
     "url": "assets/inter-vietnamese-700-normal-DlLaEgI2.woff2",
@@ -365,13 +365,43 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/inter-cyrillic-400-normal-HOLc17fK.woff",
     "revision": null
   }, {
-    "url": "assets/index-rt0dQvUL.css",
+    "url": "assets/index-CiTJhMUN.css",
     "revision": null
   }, {
-    "url": "assets/index-6rkIlBUf.js",
+    "url": "assets/index-BNId36yX.js",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page30_3609b364.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page29_dba0639b.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page28_36315d3b.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page27_0a3ef546.png",
     "revision": null
   }, {
     "url": "assets/aistudio/page26_50f7e17a.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page25_ae1fc185.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page24_3dad9d06.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page23_9737fc5d.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page22_8a4b146c.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page21_f2520498.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/page20_f696bcae.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_f1d11b1b.png",

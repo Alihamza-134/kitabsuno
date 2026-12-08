@@ -605,6 +605,7 @@ export const SettingsScreen: React.FC = () => {
                   type="button"
                   onClick={async () => {
                     const count = await clearAllOcrCache();
+                    refreshStorageStats();
                     showToast(
                       t(uiLang, "ocrCacheClearedCount", { count }),
                       "info"

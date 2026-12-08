@@ -143,6 +143,11 @@ export interface OcrDiagnostics {
   elapsedMs?: number;
   pageWidthPx?: number;
   pageHeightPx?: number;
+  layoutMode?: "single_column" | "two_column" | "mixed_script_regions";
+  columnCount?: number;
+  footnoteDetected?: boolean;
+  arabicRegionCount?: number;
+  postCorrectionsApplied?: number;
   attemptHistory?: OcrAttemptDiagnostic[];
   failureReason?: string;
   timestamp: number;
@@ -297,6 +302,7 @@ export interface UnifiedVoiceOption {
   languageCode: MonolingualCode | "other";
   isLocal: boolean;
   isNativeAndroid: boolean;
+  quality?: number;
   label?: string;
 }
 

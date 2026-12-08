@@ -60,6 +60,9 @@ import {
   parseDocumentText,
   sanitizeRtlOcrTextWithReport,
 } from "../src/lib/textProcessor";
+import { analyzeImagePixelsForOcr } from "../src/lib/ocrImageAnalyzer";
+import { HybridTtsController, pickVoiceForLanguage } from "../src/lib/ttsEngine";
+import { createMemoryFolderDriver } from "../src/lib/folderStorage";
 
 async function generateValidPdfFile(
   filePath: string,
@@ -655,12 +658,471 @@ async function benchmarkLargePdfs300And600() {
   }
 }
 
+async function testOcrAndTtsQualityUpgrade() {
+  // 1. Two-pass slightly shifted bbox must NOT duplicate words ("کے کے", "ہونے والے والے ہونے")
+  // and inline multi-word English inside RTL ("Charter of Democracy") must preserve LTR word order
+  const baseLineText = "جمہوریت کے اس ضابطہ پر متفق ہوئیں جو Charter of کے نام سے مشہور ہوا";
+  const merged = reconcileTwoPassParagraphs(
+    {
+      bundle: "urd",
+      metricProfile: "nastaliq",
+      confidence: 70,
+      rawText: baseLineText,
+      paragraphs: [baseLineText],
+      blocks: [
+        {
+          text: baseLineText,
+          confidence: 70,
+          bbox: { x0: 0.08, y0: 0.2, x1: 0.92, y1: 0.25 },
+          lines: [
+            {
+              text: baseLineText,
+              confidence: 70,
+              bbox: { x0: 0.08, y0: 0.2, x1: 0.92, y1: 0.25 },
+              words: [
+                { text: "جمہوریت", confidence: 78, bbox: { x0: 0.80, y0: 0.2, x1: 0.91, y1: 0.25 } },
+                { text: "کے", confidence: 74, bbox: { x0: 0.72, y0: 0.2, x1: 0.78, y1: 0.25 } },
+                { text: "Charter", confidence: 82, bbox: { x0: 0.50, y0: 0.2, x1: 0.62, y1: 0.25 } },
+                { text: "of", confidence: 80, bbox: { x0: 0.63, y0: 0.2, x1: 0.68, y1: 0.25 } },
+                { text: "Democracy", confidence: 84, bbox: { x0: 0.69, y0: 0.2, x1: 0.71, y1: 0.25 } },
+              ],
+            },
+          ],
+          words: [
+            { text: "جمہوریت", confidence: 78, bbox: { x0: 0.80, y0: 0.2, x1: 0.91, y1: 0.25 } },
+            { text: "کے", confidence: 74, bbox: { x0: 0.72, y0: 0.2, x1: 0.78, y1: 0.25 } },
+            { text: "Charter", confidence: 82, bbox: { x0: 0.50, y0: 0.2, x1: 0.62, y1: 0.25 } },
+            { text: "of", confidence: 80, bbox: { x0: 0.63, y0: 0.2, x1: 0.68, y1: 0.25 } },
+            { text: "Democracy", confidence: 84, bbox: { x0: 0.69, y0: 0.2, x1: 0.71, y1: 0.25 } },
+          ],
+        },
+      ],
+      metrics: {
+        avgRowHeight: 28,
+        ascenderDescenderRatio: 0.45,
+        baselineSlopeRatio: 0.08,
+        verticalWordJitter: 0.14,
+        lineCount: 1,
+        wordCount: 5,
+        meanWordConfidence: 77,
+        lowConfWordRatio: 0.05,
+        likelyFontStyle: "nastaliq",
+      },
+    },
+    {
+      bundle: "urd+eng",
+      metricProfile: "nastaliq",
+      confidence: 69,
+      rawText: "جمہوریت کے Democracy Charter",
+      paragraphs: ["جمہوریت کے Democracy Charter"],
+      blocks: [
+        {
+          text: "جمہوریت کے Democracy Charter",
+          confidence: 69,
+          bbox: { x0: 0.08, y0: 0.205, x1: 0.92, y1: 0.255 },
+          lines: [
+            {
+              text: "جمہوریت کے Democracy Charter",
+              confidence: 69,
+              bbox: { x0: 0.08, y0: 0.205, x1: 0.92, y1: 0.255 },
+              words: [
+                { text: "جمہوریت", confidence: 76, bbox: { x0: 0.78, y0: 0.205, x1: 0.89, y1: 0.255 } },
+                // Slightly shifted X box for duplicate "کے"
+                { text: "کے", confidence: 73, bbox: { x0: 0.70, y0: 0.205, x1: 0.75, y1: 0.255 } },
+                { text: "کے", confidence: 68, bbox: { x0: 0.69, y0: 0.205, x1: 0.73, y1: 0.255 } },
+              ],
+            },
+          ],
+          words: [
+            { text: "جمہوریت", confidence: 76, bbox: { x0: 0.78, y0: 0.205, x1: 0.89, y1: 0.255 } },
+            { text: "کے", confidence: 73, bbox: { x0: 0.70, y0: 0.205, x1: 0.75, y1: 0.255 } },
+            { text: "کے", confidence: 68, bbox: { x0: 0.69, y0: 0.205, x1: 0.73, y1: 0.255 } },
+          ],
+        },
+      ],
+      metrics: {
+        avgRowHeight: 28,
+        ascenderDescenderRatio: 0.45,
+        baselineSlopeRatio: 0.08,
+        verticalWordJitter: 0.14,
+        lineCount: 1,
+        wordCount: 3,
+        meanWordConfidence: 72,
+        lowConfWordRatio: 0.1,
+        likelyFontStyle: "nastaliq",
+      },
+    }
+  );
+  const reconciledStr = merged.paragraphs.join(" ");
+  assert.ok(!reconciledStr.includes("کے کے"), `Must deduplicate adjacent shifted words, got: ${reconciledStr}`);
+  assert.ok(
+    reconciledStr.includes("Charter of Democracy"),
+    `Inline English phrase must read LTR inside RTL line, got: ${reconciledStr}`
+  );
+
+  // 2. Short centered heading ink band detection in analyzeImagePixelsForOcr
+  const w = 400;
+  const h = 400;
+  const img = new Uint8ClampedArray(w * h * 4);
+  img.fill(255);
+  // Paint a narrow centered heading band (width ~40px out of 400px, rows 80..92) + full body line (rows 140..158)
+  for (let y = 80; y <= 92; y++) {
+    for (let x = 180; x <= 218; x++) {
+      const idx = (y * w + x) * 4;
+      img[idx] = 15; img[idx + 1] = 15; img[idx + 2] = 15;
+    }
+  }
+  for (let y = 140; y <= 158; y++) {
+    for (let x = 40; x <= 360; x++) {
+      const idx = (y * w + x) * 4;
+      img[idx] = 15; img[idx + 1] = 15; img[idx + 2] = 15;
+    }
+  }
+  const analyzed = analyzeImagePixelsForOcr(img, w, h);
+  assert.equal(analyzed.lineBands.length, 2, "Short centered heading + body line must both be detected");
+
+  // 2b. Ornate left/right border frame enclosing interior text lines must split into individual interior lines
+  const bw = 400;
+  const bh = 400;
+  const borderedImg = new Uint8ClampedArray(bw * bh * 4);
+  borderedImg.fill(255);
+  // Paint vertical left/right borders spanning y=30..370
+  for (let y = 30; y <= 370; y++) {
+    for (let x = 20; x <= 32; x++) {
+      const idx = (y * bw + x) * 4;
+      borderedImg[idx] = 20; borderedImg[idx + 1] = 20; borderedImg[idx + 2] = 20;
+    }
+    for (let x = 368; x <= 380; x++) {
+      const idx = (y * bw + x) * 4;
+      borderedImg[idx] = 20; borderedImg[idx + 1] = 20; borderedImg[idx + 2] = 20;
+    }
+  }
+  // Paint 3 spaced interior lines inside [x=90..310]
+  for (const [yStart, yEnd] of [[80, 96], [160, 178], [245, 263]]) {
+    for (let y = yStart; y <= yEnd; y++) {
+      for (let x = 90; x <= 310; x++) {
+        const idx = (y * bw + x) * 4;
+        borderedImg[idx] = 15; borderedImg[idx + 1] = 15; borderedImg[idx + 2] = 15;
+      }
+    }
+  }
+  const borderedAnalyzed = analyzeImagePixelsForOcr(borderedImg, bw, bh);
+  assert.ok(
+    borderedAnalyzed.lineBands.length >= 3,
+    `Border-enclosed interior lines must split cleanly (>=3), got ${borderedAnalyzed.lineBands.length}`
+  );
+
+  // 2c. Speckled adaptive_binary 1-2 char fragmented gibberish with accidental 2-letter Urdu matches must FAIL garbage gate
+  const speckledGarbageText = `حچچمہ یسر ک 8 7شر .- ہس نے سم ہیی تھے اھ ارات ا باا معوت کی ث* ا ۲ یہ یپ 17ذ 3 ٠ کے ََ سی ھگی۔۔ 2 - لَّ نع <-- 7 : و ػج ٌہ ٠ ۰- 7 7۳ سی رم 7 1 5 یی کم بن ھ۶ پوت نتہب پیک ای ود ا رک کئچا ہ۳۴ ےس ہتسان غ6 ٠ ٤ 0 ٤ می7 رت لد 1 ے۴ یو وو جت ہے ہس ےڈ ںات۰ ۹ : 1 ۱ ں اید ٦ 2 ٠ ۱ 0 ے جس و ےت کھ ١×١ 0ج و ےا 3 5 ١ کیٹا`;
+  const garbageGate = scoreOcrQuality({
+    text: speckledGarbageText,
+    wordConfidences: Array(60).fill(24),
+    pageConfidence: 26,
+    expectedImageScript: "arabic_script",
+    languageHint: "ur",
+    expectedLineBands: 8,
+    recognizedLines: 67,
+  });
+  assert.equal(
+    garbageGate.passed,
+    false,
+    `Speckled 1-2 char gibberish with 67/8 lines & 24% conf must FAIL quality gate, got score=${garbageGate.qualityScore}`
+  );
+  assert.ok(garbageGate.qualityScore < 46, `Expected garbage score < 46, got ${garbageGate.qualityScore}`);
+
+  // Real Urdu Nastaliq prose at moderate 38% word confidence must still PASS
+  const realUrduSample =
+    "عرضِ ناشر یہ کتاب سیرتِ نبوی صلی اللہ علیہ وسلم پر مشتمل ہے اور اس میں مکہ مکرمہ و مدینہ منورہ کے واقعات بیان کیے گئے ہیں۔ حضرت خباب بن ارت کا ارشاد ہے کہ ایک بار میں خدمت نبوی میں حاضر ہوا اور آپ نے فرمایا کہ تم سے پہلے لوگ اللہ کی راہ میں صبر کرتے تھے۔";
+  const realGate = scoreOcrQuality({
+    text: realUrduSample,
+    wordConfidences: Array(50).fill(38),
+    pageConfidence: 38,
+    expectedImageScript: "arabic_script",
+    languageHint: "ur",
+    expectedLineBands: 6,
+    recognizedLines: 6,
+  });
+  assert.equal(realGate.passed, true, `Genuine Urdu Nastaliq prose must pass gate, got reasons=${realGate.failureReasons.join(",")}`);
+
+  // Over-fragmentation check in evaluateOcrCoverage
+  const explodedCov = evaluateOcrCoverage({
+    lineBands: Array.from({ length: 8 }, (_, idx) => ({ y0: 100 + idx * 120, y1: 160 + idx * 120 })),
+    blocks: Array.from({ length: 67 }, (_, idx) => ({
+      bbox: { x0: 0.1, y0: (idx % 67) * 0.014, x1: 0.9, y1: (idx % 67) * 0.014 + 0.012 },
+      lines: [{ text: "ش", bbox: { x0: 0.1, y0: (idx % 67) * 0.014, x1: 0.9, y1: (idx % 67) * 0.014 + 0.012 } }],
+    })),
+    pageHeightPx: 1400,
+    text: Array(67).fill("ش").join("\n"),
+  });
+  assert.equal(explodedCov.overFragmented, true, "67/8 recognized lines must flag overFragmented=true");
+
+  // 3. No silent deletion when stripLatinNoise is false
+  const retained = sanitizeRtlOcrTextWithReport("یہ ق 18 ویں ترمیم ہے", { stripLatinNoise: false });
+  assert.ok(retained.text.includes("ق") && retained.text.includes("18"));
+
+  // 4. Urdu & Arabic TTS normalizer: decimals, percentages, ordinals, thamaaniyah spelling, izafat-before-comma
+  const urNorm = normalizeSegmentTextForLanguage("18 ویں ترمیم میں 75% اور 3.5 گنا اضافہ، کتابِ، علم 2008 ء میں ہوا۔", "ur", true);
+  assert.ok(urNorm.includes("اٹھارہویں"), `Expected ordinal اٹھارہویں, got: ${urNorm}`);
+  assert.ok(urNorm.includes("پچہتر فیصد"), `Expected 75% -> پچہتر فیصد, got: ${urNorm}`);
+  assert.ok(urNorm.includes("تین اعشاریہ پانچ"), `Expected 3.5 -> تین اعشاریہ پانچ, got: ${urNorm}`);
+  assert.ok(urNorm.includes("کتاب\u0650،") || urNorm.includes("کتابِ"), `Expected izafat kasra preserved before comma, got: ${urNorm}`);
+  assert.ok(urNorm.includes("دو ہزار آٹھ عیسوی"), `Expected 2008 ء -> دو ہزار آٹھ عیسوی, got: ${urNorm}`);
+
+  const arNorm = normalizeSegmentTextForLanguage("8 كتب بنسبة 25% و 4.5 درجة.", "ar", false);
+  assert.ok(arNorm.includes("ثمانية") && !arNorm.includes("ثماية"), `Expected ثمانية spelling fix, got: ${arNorm}`);
+  assert.ok(arNorm.includes("خمسة وعشرون في المائة"), `Expected Arabic percentage, got: ${arNorm}`);
+  assert.ok(arNorm.includes("أربعة فاصلة خمسة"), `Expected Arabic decimal, got: ${arNorm}`);
+
+  // 5. Voice quality ranking prefers local higher-quality voices
+  const pickedUr = pickVoiceForLanguage("ur", {
+    voices: [
+      { name: "ur-pk-low", lang: "ur-PK", languageCode: "ur", isLocal: true, isNativeAndroid: true, quality: 200 },
+      { name: "ur-pk-hd", lang: "ur-PK", languageCode: "ur", isLocal: true, isNativeAndroid: true, quality: 500 },
+    ],
+    urVoices: [
+      { name: "ur-pk-hd", lang: "ur-PK", languageCode: "ur", isLocal: true, isNativeAndroid: true, quality: 500 },
+      { name: "ur-pk-low", lang: "ur-PK", languageCode: "ur", isLocal: true, isNativeAndroid: true, quality: 200 },
+    ],
+    arVoices: [],
+    enVoices: [],
+    otherVoices: [],
+    browserVoices: [],
+    hasUrduVoice: true,
+    hasArabicVoice: false,
+    hasEnglishVoice: false,
+    isAndroid: true,
+    isIOS: false,
+    nativeEngineName: "com.google.android.tts",
+  });
+  assert.equal(pickedUr?.name, "ur-pk-hd", "Higher quality offline Urdu voice should be prioritized");
+
+  // 6. Native Android TTS bridge.speak() returning false falls back cleanly without hanging isPlaying=true
+  const winAny = globalThis as unknown as { window?: Record<string, unknown> };
+  const prevWin = winAny.window;
+  let callCount = 0;
+  let lastSnap: { isPlaying: boolean; fallbackNotice?: string } = { isPlaying: false };
+  try {
+    const dispatchedVoices: string[] = [];
+    winAny.window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      KitabSunoNativeTts: {
+        isSupported: () => true,
+        getVoicesJson: () =>
+          JSON.stringify([
+            { name: "ur-pk-bad", lang: "ur-PK", isLocal: true, quality: 500 },
+          ]),
+        hasLanguage: () => true,
+        speak: (_id: string, _text: string, _lang: string, voiceName: string) => {
+          callCount++;
+          dispatchedVoices.push(voiceName);
+          // First attempt with voiceName fails, retry with "" succeeds!
+          return voiceName === "";
+        },
+        stop: () => {},
+      },
+    };
+    const parsed = parseDocumentText("کتاب سنو آف لائن پڑھتا ہے۔", "ur");
+    const ctrl = new HybridTtsController(
+      parsed.sentences,
+      { playbackRate: 1, pitch: 1, volume: 1, stripDiacriticsForSpeech: false, preferredVoices: { ur: "ur-pk-bad" } },
+      (s) => { lastSnap = s; },
+      () => {}
+    );
+    ctrl.playFrom(0, 0);
+    assert.ok(dispatchedVoices.includes("ur-pk-bad") && dispatchedVoices.includes(""), `Should retry with locale default voice when speak() returns false; calls=${callCount}, got=${dispatchedVoices.join(",")}`);
+    assert.equal(lastSnap.isPlaying, true);
+    ctrl.dispose();
+  } finally {
+    if (prevWin === undefined) delete winAny.window;
+    else winAny.window = prevWin;
+  }
+
+  console.log("[PASS] OCR dedup/LTR-run/heading-band + Urdu/Arabic TTS normalizer + Android speak fallback verified.");
+}
+
+async function testFolderDriverLargeBlobAndOcrRelinkRecovery() {
+  // 1. Large binary stored via Blob in memory/IDB fallback without duplicate .bak bloat
+  const drv = createMemoryFolderDriver({}, { persistToIdb: false });
+  const bigBytes = new Uint8Array(2.2 * 1024 * 1024);
+  for (let i = 0; i < 64; i++) bigBytes[i] = i;
+  for (let i = 0; i < 64; i++) bigBytes[1024 * 1024 + i] = (i * 3) & 0xff;
+  const bigBlob = new Blob([bigBytes], { type: "application/pdf" });
+
+  const wRes = await drv.writeBinaryFromFileChunked(
+    "books/b1/book.pdf",
+    bigBlob,
+    "application/pdf"
+  );
+  assert.equal(wRes.ok, true);
+  assert.equal(wRes.bytes, bigBytes.length);
+
+  // Rewrite should NOT create a duplicate multi-MB .bak file
+  await drv.writeBinaryFromFileChunked(
+    "books/b1/book.pdf",
+    bigBlob,
+    "application/pdf"
+  );
+  const booksList = await drv.listDir("books/b1");
+  assert.equal(
+    booksList.some((e) => e.name === "book.pdf.bak"),
+    false,
+    "Large binary PDFs must not create duplicate .bak files"
+  );
+  const info = await drv.getFileInfo("books/b1/book.pdf");
+  assert.equal(info.exists, true);
+  assert.equal(info.size, bigBytes.length);
+
+  const slice = await drv.readBinarySlice("books/b1/book.pdf", 1024 * 1024, 32);
+  assert.equal(slice.length, 32);
+  assert.equal(slice[5], 15);
+
+  // 2. PdfOcrScheduler notifies onPageUpdated with error + pauses when PDF is unavailable,
+  //    then recovers cleanly when resetPdfSource() is called after relink.
+  const book = makeScannedBook("missing-pdf-book", 2);
+  const pageEvents: Array<{ page: number; status: string }> = [];
+  const errorMessages: string[] = [];
+  let latestStatus: { isPaused: boolean; errorMessage?: string } = {
+    isPaused: false,
+  };
+  let sourceRestored = false;
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for missing-PDF recovery test"));
+    }, 5000);
+
+    const sched = new PdfOcrScheduler(
+      book,
+      "balanced",
+      {
+        onPageUpdated: (pg) => {
+          pageEvents.push({ page: pg.pageNumber, status: pg.ocrStatus || "" });
+          if (pg.pageNumber === 1 && pg.ocrStatus === "error" && !sourceRestored) {
+            sourceRestored = true;
+            // Simulate relink completing slightly later
+            setTimeout(() => {
+              const updatedBook: Book = {
+                ...book,
+                hasFolderOriginal: true,
+                pages: book.pages.map((p) => ({ ...p, ocrStatus: "pending" })),
+              };
+              sched.resetPdfSource(updatedBook);
+            }, 30);
+          } else if (
+            pg.pageNumber === 1 &&
+            pg.ocrStatus === "done" &&
+            sourceRestored
+          ) {
+            clearTimeout(timer);
+            sched.dispose();
+            resolve();
+          }
+        },
+        onStatusChange: (st) => {
+          latestStatus = st;
+        },
+        onError: (_bId, _pg, msg) => {
+          errorMessages.push(msg);
+        },
+      },
+      "ur",
+      true,
+      false,
+      {
+        workerCount: 1,
+        customRenderPage: async (pageNumber) =>
+          sourceRestored ? `data:image/png;base64,p${pageNumber}` : null,
+        customRunOcr: async (_img, _hint, opts) => {
+          const text = `صفحہ نمبر ${opts.pageNumber} کی اصل فائل کامیابی کے ساتھ دوبارہ منسلک ہو گئی ہے اور مکمل متن اب پڑھنے اور سننے کے لیے تیار ہے۔`;
+          return {
+            text,
+            paragraphs: [
+              {
+                id: `p_${opts.pageNumber}`,
+                pageNumber: opts.pageNumber,
+                text,
+                language: "ur",
+                dir: "rtl",
+              },
+            ],
+            detectedPrimaryLanguage: "ur",
+            engine: "tesseract-urdu-nastaliq",
+            confidence: 91,
+          };
+        },
+      }
+    );
+    assert.ok(latestStatus !== undefined);
+  });
+
+  assert.ok(
+    pageEvents.some((e) => e.page === 1 && e.status === "error"),
+    "Missing PDF must emit onPageUpdated(error) instead of leaving page stuck pending"
+  );
+  assert.ok(
+    errorMessages.length >= 1,
+    "Missing PDF must notify onError callback"
+  );
+  assert.ok(
+    pageEvents.some((e) => e.page === 1 && e.status === "done"),
+    "resetPdfSource after relink must resume OCR and finish page cleanly"
+  );
+
+  // 3. Real openPdfForBook() === null path (no customRenderPage): scheduler must pause, set errorMessage, notify onError & onPageUpdated(error)
+  const noSourceBook = makeScannedBook("no-source-pdf-book", 2);
+  const realMissingHolder: {
+    status: { isPaused: boolean; errorMessage?: string } | null;
+  } = { status: null };
+  let realMissingPageErr = false;
+  let realMissingErrCb = false;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for real openPdfForBook===null error"));
+    }, 5000);
+    const s = new PdfOcrScheduler(
+      noSourceBook,
+      "balanced",
+      {
+        onPageUpdated: (pg) => {
+          if (pg.pageNumber === 1 && pg.ocrStatus === "error") {
+            realMissingPageErr = true;
+          }
+        },
+        onStatusChange: (st) => {
+          realMissingHolder.status = st;
+          if (st.isPaused && st.errorMessage && realMissingPageErr && realMissingErrCb) {
+            clearTimeout(timer);
+            s.dispose();
+            resolve();
+          }
+        },
+        onError: () => {
+          realMissingErrCb = true;
+        },
+      },
+      "ur",
+      true,
+      false,
+      { workerCount: 1 }
+    );
+  });
+  assert.equal(realMissingPageErr, true);
+  assert.equal(realMissingErrCb, true);
+  assert.equal(realMissingHolder.status?.isPaused, true);
+  assert.ok(Boolean(realMissingHolder.status?.errorMessage));
+
+  console.log("[PASS] Blob-backed VFS slice streaming + missing-PDF OCR error notification & relink recovery verified.");
+}
+
 async function main() {
   try {
     await testBackButtonCascade();
     await testImageCacheAndZeroBlobs();
     await testPreemptiveOcrFollowAndBenchmarks();
     await testOcrNoDropCoverageAndTtsNormalizer();
+    await testOcrAndTtsQualityUpgrade();
+    await testFolderDriverLargeBlobAndOcrRelinkRecovery();
     await benchmarkLargePdfs300And600();
     console.log("\nALL FIX PACK H TESTS & BENCHMARKS PASSED.");
   } finally {

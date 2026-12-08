@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Copy,
   Crop,
+  Download,
   FileText,
   Highlighter,
   Layers,
@@ -47,6 +48,7 @@ import {
 } from "../lib/pageImageCache";
 import { renderPdfPageToDataUrl } from "../lib/documentExtractor";
 import { parseDocumentText, preprocessSentencesForTts } from "../lib/textProcessor";
+import { exportBookDocument, exportPageAsTxt } from "../lib/storage";
 import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
 import { isRtlLanguage, triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
@@ -67,6 +69,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const playback = useAppStore((s) => s.playback);
   const pendingTtsRequest = useAppStore((s) => s.pendingTtsRequest);
   const ocrStatus = useAppStore((s) => s.ocrStatuses[bookId]);
+  const bookSourceVersion = useAppStore(
+    (s) => s.bookSourceVersions[bookId] || 0
+  );
   const uiLang = settings.uiLanguage;
   const uiIsRtl = isRtlLanguage(uiLang);
 
@@ -567,109 +572,173 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 pt-4 pb-40 relative desk-scroll"
       >
         <div className={`${widthClass} mx-auto relative`}>
-          {/* OCR Scanning Shimmer or Error Retry Card */}
-          {(currentPage.ocrStatus === "pending" ||
-            currentPage.ocrStatus === "processing" ||
-            isWaitingForTts) && (
-            <div className="mb-4 ks-card p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ks-accent)]">
-                <span className="flex items-center gap-2">
-                  {currentPage.ocrStatus === "processing" || isWaitingForTts ? (
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  ) : (
-                    <ScanText className="w-4 h-4 animate-pulse shrink-0" />
+          {/* OCR Scanning Shimmer, Manual-Paused Notice, or Error/Relink Card */}
+          {(() => {
+            const hasMissingLocalPdf =
+              book.sourceType === "pdf" &&
+              (book.sourceUriAccess === "missing" ||
+                (!ocrStatus?.isRunning &&
+                  Boolean(ocrStatus?.errorMessage) &&
+                  /unavailable|expired|missing/i.test(
+                    ocrStatus?.errorMessage || ""
+                  )));
+
+            const isManuallyPausedPending =
+              !settings.autoOcr &&
+              currentPage.ocrStatus === "pending" &&
+              !ocrStatus?.isRunning &&
+              !isWaitingForTts;
+
+            const showQueueCard =
+              !hasMissingLocalPdf &&
+              currentPage.ocrStatus !== "error" &&
+              (currentPage.ocrStatus === "processing" ||
+                isWaitingForTts ||
+                currentPage.ocrStatus === "pending");
+
+            return (
+              <>
+                {showQueueCard && (
+                  <div className="mb-4 ks-card p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ks-accent)]">
+                      <span className="flex items-center gap-2">
+                        {currentPage.ocrStatus === "processing" ||
+                        isWaitingForTts ? (
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        ) : (
+                          <ScanText
+                            className={`w-4 h-4 shrink-0 ${
+                              isManuallyPausedPending ? "" : "animate-pulse"
+                            }`}
+                          />
+                        )}
+                        <span>
+                          {isWaitingForTts
+                            ? t(uiLang, "ttsWaitingForOcr", {
+                                page: currentPageNumber,
+                              })
+                            : currentPage.ocrStatus === "processing"
+                              ? t(uiLang, "readingPageProgress", {
+                                  page: currentPageNumber,
+                                })
+                              : isManuallyPausedPending
+                                ? t(uiLang, "readerOcrPausedManual")
+                                : t(uiLang, "readerOcrPending")}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void retryPageOcr(book.id, currentPageNumber)
+                        }
+                        className="text-xs font-semibold underline shrink-0"
+                      >
+                        {t(uiLang, "readerRetryOcr")}
+                      </button>
+                    </div>
+                    {!isManuallyPausedPending && (
+                      <div className="space-y-2 animate-pulse">
+                        <div className="h-3.5 rounded bg-[var(--ks-bg-subtle)] w-11/12" />
+                        <div className="h-3.5 rounded bg-[var(--ks-bg-subtle)] w-full" />
+                        <div className="h-3.5 rounded bg-[var(--ks-bg-subtle)] w-4/5" />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {currentPage.ocrDiagnostics?.possiblyIncomplete &&
+                  currentPage.ocrStatus === "done" && (
+                    <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/45 bg-[var(--ks-warning-soft)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AlertTriangle className="w-4 h-4 text-[var(--ks-warning)] shrink-0" />
+                        <span className="text-xs font-semibold text-[var(--ks-text)] truncate">
+                          {t(uiLang, "ocrIncompleteBadge", {
+                            coverage: Math.round(
+                              (currentPage.ocrDiagnostics.coverageRatio ?? 0) *
+                                100
+                            ),
+                          })}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setOcrDebugOpen(true)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-[11px] font-semibold"
+                        >
+                          {t(uiLang, "ocrDebugToggle")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void retryPageOcr(book.id, currentPageNumber)
+                          }
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold"
+                        >
+                          {t(uiLang, "readerRetryOcr")}
+                        </button>
+                      </div>
+                    </div>
                   )}
-                  <span>
-                    {isWaitingForTts
-                      ? t(uiLang, "ttsWaitingForOcr", {
-                          page: currentPageNumber,
-                        })
-                      : currentPage.ocrStatus === "processing"
-                        ? t(uiLang, "readingPageProgress", {
-                            page: currentPageNumber,
-                          })
-                        : t(uiLang, "readerOcrPending")}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void retryPageOcr(book.id, currentPageNumber)}
-                  className="text-xs font-semibold underline shrink-0"
-                >
-                  {t(uiLang, "readerRetryOcr")}
-                </button>
-              </div>
-              <div className="space-y-2 animate-pulse">
-                <div className="h-3.5 rounded bg-[var(--ks-bg-subtle)] w-11/12" />
-                <div className="h-3.5 rounded bg-[var(--ks-bg-subtle)] w-full" />
-                <div className="h-3.5 rounded bg-[var(--ks-bg-subtle)] w-4/5" />
-              </div>
-            </div>
-          )}
 
-          {currentPage.ocrDiagnostics?.possiblyIncomplete &&
-            currentPage.ocrStatus === "done" && (
-              <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/45 bg-[var(--ks-warning-soft)] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <AlertTriangle className="w-4 h-4 text-[var(--ks-warning)] shrink-0" />
-                  <span className="text-xs font-semibold text-[var(--ks-text)] truncate">
-                    {t(uiLang, "ocrIncompleteBadge", {
-                      coverage: Math.round(
-                        (currentPage.ocrDiagnostics.coverageRatio ?? 0) * 100
-                      ),
-                    })}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setOcrDebugOpen(true)}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-[11px] font-semibold"
-                  >
-                    {t(uiLang, "ocrDebugToggle")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void retryPageOcr(book.id, currentPageNumber)}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold"
-                  >
-                    {t(uiLang, "readerRetryOcr")}
-                  </button>
-                </div>
-              </div>
-            )}
+                {(book.sourceUriAccess === "missing" ||
+                  (hasMissingLocalPdf && currentPage.ocrStatus !== "error")) && (
+                  <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ks-text)]">
+                      {book.sourceUriAccess === "missing"
+                        ? t(uiLang, "linkedFileMissingBadge")
+                        : t(uiLang, "readerOcrPdfMissing")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void relinkBookFile(book.id)}
+                      className="min-h-[38px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center gap-1 shrink-0"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>
+                        {book.sourceUriAccess === "missing"
+                          ? t(uiLang, "tapToRelink")
+                          : t(uiLang, "relinkFileBtn")}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
-          {book.sourceUriAccess === "missing" && (
-            <div className="mb-4 rounded-2xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[var(--ks-text)]">
-                {t(uiLang, "linkedFileMissingBadge")}
-              </span>
-              <button
-                type="button"
-                onClick={() => void relinkBookFile(book.id)}
-                className="min-h-[38px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center gap-1 shrink-0"
-              >
-                <Link2 className="w-3.5 h-3.5" />
-                <span>{t(uiLang, "tapToRelink")}</span>
-              </button>
-            </div>
-          )}
-
-          {currentPage.ocrStatus === "error" && (
-            <div className="mb-4 ks-card p-4 flex items-center justify-between gap-3 border-[var(--ks-danger)]/40">
-              <span className="text-xs text-[var(--ks-danger)] font-medium">
-                {t(uiLang, "readerOcrError")}
-              </span>
-              <button
-                type="button"
-                onClick={() => void retryPageOcr(book.id, currentPageNumber)}
-                className="min-h-[44px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center gap-1.5"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {t(uiLang, "readerRetryOcr")}
-              </button>
-            </div>
-          )}
+                {currentPage.ocrStatus === "error" && (
+                  <div className="mb-4 ks-card p-4 flex flex-wrap items-center justify-between gap-3 border-[var(--ks-danger)]/40">
+                    <span className="text-xs text-[var(--ks-danger)] font-medium">
+                      {hasMissingLocalPdf
+                        ? t(uiLang, "readerOcrPdfMissing")
+                        : t(uiLang, "readerOcrError")}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {book.sourceType === "pdf" &&
+                        book.sourceUriAccess !== "missing" && (
+                          <button
+                            type="button"
+                            onClick={() => void relinkBookFile(book.id)}
+                            className="min-h-[40px] px-3 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Link2 className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+                            <span>{t(uiLang, "relinkFileBtn")}</span>
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void retryPageOcr(book.id, currentPageNumber)
+                        }
+                        className="min-h-[40px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        {t(uiLang, "readerRetryOcr")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {currentPage.ocrStatus === "low_quality" && (
             <div className="mb-4 ks-card p-4 border-[var(--ks-warning)]/50 bg-[var(--ks-warning-soft)] space-y-3">
@@ -836,6 +905,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 sourceUri={book.sourceUri}
                 sourceUriAccess={book.sourceUriAccess}
                 hasFolderOriginal={book.hasFolderOriginal}
+                fileSizeBytes={book.fileSizeBytes}
+                sourceVersion={bookSourceVersion}
                 originalExt={book.originalExt}
                 pageNumber={currentPageNumber}
                 isScanned={currentPage.isScanned}
@@ -859,6 +930,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                   sourceUri={book.sourceUri}
                   sourceUriAccess={book.sourceUriAccess}
                   hasFolderOriginal={book.hasFolderOriginal}
+                  fileSizeBytes={book.fileSizeBytes}
+                  sourceVersion={bookSourceVersion}
                   originalExt={book.originalExt}
                   pageNumber={currentPageNumber}
                 />
@@ -1414,6 +1487,40 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               {t(uiLang, "ocrDebugTitle")}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              if (exportPageAsTxt(book, currentPageNumber)) {
+                showToast(
+                  t(uiLang, "pageTextExported", { page: currentPageNumber }),
+                  "success"
+                );
+              }
+            }}
+            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
+          >
+            <FileText className="w-5 h-5 text-[var(--ks-accent)]" />
+            <span className="text-sm font-medium">
+              {t(uiLang, "readerExportPageTxt")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              exportBookDocument(book, "txt");
+              showToast(t(uiLang, "bookTextExported"), "success");
+            }}
+            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
+          >
+            <Download className="w-5 h-5 text-[var(--ks-accent)]" />
+            <span className="text-sm font-medium">
+              {t(uiLang, "readerExportBookTxt")}
+            </span>
+          </button>
         </div>
       </BottomSheet>
 
@@ -1603,7 +1710,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
               </span>
               <span>
                 {t(uiLang, "ocrDebugConfidence")}:{" "}
-                {Math.round(currentPage.ocrDiagnostics.meanConfidence)}%
+                {Math.round(
+                  currentPage.ocrDiagnostics.meanConfidence <= 1
+                    ? currentPage.ocrDiagnostics.meanConfidence * 100
+                    : currentPage.ocrDiagnostics.meanConfidence
+                )}
+                %
               </span>
             </div>
           )}
@@ -1679,7 +1791,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                       {t(uiLang, "ocrDebugConfidence")}:{" "}
                     </span>
                     <span className="font-mono-tabular font-semibold">
-                      {Math.round(diag.meanConfidence)}% ({t(uiLang, "ocrDebugScore")}: {diag.qualityScore})
+                      {Math.round(diag.meanConfidence <= 1 ? diag.meanConfidence * 100 : diag.meanConfidence)}% ({t(uiLang, "ocrDebugScore")}: {diag.qualityScore})
                     </span>
                   </div>
                   <div>
@@ -1708,6 +1820,30 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                       {diag.pageWidthPx || "?"}×{diag.pageHeightPx || "?"}
                     </span>
                   </div>
+                  {(diag.layoutMode ||
+                    diag.footnoteDetected ||
+                    (diag.arabicRegionCount ?? 0) > 0 ||
+                    (diag.postCorrectionsApplied ?? 0) > 0) && (
+                    <div className="col-span-2">
+                      <span className="text-[var(--ks-text-muted)]">
+                        {t(uiLang, "ocrDebugLayout")}:{" "}
+                      </span>
+                      <span className="font-mono-tabular font-semibold">
+                        {diag.layoutMode === "two_column"
+                          ? t(uiLang, "ocrLayoutTwoColumn")
+                          : diag.layoutMode === "mixed_script_regions"
+                            ? t(uiLang, "ocrLayoutMixedRegions")
+                            : t(uiLang, "ocrLayoutSingleColumn")}
+                        {diag.arabicRegionCount
+                          ? ` · ${diag.arabicRegionCount} Arabic`
+                          : ""}
+                        {diag.footnoteDetected ? " · Footnote" : ""}
+                        {diag.postCorrectionsApplied
+                          ? ` · ${diag.postCorrectionsApplied} fixes`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {lowConfidenceWordSet.size > 0 && (

@@ -485,9 +485,12 @@ export const LibraryScreen: React.FC = () => {
                         {!isMissingLink && book.previewStatus === "error" && (
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               triggerHaptic("selection");
-                              void retryBookPreview(book.id);
+                              const ok = await retryBookPreview(book.id);
+                              if (!ok && book.sourceType === "pdf") {
+                                await relinkBookFile(book.id);
+                              }
                             }}
                             className="min-h-[34px] px-2 py-1 rounded-lg bg-[var(--ks-danger-soft)] text-[var(--ks-danger)] text-[11px] font-semibold flex items-center gap-1 text-start"
                           >
@@ -583,9 +586,12 @@ export const LibraryScreen: React.FC = () => {
                           ) : book.previewStatus === "error" ? (
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 triggerHaptic("selection");
-                                void retryBookPreview(book.id);
+                                const ok = await retryBookPreview(book.id);
+                                if (!ok && book.sourceType === "pdf") {
+                                  await relinkBookFile(book.id);
+                                }
                               }}
                               aria-label={t(uiLang, "retryPreviewBtn")}
                               className="min-h-[38px] px-2.5 rounded-xl bg-[var(--ks-danger-soft)] text-[var(--ks-danger)] text-[11px] font-semibold flex items-center gap-1 shrink-0"

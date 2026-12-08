@@ -392,6 +392,9 @@ export const VoicesDictionaryScreen: React.FC = () => {
                         <div className="text-xs text-[var(--ks-text-muted)]">
                           {voice.lang}
                           {voice.isLocal ? " · Offline" : ""}
+                          {typeof voice.quality === "number" && voice.quality >= 400
+                            ? " · HD"
+                            : ""}
                         </div>
                       </div>
                     </button>

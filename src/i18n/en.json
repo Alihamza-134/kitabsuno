@@ -354,5 +354,15 @@
   "ocrDebugRetainedLowConf": "Low-confidence words kept & underlined (never deleted)",
   "voiceInstallGuideTitle": "How to install high-quality offline Urdu / Arabic voices",
   "voiceInstallGuideBody": "Open Android Text-to-Speech settings -> Preferred engine -> Speech Services by Google -> Install voice data -> download Urdu (Pakistan) & Arabic.",
-  "voiceOpenSettingsBtn": "Open Android TTS Settings"
+  "voiceOpenSettingsBtn": "Open Android TTS Settings",
+  "readerExportBookTxt": "Export Book (.txt)",
+  "readerExportPageTxt": "Export Page (.txt)",
+  "pageTextExported": "Page {page} exported (.txt)",
+  "ocrDebugLayout": "Layout & Regions",
+  "ocrLayoutSingleColumn": "Single column",
+  "ocrLayoutTwoColumn": "Two-column RTL",
+  "ocrLayoutMixedRegions": "Mixed Urdu + Arabic regions",
+  "relinkFileBtn": "Relink File",
+  "readerOcrPdfMissing": "Original PDF file is missing locally — relink it to extract or read pages.",
+  "readerOcrPausedManual": "Auto OCR is paused for this page"
 }

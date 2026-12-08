@@ -40,34 +40,91 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
   );
 
   const handleExportTxt = async () => {
-    const lines: string[] = [];
-    for (const book of scopedBooks) {
-      const bms = book.bookmarks || [];
-      const notes = book.notes || [];
-      const hls = book.highlights || [];
-      if (bms.length === 0 && notes.length === 0 && hls.length === 0) continue;
+    const lines: string[] = [
+      `KitabSuno Notes & Highlights Export`,
+      `Exported: ${new Date().toISOString().slice(0, 10)}`,
+      "----------------------------------------",
+      "",
+    ];
+    let hasItems = false;
 
-      lines.push(`=== ${book.title} ===`, "");
-      if (bms.length > 0) {
-        lines.push(`Bookmarks: ${bms.join(", ")}`);
-      }
-      for (const n of notes) {
-        lines.push(
-          `[Note · p.${n.pageNumber}] ${n.text}${
-            n.excerpt ? ` (${n.excerpt})` : ""
-          }`
-        );
-      }
-      for (const h of hls) {
-        lines.push(`[Highlight (${h.color}) · p.${h.pageNumber}] ${h.text}`);
+    for (const book of scopedBooks) {
+      const bms = [...(book.bookmarks || [])].sort((a, b) => a - b);
+      const notes = [...(book.notes || [])].sort(
+        (a, b) => a.pageNumber - b.pageNumber
+      );
+      const hls = [...(book.highlights || [])].sort(
+        (a, b) => a.pageNumber - b.pageNumber
+      );
+      if (bms.length === 0 && notes.length === 0 && hls.length === 0) continue;
+      hasItems = true;
+
+      lines.push(`=== ${book.title} ===`);
+      if (book.author?.trim()) {
+        lines.push(`Author: ${book.author.trim()}`);
       }
       lines.push("");
+
+      if (bms.length > 0) {
+        lines.push("Bookmarks:");
+        for (const pNum of bms) {
+          const item = book.bookmarkItems?.find((bi) => bi.pageNumber === pNum);
+          const pageObj = book.pages.find((p) => p.pageNumber === pNum);
+          const ch = pageObj?.chapterTitle ? ` · ${pageObj.chapterTitle}` : "";
+          const snippet = (item?.excerpt || pageObj?.text || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 90);
+          lines.push(
+            `  - Page ${pNum}${ch}${snippet ? `: ${snippet}` : ""}`
+          );
+        }
+        lines.push("");
+      }
+
+      if (notes.length > 0) {
+        lines.push("Notes:");
+        for (const n of notes) {
+          const ch = book.pages.find((p) => p.pageNumber === n.pageNumber)
+            ?.chapterTitle;
+          lines.push(
+            `  - [p. ${n.pageNumber}${ch ? ` · ${ch}` : ""}] ${n.text.trim()}${
+              n.excerpt ? ` — "${n.excerpt.trim()}"` : ""
+            }`
+          );
+        }
+        lines.push("");
+      }
+
+      if (hls.length > 0) {
+        lines.push("Highlights:");
+        for (const h of hls) {
+          const ch = book.pages.find((p) => p.pageNumber === h.pageNumber)
+            ?.chapterTitle;
+          lines.push(
+            `  - [${h.color} · p. ${h.pageNumber}${ch ? ` · ${ch}` : ""}] ${h.text.trim()}`
+          );
+        }
+        lines.push("");
+      }
     }
-    const content = lines.join("\n") || "KitabSuno Notes Export (Empty)";
+
+    const content = hasItems
+      ? `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trim()}\n`
+      : "KitabSuno Notes Export (Empty)\n";
     const blob = new Blob(["\uFEFF", content], {
       type: "text/plain;charset=utf-8",
     });
-    await saveBlobAsFile("kitabsuno-notes.txt", blob);
+    const filename =
+      scopedBooks.length === 1 && bookId
+        ? `${
+            scopedBooks[0].title
+              .replace(/[\\/:*?"<>|]+/g, "")
+              .trim()
+              .slice(0, 48) || "kitabsuno"
+          }-notes.txt`
+        : "kitabsuno-notes.txt";
+    await saveBlobAsFile(filename, blob);
     showToast(t(uiLang, "bookTextExported"), "success");
   };
 

@@ -354,5 +354,15 @@
   "ocrDebugRetainedLowConf": "کم اعتماد والے الفاظ محفوظ رکھے گئے اور نشان زد ہیں",
   "voiceInstallGuideTitle": "اعلیٰ معیار کی آف لائن اردو / عربی آوازیں انسٹال کرنے کا طریقہ",
   "voiceInstallGuideBody": "اینڈرائیڈ ٹیکسٹ ٹو اسپیچ سیٹنگز -> Preferred engine -> Speech Services by Google -> Install voice data کھولیں اور اردو (پاکستان) اور عربی ڈاؤن لوڈ کریں۔",
-  "voiceOpenSettingsBtn": "اینڈرائیڈ TTS سیٹنگز کھولیں"
+  "voiceOpenSettingsBtn": "اینڈرائیڈ TTS سیٹنگز کھولیں",
+  "readerExportBookTxt": "پوری کتاب برآمد کریں (.txt)",
+  "readerExportPageTxt": "موجودہ صفحہ برآمد کریں (.txt)",
+  "pageTextExported": "صفحہ {page} (.txt) برآمد ہو گیا",
+  "ocrDebugLayout": "صفحے کی ساخت",
+  "ocrLayoutSingleColumn": "یک کالم",
+  "ocrLayoutTwoColumn": "دو کالم دائیں سے بائیں",
+  "ocrLayoutMixedRegions": "مخلوط اردو و عربی حصے",
+  "relinkFileBtn": "فائل دوبارہ منسلک کریں",
+  "readerOcrPdfMissing": "اصل PDF فائل مقامی طور پر دستیاب نہیں — صفحات پڑھنے کے لیے فائل دوبارہ منسلک کریں۔",
+  "readerOcrPausedManual": "اس صفحے کے لیے خودکار OCR روکا ہوا ہے"
 }

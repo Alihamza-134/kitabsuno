@@ -592,6 +592,8 @@ public class MainActivity extends BridgeActivity {
                         if (rDiff != 0) return rDiff;
                         int localDiff = Boolean.compare(a.isNetworkConnectionRequired(), b.isNetworkConnectionRequired());
                         if (localDiff != 0) return localDiff;
+                        int qualDiff = Integer.compare(b.getQuality(), a.getQuality());
+                        if (qualDiff != 0) return qualDiff;
                         return a.getName().compareToIgnoreCase(b.getName());
                     }
                 });
@@ -606,6 +608,7 @@ public class MainActivity extends BridgeActivity {
                     item.put("name", v.getName());
                     item.put("lang", v.getLocale().toLanguageTag());
                     item.put("isLocal", !v.isNetworkConnectionRequired());
+                    item.put("quality", v.getQuality());
                     item.put("engine", engine != null ? engine : "");
                     out.put(item);
                 }

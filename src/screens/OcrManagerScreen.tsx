@@ -627,7 +627,7 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                           {t(uiLang, "ocrDebugConfidence")}:{" "}
                         </span>
                         <span className="font-mono-tabular font-semibold">
-                          {Math.round(diag.meanConfidence)}%
+                          {Math.round(diag.meanConfidence <= 1 ? diag.meanConfidence * 100 : diag.meanConfidence)}%
                         </span>
                       </div>
                       <div>
@@ -669,6 +669,30 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                           {diag.workerSlots ? ` · ${diag.workerSlots}w` : ""}
                         </span>
                       </div>
+                      {(diag.layoutMode ||
+                        diag.footnoteDetected ||
+                        (diag.arabicRegionCount ?? 0) > 0 ||
+                        (diag.postCorrectionsApplied ?? 0) > 0) && (
+                        <div className="col-span-2">
+                          <span className="text-[var(--ks-text-muted)]">
+                            {t(uiLang, "ocrDebugLayout")}:{" "}
+                          </span>
+                          <span className="font-mono-tabular font-semibold">
+                            {diag.layoutMode === "two_column"
+                              ? t(uiLang, "ocrLayoutTwoColumn")
+                              : diag.layoutMode === "mixed_script_regions"
+                                ? t(uiLang, "ocrLayoutMixedRegions")
+                                : t(uiLang, "ocrLayoutSingleColumn")}
+                            {diag.arabicRegionCount
+                              ? ` · ${diag.arabicRegionCount} Arabic`
+                              : ""}
+                            {diag.footnoteDetected ? " · Footnote" : ""}
+                            {diag.postCorrectionsApplied
+                              ? ` · ${diag.postCorrectionsApplied} fixes`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--ks-border)]">
@@ -774,7 +798,7 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                             </span>
                             <span className="shrink-0">
                               score {att.qualityScore} · conf{" "}
-                              {Math.round(att.meanConfidence)}%
+                              {Math.round(att.meanConfidence <= 1 ? att.meanConfidence * 100 : att.meanConfidence)}%
                             </span>
                           </div>
                         ))}

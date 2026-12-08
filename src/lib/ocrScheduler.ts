@@ -25,7 +25,6 @@ import {
 import {
   detectLanguage,
   isLikelyOcrGibberish,
-  isSparseOrWatermarkText,
   joinBrokenLines,
 } from "./textProcessor";
 
@@ -173,7 +172,18 @@ export class PdfOcrScheduler {
 
   public syncBookPages(pages: BookPage[], updatedBook?: Book): void {
     if (updatedBook) {
+      const sourceChanged =
+        updatedBook.sourceUri !== this.book.sourceUri ||
+        updatedBook.hasFolderOriginal !== this.book.hasFolderOriginal ||
+        (updatedBook.sourceUriAccess !== "missing" &&
+          this.book.sourceUriAccess === "missing");
       this.book = updatedBook;
+      this.originalExt = updatedBook.originalExt || this.originalExt;
+      if (sourceChanged && this.managedPdf) {
+        void this.managedPdf.destroy().catch(() => {});
+        this.managedPdf = null;
+        this.managedPdfPromise = null;
+      }
     }
     const incomingByNum = new Map(pages.map((p) => [p.pageNumber, p]));
     this.pages = this.pages.map((existing) => {
@@ -188,6 +198,13 @@ export class PdfOcrScheduler {
       }
       if (
         !existing.userEdited &&
+        existing.ocrStatus === "error" &&
+        inc.ocrStatus === "pending"
+      ) {
+        return inc;
+      }
+      if (
+        !existing.userEdited &&
         existing.ocrStatus === "pending" &&
         inc.isScanned === false &&
         inc.text.trim().length > 0
@@ -197,6 +214,36 @@ export class PdfOcrScheduler {
       return existing;
     });
     this.emitStatus();
+  }
+
+  public resetPdfSource(updatedBook?: Book): void {
+    if (this.disposed) return;
+    if (updatedBook) {
+      this.book = updatedBook;
+      this.originalExt = updatedBook.originalExt || this.originalExt;
+    }
+    if (this.managedPdf) {
+      void this.managedPdf.destroy().catch(() => {});
+      this.managedPdf = null;
+    }
+    this.managedPdfPromise = null;
+    this.errorMessage = undefined;
+    this.paused = false;
+    this.cancelled = false;
+    this.pages = this.pages.map((p) =>
+      p.isScanned && p.ocrStatus === "error"
+        ? { ...p, ocrStatus: "pending" as const }
+        : p
+    );
+    if (updatedBook) {
+      this.syncBookPages(updatedBook.pages, updatedBook);
+    } else {
+      this.emitStatus();
+    }
+    this.rebuildPriorityQueue(this.currentAnchorPage);
+    if (this.autoOcr && this.getPendingPageNumbers().length > 0) {
+      this.ensureWorkersRunning();
+    }
   }
 
   public pause(): void {
@@ -495,9 +542,24 @@ export class PdfOcrScheduler {
             if (!renderedUrl) {
               const pdf = await this.getPdfDocument();
               if (!pdf) {
-                this.errorMessage =
+                const msg =
                   "Original PDF file is unavailable or its link expired.";
+                this.paused = true;
+                this.errorMessage = msg;
+                const errPage: BookPage = { ...targetPage, ocrStatus: "error" };
                 this.updatePageInMemory(pageNum, { ocrStatus: "error" });
+                this.activeJobs.delete(pageNum);
+                this.preemptedPages.delete(pageNum);
+                if (this.callbacks.onPageUpdated) {
+                  this.callbacks.onPageUpdated(errPage, this.currentPrimaryLang);
+                } else {
+                  this.callbacks.onPagesUpdated?.(
+                    this.pages,
+                    this.currentPrimaryLang
+                  );
+                }
+                this.callbacks.onError?.(this.bookId, pageNum, msg);
+                this.emitStatus();
                 break;
               }
               const pdfPage = await pdf.getPage(pageNum);
@@ -561,8 +623,7 @@ export class PdfOcrScheduler {
           const isUnreadable =
             result.ocrStatus === "low_quality" ||
             !cleanedText ||
-            isLikelyOcrGibberish(cleanedText) ||
-            isSparseOrWatermarkText(cleanedText);
+            isLikelyOcrGibberish(cleanedText);
 
           const finalStatus: BookPage["ocrStatus"] = isUnreadable
             ? "low_quality"
@@ -586,7 +647,7 @@ export class PdfOcrScheduler {
             ocrNotes,
             ocrConfidence: result.confidence,
             ocrEngine: result.engine || "tesseract-wasm-v7",
-            ocrVersion: 5,
+            ocrVersion: 6,
             ocrDiagnostics: result.diagnostics,
             ocrWordBoxes: result.wordBoxes,
             userEdited: false,
@@ -645,11 +706,20 @@ export class PdfOcrScheduler {
                   : "Not enough free storage space to save OCR results.";
               break;
             }
+            const errPage: BookPage = { ...targetPage, ocrStatus: "error" };
             this.updatePageInMemory(pageNum, { ocrStatus: "error" });
             this.errorMessage =
               err instanceof Error
                 ? err.message
                 : "On-device OCR could not read this page.";
+            if (this.callbacks.onPageUpdated) {
+              this.callbacks.onPageUpdated(errPage, this.currentPrimaryLang);
+            } else {
+              this.callbacks.onPagesUpdated?.(
+                this.pages,
+                this.currentPrimaryLang
+              );
+            }
             this.callbacks.onError?.(this.bookId, pageNum, this.errorMessage);
           }
         } finally {

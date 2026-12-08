@@ -77,7 +77,10 @@ import {
   eraseLibraryFolderContents,
   executeTransactionalBookDelete,
   findRelinkMatch,
+  getOriginalBookInfoFromFolder,
   hasPersistentStorageDriver,
+  inferOriginalExtension,
+  isNativeAndroidPlatform,
   loadPendingDeletesLocal,
   pickBookFilesNative,
   pickSingleBookFileNative,
@@ -94,6 +97,7 @@ import {
   syncFullBookToFolder,
   syncLibraryManifestToFolder,
   unregisterBookUriNative,
+  writeOriginalBookFileToFolder,
   type TransactionalDeleteDeps,
 } from "../lib/folderStorage";
 
@@ -158,6 +162,7 @@ interface AppStoreState {
     wordIndex: number;
   } | null;
   ocrStatuses: Record<string, OcrSchedulerStatus>;
+  bookSourceVersions: Record<string, number>;
   legalRoute: "privacy" | "terms" | null;
   importErrorLogs: ImportErrorLogEntry[];
 
@@ -322,6 +327,42 @@ function isImageFile(file: File): boolean {
     file.type.startsWith("image/") ||
     ["png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif"].includes(ext)
   );
+}
+
+function pickSingleBookFileWeb(accept = ".pdf,application/pdf"): Promise<File | null> {
+  if (typeof document === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.style.position = "fixed";
+    input.style.left = "-9999px";
+    input.style.opacity = "0";
+    let settled = false;
+    const finish = (file: File | null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("focus", onFocusBack, true);
+      input.remove();
+      resolve(file);
+    };
+    const onFocusBack = () => {
+      window.setTimeout(() => {
+        if (!settled && (!input.files || input.files.length === 0)) {
+          finish(null);
+        }
+      }, 450);
+    };
+    input.addEventListener("change", () => {
+      finish(input.files?.[0] ?? null);
+    });
+    input.addEventListener("cancel", () => {
+      finish(null);
+    });
+    document.body.appendChild(input);
+    window.addEventListener("focus", onFocusBack, true);
+    input.click();
+  });
 }
 
 function buildSentencesForPage(
@@ -716,7 +757,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
         const hasStoredPdfBlob = false;
 
-        // Optional shared-intent cache copy ONLY when temporary AND user explicitly opted in (OFF by default)
+        // Optional shared-intent cache copy ONLY when temporary AND user explicitly opted in (OFF by default),
+        // OR browser <input type="file"> import (no content:// URI exists on web/PWA, so copy into OPFS/VFS so reloads keep the PDF)
         let sourceUriAccess = current.sourceUriAccess;
         let hasFolderOriginal = Boolean(current.hasFolderOriginal);
         let shareCopyBlob: Blob | undefined;
@@ -733,6 +775,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           }
         }
 
+        const shouldPersistWebOriginal =
+          !current.sourceUri &&
+          Boolean(options?.sessionFile) &&
+          current.sourceType !== "image";
+        const persistentOriginalBlob =
+          shareCopyBlob ||
+          (shouldPersistWebOriginal ? options?.sessionFile : undefined);
+
         current = {
           ...current,
           fingerprint: fp,
@@ -747,15 +797,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           books: prev.books.map((b) => (b.id === current.id ? current : b)),
         }));
 
+        if (!hasPersistentStorageDriver()) {
+          await ensurePersistentLibraryInitialized().catch(() => null);
+        }
+
         if (hasPersistentStorageDriver()) {
           const syncedOrig = await syncFullBookToFolder(current, {
-            sourceFile: shareCopyBlob,
-            copyOriginal: Boolean(shareCopyBlob),
+            sourceFile: persistentOriginalBlob,
+            copyOriginal: Boolean(persistentOriginalBlob),
           }).catch(() => false);
           if (syncedOrig) {
             hasFolderOriginal = true;
             current = { ...current, hasFolderOriginal };
             await saveBook(current).catch(() => {});
+            set((prev) => ({
+              books: prev.books.map((b) =>
+                b.id === current.id ? { ...b, hasFolderOriginal: true } : b
+              ),
+              bookSourceVersions: {
+                ...prev.bookSourceVersions,
+                [current.id]: (prev.bookSourceVersions[current.id] || 0) + 1,
+              },
+            }));
           }
           await syncLibraryManifestToFolder(get().books, get().settings).catch(
             () => {}
@@ -783,7 +846,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               const mergedPages = live.pages.map((existingPg, idx) => {
                 const freshPg = inspectedPages[idx];
                 if (!freshPg) return existingPg;
-                if (existingPg.userEdited || existingPg.ocrStatus === "done") {
+                if (
+                  existingPg.userEdited ||
+                  existingPg.ocrStatus === "done" ||
+                  existingPg.ocrStatus === "low_quality" ||
+                  existingPg.ocrStatus === "processing" ||
+                  (existingPg.ocrStatus === "error" && freshPg.isScanned)
+                ) {
                   return existingPg;
                 }
                 return freshPg;
@@ -808,7 +877,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               const mergedPages = live.pages.map((existingPg, idx) => {
                 const freshPg = inspectedPages[idx];
                 if (!freshPg) return existingPg;
-                if (existingPg.userEdited || existingPg.ocrStatus === "done") {
+                if (
+                  existingPg.userEdited ||
+                  existingPg.ocrStatus === "done" ||
+                  existingPg.ocrStatus === "low_quality" ||
+                  existingPg.ocrStatus === "processing" ||
+                  (existingPg.ocrStatus === "error" && freshPg.isScanned)
+                ) {
                   return existingPg;
                 }
                 return freshPg;
@@ -906,6 +981,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
     pendingTtsRequest: null,
     ocrStatuses: {},
+    bookSourceVersions: {},
     legalRoute: (() => {
       if (typeof window === "undefined") return null;
       const p = window.location.pathname.replace(/\/+$/, "");
@@ -978,26 +1054,45 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const refreshedBooks = [...get().books];
           for (let i = 0; i < refreshedBooks.length; i++) {
             const b = refreshedBooks[i];
-            if (!b.sourceUri || b.sourceUriAccess === "cache-copy") continue;
-            const status = await checkExternalUriStatusNative(b.sourceUri);
-            const nextAccess: Book["sourceUriAccess"] = status.readable
-              ? status.persisted
-                ? "persisted"
-                : "temporary"
-              : "missing";
-            if (
-              status.exists === false ||
-              !status.readable ||
-              nextAccess !== b.sourceUriAccess
+            if (b.sourceUri && b.sourceUriAccess !== "cache-copy") {
+              const status = await checkExternalUriStatusNative(b.sourceUri);
+              const nextAccess: Book["sourceUriAccess"] = status.readable
+                ? status.persisted
+                  ? "persisted"
+                  : "temporary"
+                : "missing";
+              if (
+                status.exists === false ||
+                !status.readable ||
+                nextAccess !== b.sourceUriAccess
+              ) {
+                if (status.readable || b.sourceUriAccess !== "missing") {
+                  const updated: Book = {
+                    ...b,
+                    sourceUriAccess: nextAccess,
+                    sourceUriPersisted: status.readable
+                      ? status.persisted
+                      : false,
+                  };
+                  refreshedBooks[i] = updated;
+                  changedAny = true;
+                  await saveBook(updated).catch(() => {});
+                  await syncBookMetaToFolder(updated).catch(() => {});
+                }
+              }
+            } else if (
+              !isNativeAndroidPlatform() &&
+              !b.sourceUri &&
+              b.sourceType === "pdf" &&
+              !b.hasFolderOriginal &&
+              hasPersistentStorageDriver()
             ) {
-              if (status.readable || b.sourceUriAccess !== "missing") {
-                const updated: Book = {
-                  ...b,
-                  sourceUriAccess: nextAccess,
-                  sourceUriPersisted: status.readable
-                    ? status.persisted
-                    : false,
-                };
+              const origInfo = await getOriginalBookInfoFromFolder(
+                b.id,
+                inferOriginalExtension(b)
+              ).catch(() => ({ exists: false, size: 0, path: "" }));
+              if (origInfo.exists && origInfo.size > 0) {
+                const updated: Book = { ...b, hasFolderOriginal: true };
                 refreshedBooks[i] = updated;
                 changedAny = true;
                 await saveBook(updated).catch(() => {});
@@ -1292,6 +1387,117 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const target = get().books.find((b) => b.id === bookId);
       if (!target) return false;
       try {
+        if (!isNativeAndroidPlatform()) {
+          const accept =
+            target.sourceType === "pdf"
+              ? ".pdf,application/pdf"
+              : ".pdf,.docx,.epub,.txt";
+          const chosenFile = await pickSingleBookFileWeb(accept);
+          if (!chosenFile) return false;
+
+          const fp = await computeContentHash(chosenFile).catch(() => undefined);
+          const match = await findRelinkMatch(target, [
+            {
+              uri: chosenFile.name,
+              name: chosenFile.name,
+              size: chosenFile.size,
+              lastModified: chosenFile.lastModified,
+              fingerprint: fp,
+            },
+          ]);
+
+          if (
+            !match &&
+            target.fileSizeBytes &&
+            chosenFile.size > 0 &&
+            Math.abs(target.fileSizeBytes - chosenFile.size) > 4096
+          ) {
+            get().showToast(
+              t(get().settings.uiLanguage, "relinkMismatchWarning", {
+                title: target.title,
+              }),
+              "error"
+            );
+            return false;
+          }
+
+          registerSessionFileBlob(bookId, chosenFile);
+          if (!hasPersistentStorageDriver()) {
+            await ensurePersistentLibraryInitialized().catch(() => null);
+          }
+          const ext = inferOriginalExtension(target);
+          const writeRes = hasPersistentStorageDriver()
+            ? await writeOriginalBookFileToFolder(bookId, ext, {
+                file: chosenFile,
+                mimeType: chosenFile.type || "application/pdf",
+              }).catch(() => ({ ok: false, bytes: 0 }))
+            : { ok: false, bytes: 0 };
+
+          const healedPages = target.pages.map((p) =>
+            p.isScanned && p.ocrStatus === "error"
+              ? { ...p, ocrStatus: "pending" as const }
+              : p
+          );
+
+          const updated: Book = {
+            ...target,
+            pages: healedPages,
+            sourceUri: undefined,
+            sourceUriPersisted: undefined,
+            sourceUriAccess: undefined,
+            hasFolderOriginal: writeRes.ok || Boolean(target.hasFolderOriginal),
+            lastModified: chosenFile.lastModified || target.lastModified,
+            fileSizeBytes: chosenFile.size || target.fileSizeBytes,
+            fingerprint: fp || match?.fingerprint || target.fingerprint,
+            contentHash: fp || target.contentHash,
+            previewStatus: "ready",
+            previewError: undefined,
+            updatedAt: Date.now(),
+          };
+          await saveBook(updated);
+          const nextBooks = get().books.map((b) => (b.id === bookId ? updated : b));
+          set((prev) => ({
+            books: nextBooks,
+            bookSourceVersions: {
+              ...prev.bookSourceVersions,
+              [bookId]: (prev.bookSourceVersions[bookId] || 0) + 1,
+            },
+          }));
+          if (hasPersistentStorageDriver()) {
+            await syncBookMetaToFolder(updated).catch(() => {});
+            await syncLibraryManifestToFolder(nextBooks, get().settings).catch(
+              () => {}
+            );
+          }
+
+          const existingSched = ocrSchedulers.get(bookId);
+          if (existingSched) {
+            existingSched.resetPdfSource(updated);
+          } else if (
+            updated.sourceType === "pdf" &&
+            get().settings.autoOcr &&
+            updated.pages.some(
+              (p) =>
+                p.isScanned &&
+                p.ocrStatus !== "done" &&
+                p.ocrStatus !== "low_quality"
+            )
+          ) {
+            get().ensureOcrScheduler(
+              bookId,
+              (updated.lastRead?.pageIndex ?? 0) + 1
+            );
+          }
+
+          get().showToast(
+            t(get().settings.uiLanguage, "relinkSuccessSingle", {
+              title: updated.title,
+            }),
+            "success"
+          );
+          return true;
+        }
+
         const picked = await pickSingleBookFileNative();
         if (picked.cancelled || !picked.file) {
           return false;
@@ -1333,8 +1539,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           () => null
         );
 
+        const healedPages = target.pages.map((p) =>
+          p.isScanned && p.ocrStatus === "error"
+            ? { ...p, ocrStatus: "pending" as const }
+            : p
+        );
+
         const updated: Book = {
           ...target,
+          pages: healedPages,
           sourceUri: chosen.uri,
           sourceUriPersisted: status ? status.persisted : chosen.persisted ?? true,
           sourceUriAccess: status?.persisted === false ? "temporary" : "persisted",
@@ -1347,11 +1560,37 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
         await saveBook(updated);
         const nextBooks = get().books.map((b) => (b.id === bookId ? updated : b));
-        set({ books: nextBooks });
+        set((prev) => ({
+          books: nextBooks,
+          bookSourceVersions: {
+            ...prev.bookSourceVersions,
+            [bookId]: (prev.bookSourceVersions[bookId] || 0) + 1,
+          },
+        }));
         await syncBookMetaToFolder(updated).catch(() => {});
         await syncLibraryManifestToFolder(nextBooks, get().settings).catch(
           () => {}
         );
+
+        const existingSched = ocrSchedulers.get(bookId);
+        if (existingSched) {
+          existingSched.resetPdfSource(updated);
+        } else if (
+          updated.sourceType === "pdf" &&
+          get().settings.autoOcr &&
+          updated.pages.some(
+            (p) =>
+              p.isScanned &&
+              p.ocrStatus !== "done" &&
+              p.ocrStatus !== "low_quality"
+          )
+        ) {
+          get().ensureOcrScheduler(
+            bookId,
+            (updated.lastRead?.pageIndex ?? 0) + 1
+          );
+        }
+
         get().showToast(
           t(get().settings.uiLanguage, "relinkSuccessSingle", {
             title: updated.title,
@@ -1409,6 +1648,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             previewError: undefined,
             updatedAt: Date.now(),
           });
+          set((prev) => ({
+            bookSourceVersions: {
+              ...prev.bookSourceVersions,
+              [bookId]: (prev.bookSourceVersions[bookId] || 0) + 1,
+            },
+          }));
           return true;
         } finally {
           p1.cleanup();
@@ -2873,6 +3118,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         undoDeleteToast: null,
         deletePrompt: null,
         ocrStatuses: {},
+        bookSourceVersions: {},
         subScreen: null,
         subScreenStack: [],
         activeTab: "library",

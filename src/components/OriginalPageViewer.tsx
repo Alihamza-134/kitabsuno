@@ -43,6 +43,8 @@ export interface OriginalPageViewerProps {
   sourceUri?: string;
   sourceUriAccess?: SourceUriAccess;
   hasFolderOriginal?: boolean;
+  fileSizeBytes?: number;
+  sourceVersion?: number;
   originalExt?: string;
   pageNumber: number;
   isScanned?: boolean;
@@ -70,6 +72,8 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
   sourceUri,
   sourceUriAccess,
   hasFolderOriginal,
+  fileSizeBytes,
+  sourceVersion,
   originalExt,
   pageNumber,
   isScanned,
@@ -91,6 +95,7 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
+  const loadedSourceVersionRef = useRef<number | undefined>(sourceVersion);
   const paintedPageKeyRef = useRef<string>("");
   const lastImageSrcRef = useRef<string | null>(null);
   const renderSeqRef = useRef(0);
@@ -241,14 +246,27 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
           // Ensure text overlay boxes exist if native PDF
           if (!isScanned) {
             try {
-              if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
+              if (
+                !managedPdfRef.current ||
+                loadedBookIdRef.current !== bookId ||
+                loadedSourceVersionRef.current !== sourceVersion
+              ) {
                 const loaded = await openPdfForBook(
-                  { id: bookId, sourceUri, sourceUriAccess, originalExt } as never,
+                  {
+                    id: bookId,
+                    sourceType,
+                    sourceUri,
+                    sourceUriAccess,
+                    hasFolderOriginal,
+                    fileSizeBytes,
+                    originalExt,
+                  } as never,
                   originalExt || "pdf"
                 );
                 if (loaded && !cancelled) {
                   managedPdfRef.current = loaded;
                   loadedBookIdRef.current = bookId;
+                  loadedSourceVersionRef.current = sourceVersion;
                 }
               }
               const pdf = managedPdfRef.current?.pdf;
@@ -309,14 +327,26 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
       let offscreen: HTMLCanvasElement | null = null;
 
       try {
-        if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
+        if (
+          !managedPdfRef.current ||
+          loadedBookIdRef.current !== bookId ||
+          loadedSourceVersionRef.current !== sourceVersion
+        ) {
           if (managedPdfRef.current) {
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
           const loaded = await withTimeout(
             openPdfForBook(
-              { id: bookId, sourceUri, sourceUriAccess, originalExt } as never,
+              {
+                id: bookId,
+                sourceType,
+                sourceUri,
+                sourceUriAccess,
+                hasFolderOriginal,
+                fileSizeBytes,
+                originalExt,
+              } as never,
               originalExt || "pdf"
             ),
             PDF_OPEN_TIMEOUT_MS,
@@ -340,6 +370,7 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
           }
           managedPdfRef.current = loaded;
           loadedBookIdRef.current = bookId;
+          loadedSourceVersionRef.current = sourceVersion;
         }
 
         const pdf = managedPdfRef.current?.pdf;
@@ -562,6 +593,8 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
     sourceUri,
     sourceUriAccess,
     hasFolderOriginal,
+    fileSizeBytes,
+    sourceVersion,
     originalExt,
     pageNumber,
     zoom,
@@ -595,10 +628,26 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
       void managedPdfRef.current.destroy().catch(() => {});
       managedPdfRef.current = null;
       loadedBookIdRef.current = null;
+      loadedSourceVersionRef.current = undefined;
     }
     setRetryNonce((n) => n + 1);
     if (pageNumber === 1) {
       void retryBookPreview(bookId);
+    }
+  };
+
+  const handleRelinkClick = async () => {
+    const ok = await relinkBookFile(bookId);
+    if (ok) {
+      paintedPageKeyRef.current = "";
+      setRenderError(null);
+      if (managedPdfRef.current) {
+        void managedPdfRef.current.destroy().catch(() => {});
+        managedPdfRef.current = null;
+        loadedBookIdRef.current = null;
+        loadedSourceVersionRef.current = undefined;
+      }
+      setRetryNonce((n) => n + 1);
     }
   };
 
@@ -698,14 +747,26 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
         ) : renderError ? (
           <div className="p-8 text-center space-y-3 bg-white">
             <p className="text-sm text-slate-600">{renderError}</p>
-            <button
-              type="button"
-              onClick={handleRetryClick}
-              className="min-h-[44px] px-4 rounded-xl bg-teal-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <RefreshCw className="w-4 h-4" />
-              <span>{t(uiLang, "retryPreviewBtn")}</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleRetryClick}
+                className="min-h-[44px] px-4 rounded-xl bg-teal-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>{t(uiLang, "retryPreviewBtn")}</span>
+              </button>
+              {sourceType !== "image" && (
+                <button
+                  type="button"
+                  onClick={() => void handleRelinkClick()}
+                  className="min-h-[44px] px-4 rounded-xl border border-teal-700/40 bg-teal-50 text-teal-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Link2 className="w-4 h-4" />
+                  <span>{t(uiLang, "relinkFileBtn")}</span>
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="relative inline-block min-w-full bg-white">

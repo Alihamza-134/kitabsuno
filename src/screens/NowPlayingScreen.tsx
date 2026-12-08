@@ -237,13 +237,10 @@ export const NowPlayingScreen: React.FC = () => {
             onClick={() => {
               triggerHaptic("medium");
               if (playback.activeBookId !== activeBook.id) {
-                openBookInReader(activeBook.id, pageNum);
-                playSentenceAt(
-                  activeBook.id,
-                  pageNum,
-                  activeBook.lastRead?.sentenceIndex ?? 0,
-                  0
-                );
+                goToReaderPage(activeBook.id, pageNum, {
+                  autoPlay: true,
+                  sentenceIndex: activeBook.lastRead?.sentenceIndex ?? 0,
+                });
               } else {
                 togglePlayPause();
               }

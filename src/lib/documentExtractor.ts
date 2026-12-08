@@ -26,7 +26,10 @@ import type {
   OcrLanguageOverride,
 } from "../types/book";
 import {
+  applySafeEnglishOcrPostCorrections,
+  applySafeRtlOcrPostCorrections,
   cleanPdfExtractedText,
+  decodeTextFileBytes,
   detectLanguage,
   hasUrlOrDomain,
   isLikelyOcrGibberish,
@@ -34,6 +37,7 @@ import {
   joinBrokenLines,
   normalizeArabicPresentationForms,
   normalizeArabicUrduVariants,
+  parseTxtToStructuredPages,
   repairReversedRtlLine,
   sanitizeRtlOcrText,
   sanitizeRtlOcrTextWithReport,
@@ -73,7 +77,9 @@ import {
   mapProcessedBboxToNormalizedPage,
   PURE_ARABIC_GLYPH_RE,
   reconcileTwoPassParagraphs,
+  scoreTesseractCandidate,
   scoreWordLanguageAlignment,
+  spliceRegionBlocksIntoCandidate,
   STRICT_URDU_GLYPH_RE,
   type BboxCoordTransform,
   type FontMetricProfile,
@@ -391,9 +397,9 @@ async function preprocessDataUrlForTesseract(
       const canvas = document.createElement("canvas");
       try {
         const maxAxis = Math.max(img.width, img.height);
-        // Upscale low-res scans cleanly up to ~3.6-4x (~2550px vertical) so Nastaliq nuqtas & hairlines survive
-        const targetMinAxis = metricProfile === "nastaliq" ? 2550 : 2300;
-        const maxScale = metricProfile === "nastaliq" ? 3.8 : 3.2;
+        // Upscale low-res scans cleanly up to ~4x (~2800px vertical) so Nastaliq nuqtas & hairlines survive
+        const targetMinAxis = metricProfile === "nastaliq" ? 2800 : 2400;
+        const maxScale = metricProfile === "nastaliq" ? 4.0 : 3.4;
         const scale =
           maxAxis < targetMinAxis
             ? Math.min(maxScale, targetMinAxis / Math.max(1, maxAxis))
@@ -489,19 +495,32 @@ async function preprocessDataUrlForTesseract(
   });
 }
 
+interface CroppedLineStrip {
+  dataUrl: string;
+  y0: number;
+  y1: number;
+  cropX0: number;
+  cropW: number;
+  stripScale: number;
+  padX: number;
+  padY: number;
+}
+
 async function cropLineImagesFromDataUrl(
   preparedDataUrl: string,
-  lineBands: Array<{ y0: number; y1: number }>,
+  lineBands: Array<{ y0: number; y1: number; x0?: number; x1?: number }>,
   imgWidth: number,
-  imgHeight: number
-): Promise<Array<{ dataUrl: string; y0: number; y1: number }>> {
+  imgHeight: number,
+  allBands: Array<{ y0: number; y1: number; x0?: number; x1?: number }> = lineBands
+): Promise<CroppedLineStrip[]> {
   if (typeof document === "undefined" || lineBands.length === 0) return [];
+  const sortedAll = [...allBands].sort((a, b) => a.y0 - b.y0);
+  const maxSingleLineH = Math.max(260, Math.round(imgHeight * 0.14));
   return await new Promise((resolve) => {
     const img = new Image();
     img.onerror = () => resolve([]);
     img.onload = () => {
-      const crops: Array<{ dataUrl: string; y0: number; y1: number }> = [];
-      const padY = 6;
+      const crops: CroppedLineStrip[] = [];
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d");
       if (!ctx) {
@@ -509,19 +528,49 @@ async function cropLineImagesFromDataUrl(
         return;
       }
       try {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         for (const band of lineBands.slice(0, 160)) {
-          const y0 = Math.max(0, band.y0 - padY);
-          const y1 = Math.min(imgHeight, band.y1 + padY);
+          if (band.y1 - band.y0 + 1 > maxSingleLineH) continue;
+          // Clamp vertical padding to half the clear whitespace gap above/below so adjacent Nastaliq lines never collide
+          let prevEnd = -1;
+          let nextStart = imgHeight;
+          for (const other of sortedAll) {
+            if (other.y1 < band.y0 && other.y1 > prevEnd) prevEnd = other.y1;
+            if (other.y0 > band.y1 && other.y0 < nextStart) nextStart = other.y0;
+          }
+          const padTop = Math.max(2, Math.min(12, prevEnd >= 0 ? Math.floor((band.y0 - prevEnd) * 0.45) : 12));
+          const padBot = Math.max(2, Math.min(12, nextStart < imgHeight ? Math.floor((nextStart - band.y1) * 0.45) : 12));
+          const y0 = Math.max(0, band.y0 - padTop);
+          const y1 = Math.min(imgHeight, band.y1 + padBot);
           const h = Math.max(12, y1 - y0);
-          canvas.width = imgWidth;
-          canvas.height = h + 16;
+          const hasTightX =
+            typeof band.x0 === "number" &&
+            typeof band.x1 === "number" &&
+            band.x1 - band.x0 >= 16;
+          const cropX0 = hasTightX ? Math.max(0, Math.floor((band.x0 as number) - 24)) : 0;
+          const cropX1 = hasTightX ? Math.min(imgWidth, Math.ceil((band.x1 as number) + 24)) : imgWidth;
+          const cropW = Math.max(16, cropX1 - cropX0);
+          // Upscale short strips to Tesseract LSTM's optimal ~96px line height
+          const stripScale = h < 96 ? Math.min(2.4, 96 / h) : 1;
+          const borderX = 20;
+          const borderY = 20;
+          const drawW = Math.max(16, Math.round(cropW * stripScale));
+          const drawH = Math.max(20, Math.round(h * stripScale));
+          canvas.width = drawW + borderX * 2;
+          canvas.height = drawH + borderY * 2;
           ctx.fillStyle = "#FFFFFF";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, y0, imgWidth, h, 0, 8, imgWidth, h);
+          ctx.drawImage(img, cropX0, y0, cropW, h, borderX, borderY, drawW, drawH);
           crops.push({
             dataUrl: canvas.toDataURL("image/png"),
             y0,
             y1,
+            cropX0,
+            cropW,
+            stripScale,
+            padX: borderX,
+            padY: borderY,
           });
         }
       } finally {
@@ -529,6 +578,70 @@ async function cropLineImagesFromDataUrl(
         canvas.height = 0;
       }
       resolve(crops);
+    };
+    img.src = preparedDataUrl;
+  });
+}
+
+async function cropRectFromPreparedDataUrl(
+  preparedDataUrl: string,
+  rect: { x0: number; y0: number; x1: number; y1: number },
+  padPx = 22
+): Promise<{
+  dataUrl: string;
+  cropX0: number;
+  cropY0: number;
+  cropW: number;
+  cropH: number;
+  canvasW: number;
+  canvasH: number;
+  padPx: number;
+} | null> {
+  if (typeof document === "undefined") return null;
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(null);
+    img.onload = () => {
+      const cropX0 = Math.max(0, Math.floor(rect.x0));
+      const cropY0 = Math.max(0, Math.floor(rect.y0));
+      const cropX1 = Math.min(img.width, Math.ceil(rect.x1));
+      const cropY1 = Math.min(img.height, Math.ceil(rect.y1));
+      const cropW = cropX1 - cropX0;
+      const cropH = cropY1 - cropY0;
+      if (cropW < 16 || cropH < 16) {
+        resolve(null);
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      const canvasW = cropW + padPx * 2;
+      const canvasH = cropH + padPx * 2;
+      canvas.width = canvasW;
+      canvas.height = canvasH;
+      try {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvasW, canvasH);
+        ctx.drawImage(img, cropX0, cropY0, cropW, cropH, padPx, padPx, cropW, cropH);
+        resolve({
+          dataUrl: canvas.toDataURL("image/png"),
+          cropX0,
+          cropY0,
+          cropW,
+          cropH,
+          canvasW,
+          canvasH,
+          padPx,
+        });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     };
     img.src = preparedDataUrl;
   });
@@ -642,7 +755,10 @@ export async function runOnDeviceTesseractOcr(
     };
 
     const initialPrepared = await getPrepared(
-      normalizedHint === "ar" || requestedEngine === "tesseract-arabic-naskh"
+      normalizedHint === "ar" ||
+        normalizedHint === "en" ||
+        requestedEngine === "tesseract-arabic-naskh" ||
+        requestedEngine === "tesseract-eng"
         ? "naskh"
         : "nastaliq",
       "soft_contrast"
@@ -764,6 +880,12 @@ export async function runOnDeviceTesseractOcr(
       const wordConfidences = blocks.flatMap((b) =>
         b.words.map((w) => w.confidence)
       );
+      const recognizedLines = Math.max(
+        blocks.reduce((s, b) => s + (b.lines?.length || 1), 0),
+        (paragraphs.join("\n") || cleanText || unfilteredRawText)
+          .split("\n")
+          .filter((l) => l.trim().length > 0).length
+      );
       const quality = scoreOcrQuality({
         text: paragraphs.join("\n\n") || cleanText || unfilteredRawText,
         wordConfidences,
@@ -771,6 +893,8 @@ export async function runOnDeviceTesseractOcr(
         expectedImageScript: pixelAnalysis.detectedImageScript,
         languageHint:
           languageHint && languageHint !== "auto" ? languageHint : undefined,
+        expectedLineBands: pixelAnalysis.lineBands.length,
+        recognizedLines,
       });
 
       attemptHistory.push({
@@ -814,113 +938,307 @@ export async function runOnDeviceTesseractOcr(
     );
     let pass2: PassResult | null = null;
 
+    const runPerLineCandidate = async (
+      bundle: TesseractLangBundle,
+      metricProfile: FontMetricProfile,
+      targetBands: Array<{ y0: number; y1: number }>,
+      tag = "tesseract-per-line"
+    ): Promise<PassResult | null> => {
+      if (targetBands.length === 0) return null;
+      const prepared = await getPrepared(metricProfile, "soft_contrast");
+      const lineCrops = await cropLineImagesFromDataUrl(
+        prepared.dataUrl,
+        targetBands,
+        prepared.width,
+        prepared.height,
+        prepared.analysis.lineBands
+      );
+      if (lineCrops.length === 0) return null;
+
+      const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+      const lineTexts: string[] = [];
+      const lineBlocks: OcrParagraphBlock[] = [];
+      const wordConfs: number[] = [];
+      let confSum = 0;
+      try {
+        try {
+          await slot.worker.setParameters({
+            preserve_interword_spaces: "1",
+            user_defined_dpi: "300",
+            tessedit_pageseg_mode: PSM.SINGLE_LINE,
+          });
+        } catch {
+          // Ignore optional param tuning error
+        }
+        for (const crop of lineCrops) {
+          assertNotAborted();
+          const { data } = await Promise.race([
+            withTimeout(
+              slot.worker.recognize(crop.dataUrl, undefined, { text: true, blocks: true }),
+              12_000,
+              `Tesseract per-line (${bundle})`
+            ),
+            jobPromiseGuard,
+          ]);
+          const rawLine = (data.text || "").trim();
+          const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
+          const cleanedLine = cleanTesseractOcrText(rawLine, bundle).join(" ").trim();
+          if (!cleanedLine) continue;
+          confSum += lineConf;
+          lineTexts.push(cleanedLine);
+
+          const extractedLineBlocks = extractParagraphBlocksFromPage(
+            data.blocks,
+            cleanedLine,
+            bundle,
+            Math.max(1, Math.round(crop.cropW * crop.stripScale) + crop.padX * 2),
+            Math.max(1, Math.round((crop.y1 - crop.y0) * crop.stripScale) + crop.padY * 2)
+          );
+          const cropWords = extractedLineBlocks.flatMap((b) => b.words);
+          const lineBox = mapProcessedBboxToNormalizedPage(
+            { x0: crop.cropX0, y0: crop.y0, x1: crop.cropX0 + crop.cropW, y1: crop.y1 },
+            prepared.width,
+            prepared.height,
+            prepared.coordTransform
+          );
+
+          const mappedWords: OcrWordBox[] =
+            cropWords.length > 0
+              ? cropWords.map((w) => {
+                  wordConfs.push(w.confidence);
+                  const stripW = Math.max(1, crop.cropW * crop.stripScale + crop.padX * 2);
+                  const stripH = Math.max(1, (crop.y1 - crop.y0) * crop.stripScale + crop.padY * 2);
+                  const pageX0 = Math.max(
+                    crop.cropX0,
+                    crop.cropX0 + (w.bbox.x0 * stripW - crop.padX) / crop.stripScale
+                  );
+                  const pageX1 = Math.min(
+                    crop.cropX0 + crop.cropW,
+                    Math.max(pageX0 + 2, crop.cropX0 + (w.bbox.x1 * stripW - crop.padX) / crop.stripScale)
+                  );
+                  const pageY0 = Math.max(crop.y0, crop.y0 + (w.bbox.y0 * stripH - crop.padY) / crop.stripScale);
+                  const pageY1 = Math.min(
+                    crop.y1,
+                    Math.max(pageY0 + 2, crop.y0 + (w.bbox.y1 * stripH - crop.padY) / crop.stripScale)
+                  );
+                  return {
+                    text: w.text,
+                    confidence: w.confidence,
+                    bbox: mapProcessedBboxToNormalizedPage(
+                      { x0: pageX0, y0: pageY0, x1: pageX1, y1: pageY1 },
+                      prepared.width,
+                      prepared.height,
+                      prepared.coordTransform
+                    ),
+                  };
+                })
+              : cleanedLine
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .map((w, wIdx, arr) => {
+                    wordConfs.push(lineConf);
+                    return {
+                      text: w,
+                      confidence: lineConf,
+                      bbox: {
+                        x0: lineBox.x0 + (wIdx / Math.max(1, arr.length)) * (lineBox.x1 - lineBox.x0),
+                        y0: lineBox.y0,
+                        x1: lineBox.x0 + ((wIdx + 1) / Math.max(1, arr.length)) * (lineBox.x1 - lineBox.x0),
+                        y1: lineBox.y1,
+                      },
+                    };
+                  });
+
+          lineBlocks.push({
+            text: cleanedLine,
+            confidence: lineConf,
+            bbox: lineBox,
+            words: mappedWords,
+            lines: [
+              {
+                text: cleanedLine,
+                confidence: lineConf,
+                bbox: lineBox,
+                words: mappedWords,
+              },
+            ],
+          });
+        }
+      } finally {
+        release();
+      }
+
+      const perLineJoined = lineTexts.join("\n");
+      const avgLineConf = lineTexts.length > 0 ? confSum / lineTexts.length : 0;
+      const perLineQuality = scoreOcrQuality({
+        text: perLineJoined,
+        wordConfidences: wordConfs,
+        pageConfidence: avgLineConf,
+        expectedImageScript: pixelAnalysis.detectedImageScript,
+        languageHint:
+          languageHint && languageHint !== "auto" ? languageHint : undefined,
+        expectedLineBands: pixelAnalysis.lineBands.length,
+        recognizedLines: lineBlocks.length,
+      });
+      attemptHistory.push({
+        engine: tag,
+        model: modelLabelForBundle(bundle),
+        language: bundle,
+        psm: Number(PSM.SINGLE_LINE),
+        qualityScore: perLineQuality.qualityScore,
+        meanConfidence: perLineQuality.meanConfidence,
+        dictionaryMatchRatio: perLineQuality.dictionaryMatchRatio,
+        scriptConsistency: perLineQuality.scriptConsistency,
+        charPlausibility: perLineQuality.charPlausibility,
+        passed: perLineQuality.passed,
+        failureReasons: perLineQuality.failureReasons,
+        preview: (lineTexts[0] || "").slice(0, 120),
+      });
+      return {
+        bundle,
+        metricProfile,
+        confidence: avgLineConf,
+        rawText: perLineJoined,
+        unfilteredRawText: perLineJoined,
+        paragraphs: lineTexts,
+        blocks: lineBlocks,
+        metrics: {
+          ...pass1.metrics,
+          lineCount: lineBlocks.length,
+          wordCount: wordConfs.length,
+          meanWordConfidence: avgLineConf,
+        },
+        quality: perLineQuality,
+        skippedLines: [],
+        psmUsed: Number(PSM.SINGLE_LINE),
+        enhanceMode: "soft_contrast",
+      };
+    };
+
+    const runRegionOcrPass = async (
+      prepared: {
+        dataUrl: string;
+        width: number;
+        height: number;
+        coordTransform: BboxCoordTransform;
+      },
+      rect: { x0: number; y0: number; x1: number; y1: number },
+      bundle: TesseractLangBundle,
+      metricProfile: FontMetricProfile,
+      psmMode = PSM.SINGLE_BLOCK,
+      engineTag?: string
+    ): Promise<PassResult | null> => {
+      const cropped = await cropRectFromPreparedDataUrl(prepared.dataUrl, rect, 22);
+      if (!cropped) return null;
+      const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+      let data: import("tesseract.js").Page;
+      try {
+        assertNotAborted();
+        try {
+          await slot.worker.setParameters({
+            preserve_interword_spaces: "1",
+            user_defined_dpi: "300",
+            tessedit_pageseg_mode: psmMode,
+          });
+        } catch {
+          // Ignore optional tuning error
+        }
+        const recognizeRes = await Promise.race([
+          withTimeout(
+            slot.worker.recognize(cropped.dataUrl, undefined, {
+              text: true,
+              blocks: true,
+            }),
+            24_000,
+            `Tesseract region (${bundle})`
+          ),
+          jobPromiseGuard,
+        ]);
+        data = recognizeRes.data;
+      } finally {
+        release();
+      }
+      assertNotAborted();
+
+      const rawText = data.text || "";
+      const confidence = Number.isFinite(data.confidence) ? data.confidence : 0;
+      const { cleanText, skippedLines } = partitionWatermarkAndUrlLines(rawText, skipWatermarks);
+      for (const s of skippedLines) {
+        if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
+      }
+
+      const localTransform: BboxCoordTransform = {
+        offsetX: prepared.coordTransform.offsetX + cropped.cropX0 - cropped.padPx,
+        offsetY: prepared.coordTransform.offsetY + cropped.cropY0 - cropped.padPx,
+        uncroppedW: prepared.coordTransform.uncroppedW || prepared.width,
+        uncroppedH: prepared.coordTransform.uncroppedH || prepared.height,
+        skewDeg: 0,
+      };
+      const paragraphs = cleanTesseractOcrText(cleanText || rawText, bundle);
+      const blocks = extractParagraphBlocksFromPage(
+        data.blocks,
+        cleanText || rawText,
+        bundle,
+        cropped.canvasW,
+        cropped.canvasH,
+        localTransform
+      );
+      const metrics = analyzeFontMetricsFromBlocks(data.blocks);
+      const wordConfidences = blocks.flatMap((b) => b.words.map((w) => w.confidence));
+      const quality = scoreOcrQuality({
+        text: paragraphs.join("\n\n") || cleanText || rawText,
+        wordConfidences,
+        pageConfidence: confidence,
+        expectedImageScript: pixelAnalysis.detectedImageScript,
+        languageHint:
+          languageHint && languageHint !== "auto" ? languageHint : undefined,
+      });
+
+      attemptHistory.push({
+        engine: engineTag || engineLabelForSelection(bundle, requestedEngine),
+        model: modelLabelForBundle(bundle),
+        language: bundle,
+        psm: Number(psmMode),
+        qualityScore: quality.qualityScore,
+        meanConfidence: quality.meanConfidence,
+        dictionaryMatchRatio: quality.dictionaryMatchRatio,
+        scriptConsistency: quality.scriptConsistency,
+        charPlausibility: quality.charPlausibility,
+        passed: quality.passed,
+        failureReasons: quality.failureReasons,
+        preview: (paragraphs[0] || cleanText || rawText).slice(0, 120),
+      });
+
+      return {
+        bundle,
+        metricProfile,
+        confidence,
+        rawText: cleanText || rawText,
+        unfilteredRawText: rawText,
+        paragraphs,
+        blocks,
+        metrics,
+        quality,
+        skippedLines,
+        psmUsed: Number(psmMode),
+        enhanceMode: "soft_contrast",
+      };
+    };
+
+    let layoutMode: OcrDiagnostics["layoutMode"] = "single_column";
+    let columnCount = 1;
+    let arabicRegionCount = 0;
+
     if (requestedEngine === "tesseract-per-line") {
       try {
         const prepared = await getPrepared(primaryProfile, "soft_contrast");
-        if (prepared.analysis.lineBands.length >= 3) {
-          const lineCrops = await cropLineImagesFromDataUrl(
-            prepared.dataUrl,
+        if (prepared.analysis.lineBands.length >= 2) {
+          pass2 = await runPerLineCandidate(
+            primaryBundle,
+            primaryProfile,
             prepared.analysis.lineBands,
-            prepared.width,
-            prepared.height
+            "tesseract-per-line"
           );
-          if (lineCrops.length >= 2) {
-            const { slot, release } = await acquireOnDeviceTesseractWorker(primaryBundle, jobId);
-            const lineTexts: string[] = [];
-            const lineBlocks: OcrParagraphBlock[] = [];
-            let confSum = 0;
-            try {
-              try {
-                await slot.worker.setParameters({
-                  preserve_interword_spaces: "1",
-                  user_defined_dpi: "300",
-                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
-                });
-              } catch {
-                // Ignore optional param tuning error
-              }
-              for (const crop of lineCrops) {
-                assertNotAborted();
-                const { data } = await Promise.race([
-                  withTimeout(
-                    slot.worker.recognize(crop.dataUrl, undefined, { text: true, blocks: false }),
-                    12_000,
-                    `Tesseract per-line (${primaryBundle})`
-                  ),
-                  jobPromiseGuard,
-                ]);
-                const rawLine = (data.text || "").trim();
-                const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
-                confSum += lineConf;
-                const cleanedLine = cleanTesseractOcrText(rawLine, primaryBundle).join(" ");
-                if (cleanedLine) {
-                  lineTexts.push(cleanedLine);
-                  lineBlocks.push({
-                    text: cleanedLine,
-                    confidence: lineConf,
-                    bbox: {
-                      x0: 0.05,
-                      y0: crop.y0 / Math.max(1, prepared.height),
-                      x1: 0.95,
-                      y1: crop.y1 / Math.max(1, prepared.height),
-                    },
-                    words: cleanedLine
-                      .split(/\s+/)
-                      .filter(Boolean)
-                      .map((w, wIdx, arr) => ({
-                        text: w,
-                        confidence: lineConf,
-                        bbox: {
-                          x0: 0.05 + (wIdx / Math.max(1, arr.length)) * 0.9,
-                          y0: crop.y0 / Math.max(1, prepared.height),
-                          x1: 0.05 + ((wIdx + 1) / Math.max(1, arr.length)) * 0.9,
-                          y1: crop.y1 / Math.max(1, prepared.height),
-                        },
-                      })),
-                  });
-                }
-              }
-            } finally {
-              release();
-            }
-            const perLineJoined = lineTexts.join("\n");
-            const avgLineConf = confSum / Math.max(1, lineCrops.length);
-            const perLineQuality = scoreOcrQuality({
-              text: perLineJoined,
-              pageConfidence: avgLineConf,
-              expectedImageScript: pixelAnalysis.detectedImageScript,
-              languageHint:
-                languageHint && languageHint !== "auto" ? languageHint : undefined,
-            });
-            attemptHistory.push({
-              engine: "tesseract-per-line",
-              model: modelLabelForBundle(primaryBundle),
-              language: primaryBundle,
-              psm: Number(PSM.SINGLE_LINE),
-              qualityScore: perLineQuality.qualityScore,
-              meanConfidence: perLineQuality.meanConfidence,
-              dictionaryMatchRatio: perLineQuality.dictionaryMatchRatio,
-              scriptConsistency: perLineQuality.scriptConsistency,
-              charPlausibility: perLineQuality.charPlausibility,
-              passed: perLineQuality.passed,
-              failureReasons: perLineQuality.failureReasons,
-              preview: (lineTexts[0] || "").slice(0, 120),
-            });
-            pass2 = {
-              bundle: primaryBundle,
-              metricProfile: primaryProfile,
-              confidence: avgLineConf,
-              rawText: perLineJoined,
-              unfilteredRawText: perLineJoined,
-              paragraphs: lineTexts,
-              blocks: lineBlocks,
-              metrics: pass1.metrics,
-              quality: perLineQuality,
-              skippedLines: [],
-              psmUsed: Number(PSM.SINGLE_LINE),
-              enhanceMode: "soft_contrast",
-            };
-          }
         }
         if (!pass2) {
           pass2 = await runPass(
@@ -947,18 +1265,21 @@ export async function runOnDeviceTesseractOcr(
         !pass1.quality.passed ||
         !normalizedHint ||
         normalizedHint === "mixed" ||
-        pass1.confidence < 72 ||
-        pass1.metrics.lowConfWordRatio >= 0.16 ||
+        pass1.confidence < 75 ||
+        pass1.metrics.lowConfWordRatio >= 0.14 ||
         pass1.paragraphs.length === 0;
 
       if (primaryBundle === "eng" || primaryBundle === "eng+urd") {
         const scriptMismatch =
           pixelAnalysis.detectedImageScript === "arabic_script" || hasRtlChars;
-        if (!pass1.quality.passed || scriptMismatch || pass1.confidence < 68) {
+        if (
+          scriptMismatch &&
+          (!pass1.quality.passed || pixelAnalysis.detectedImageScript === "arabic_script")
+        ) {
           const urduPass = await runPass("urd", "nastaliq", PSM.AUTO, undefined, "soft_contrast");
           if (
             urduPass.quality.qualityScore >= pass1.quality.qualityScore ||
-            scriptMismatch
+            pixelAnalysis.detectedImageScript === "arabic_script"
           ) {
             pass1 = urduPass;
           }
@@ -969,11 +1290,21 @@ export async function runOnDeviceTesseractOcr(
           ) {
             pass2 = await runPass("ara", "naskh", PSM.AUTO, undefined, "soft_contrast");
           }
+        } else if (!pass1.quality.passed || pass1.confidence < 70) {
+          const retryEngBundle: TesseractLangBundle =
+            pixelAnalysis.detectedImageScript === "mixed" || hasRtlChars ? "eng+urd" : "eng";
+          pass2 = await runPass(
+            retryEngBundle,
+            "naskh",
+            PSM.SINGLE_BLOCK,
+            undefined,
+            "adaptive_binary"
+          );
         }
       } else if (primaryBundle === "urd" || primaryBundle === "urd+eng") {
         const expectedLineCount = pixelAnalysis.lineBands.length;
         const missingLinesLikely =
-          expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.72;
+          expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.78;
         const shouldCheckSecondPass =
           needsCrossVerification ||
           missingLinesLikely ||
@@ -1033,7 +1364,7 @@ export async function runOnDeviceTesseractOcr(
       } else if (primaryBundle === "ara" || primaryBundle === "ara+eng") {
         const expectedLineCount = pixelAnalysis.lineBands.length;
         const missingLinesLikely =
-          expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.78;
+          expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.8;
         const shouldCheckNastaliqUrdu =
           needsCrossVerification ||
           missingLinesLikely ||
@@ -1062,19 +1393,33 @@ export async function runOnDeviceTesseractOcr(
           }
         }
       }
-    } else if (
-      !pass1.quality.passed ||
-      (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40)
-    ) {
-      try {
-        pass2 = await runPass(primaryBundle, primaryProfile, PSM.SINGLE_BLOCK, undefined, "soft_contrast");
-      } catch (err) {
-        if (err instanceof OcrAbortedError) throw err;
-        pass2 = null;
+    } else {
+      const expectedLineCount = pixelAnalysis.lineBands.length;
+      const missingLinesLikely =
+        expectedLineCount >= 6 && pass1.metrics.lineCount < expectedLineCount * 0.78;
+      if (
+        !pass1.quality.passed ||
+        pass1.confidence < 78 ||
+        missingLinesLikely ||
+        pass1.metrics.lowConfWordRatio >= 0.12 ||
+        (pass1.metrics.lineCount <= 1 && pass1.rawText.length > 40)
+      ) {
+        try {
+          pass2 = await runPass(
+            primaryBundle,
+            primaryProfile,
+            PSM.SINGLE_COLUMN,
+            undefined,
+            "soft_contrast"
+          );
+        } catch (err) {
+          if (err instanceof OcrAbortedError) throw err;
+          pass2 = null;
+        }
       }
     }
 
-    // Coverage check BEFORE settling: if text coverage is incomplete vs ink lineBands, retry with alternate PSM / enhance
+    // Coverage + quality check BEFORE settling: rescue missed ink lineBands or low-confidence pages via PSM.SINGLE_LINE
     const currentBestPreCov =
       pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
         ? pass2
@@ -1086,68 +1431,642 @@ export async function runOnDeviceTesseractOcr(
       text: currentBestPreCov.paragraphs.join("\n"),
     });
 
-    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed) {
-      const retryCandidates: Array<{
-        psm: typeof PSM.SINGLE_BLOCK | typeof PSM.SPARSE_TEXT;
-        enhance: "soft_contrast" | "adaptive_binary";
-        bundle: TesseractLangBundle;
-        tag: string;
-      }> = [];
+    const isLowQualityRtl =
+      requestedEngine !== "tesseract-per-line" &&
+      pixelAnalysis.lineBands.length >= 3 &&
+      pixelAnalysis.lineBands.length <= 42 &&
+      (!currentBestPreCov.quality.passed || currentBestPreCov.confidence < 68);
 
-      if (preCoverage.possiblyIncomplete) {
-        retryCandidates.push({
-          psm: PSM.SPARSE_TEXT,
-          enhance: "soft_contrast",
-          bundle: currentBestPreCov.bundle,
-          tag: `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-cov-sparse`,
-        });
-      }
-      if (!currentBestPreCov.quality.passed || preCoverage.possiblyIncomplete) {
-        retryCandidates.push({
-          psm: PSM.SINGLE_BLOCK,
-          enhance: "adaptive_binary",
-          bundle: currentBestPreCov.bundle,
-          tag: `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-retry-binary`,
-        });
-      }
-
-      for (const rc of retryCandidates) {
+    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed || isLowQualityRtl) {
+      // 1. Selective or full per-line rescue using padded upscaled strips + PSM.SINGLE_LINE
+      if (pixelAnalysis.lineBands.length >= 2) {
         try {
-          assertNotAborted();
-          const retryPass = await runPass(
-            rc.bundle,
-            currentBestPreCov.metricProfile,
-            rc.psm,
-            rc.tag,
-            rc.enhance
-          );
-          const retryCov = evaluateOcrCoverage({
-            lineBands: pixelAnalysis.lineBands,
-            blocks: retryPass.blocks,
-            pageHeightPx: initialPrepared.height,
-            text: retryPass.paragraphs.join("\n"),
-          });
-          const bestCov = preCoverage.coverageRatio;
-          const retryRank = retryPass.quality.qualityScore + retryCov.coverageRatio * 30;
-          const curRank = currentBestPreCov.quality.qualityScore + bestCov * 30;
-          if (retryRank > curRank + 2) {
-            if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
-              pass1 = retryPass;
-            } else {
-              pass2 = retryPass;
+          let targetBands = pixelAnalysis.lineBands;
+          if (
+            !isLowQualityRtl &&
+            preCoverage.possiblyIncomplete &&
+            preCoverage.missingRegions.length > 0
+          ) {
+            const missed = pixelAnalysis.lineBands.filter((b) => {
+              const y0Pct = (b.y0 / Math.max(1, initialPrepared.height)) * 100;
+              const y1Pct = (b.y1 / Math.max(1, initialPrepared.height)) * 100;
+              return preCoverage.missingRegions.some(
+                (r) => Math.min(y1Pct + 1.5, r.y1Pct) > Math.max(y0Pct - 1.5, r.y0Pct)
+              );
+            });
+            if (missed.length > 0 && missed.length <= pixelAnalysis.lineBands.length) {
+              targetBands = missed;
+            }
+          }
+          if (targetBands.length <= 42) {
+            const perLineRes = await runPerLineCandidate(
+              currentBestPreCov.bundle,
+              currentBestPreCov.metricProfile,
+              targetBands,
+              `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-line-rescue`
+            );
+            if (perLineRes && perLineRes.paragraphs.length > 0) {
+              if (!pass2) {
+                pass2 = perLineRes;
+              } else if (targetBands.length < pixelAnalysis.lineBands.length) {
+                const nonOverlappingRescued = perLineRes.blocks.filter(
+                  (rb) =>
+                    !pass2!.blocks.some(
+                      (pb) =>
+                        Math.max(0, Math.min(pb.bbox.y1, rb.bbox.y1) - Math.max(pb.bbox.y0, rb.bbox.y0)) /
+                          Math.max(1e-4, Math.min(pb.bbox.y1 - pb.bbox.y0, rb.bbox.y1 - rb.bbox.y0)) >=
+                        0.4
+                    )
+                );
+                if (nonOverlappingRescued.length > 0) {
+                  const combinedBlocks = [...pass2.blocks, ...nonOverlappingRescued].sort(
+                    (a, b) => (a.bbox.y0 + a.bbox.y1) * 0.5 - (b.bbox.y0 + b.bbox.y1) * 0.5
+                  );
+                  pass2 = {
+                    ...pass2,
+                    blocks: combinedBlocks,
+                    paragraphs: combinedBlocks.map((b) => b.text).filter(Boolean),
+                    rawText: combinedBlocks.map((b) => b.text).filter(Boolean).join("\n\n"),
+                  };
+                }
+              } else if (perLineRes.quality.qualityScore >= pass2.quality.qualityScore - 2) {
+                pass2 = perLineRes;
+              }
             }
           }
         } catch (err) {
           if (err instanceof OcrAbortedError) throw err;
         }
       }
+
+      // 2. Fallback alternate enhancement / block retry if STILL below quality gate after per-line rescue
+      const currentBestPostLine =
+        pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+          ? pass2
+          : pass1;
+      const postLineCov = evaluateOcrCoverage({
+        lineBands: pixelAnalysis.lineBands,
+        blocks: currentBestPostLine.blocks,
+        pageHeightPx: initialPrepared.height,
+        text: currentBestPostLine.paragraphs.join("\n"),
+      });
+
+      if (!currentBestPostLine.quality.passed || postLineCov.coverageRatio < 0.72) {
+        const retryCandidates: Array<{
+          psm: typeof PSM.AUTO | typeof PSM.SINGLE_BLOCK | typeof PSM.SPARSE_TEXT;
+          enhance: "soft_contrast" | "adaptive_binary";
+          bundle: TesseractLangBundle;
+          tag: string;
+        }> = [
+          {
+            // On sparse/cover/bordered pages (<10 bands), avoid PSM.SINGLE_BLOCK forcing graphics into text lines
+            psm: pixelAnalysis.lineBands.length >= 10 ? PSM.SINGLE_BLOCK : PSM.AUTO,
+            enhance: "adaptive_binary",
+            bundle: currentBestPostLine.bundle,
+            tag: `${engineLabelForSelection(currentBestPostLine.bundle, requestedEngine)}-retry-binary`,
+          },
+        ];
+
+        if (postLineCov.possiblyIncomplete && pixelAnalysis.lineBands.length === 0) {
+          retryCandidates.push({
+            psm: PSM.SPARSE_TEXT,
+            enhance: "soft_contrast",
+            bundle: currentBestPostLine.bundle,
+            tag: `${engineLabelForSelection(currentBestPostLine.bundle, requestedEngine)}-cov-sparse`,
+          });
+        }
+
+        for (const rc of retryCandidates) {
+          try {
+            assertNotAborted();
+            const retryPass = await runPass(
+              rc.bundle,
+              currentBestPostLine.metricProfile,
+              rc.psm,
+              rc.tag,
+              rc.enhance
+            );
+            const retryCov = evaluateOcrCoverage({
+              lineBands: pixelAnalysis.lineBands,
+              blocks: retryPass.blocks,
+              pageHeightPx: initialPrepared.height,
+              text: retryPass.paragraphs.join("\n"),
+            });
+            // Never reward over-fragmented noise explosions (e.g. 67 lines on an 8-band cover/border page)
+            const noisyBinarizedExplosion =
+              !retryPass.quality.passed &&
+              (retryCov.overFragmented ||
+                (retryPass.quality.meanConfidence < currentBestPostLine.quality.meanConfidence - 0.06 &&
+                  retryPass.metrics.wordCount > currentBestPostLine.metrics.wordCount * 1.9));
+            if (noisyBinarizedExplosion) {
+              continue;
+            }
+            const curCovBonus = postLineCov.overFragmented ? -25 : postLineCov.coverageRatio * 30;
+            const retryCovBonus = retryCov.overFragmented ? -25 : retryCov.coverageRatio * 30;
+            const retryRank = retryPass.quality.qualityScore + retryCovBonus;
+            const curRank = currentBestPostLine.quality.qualityScore + curCovBonus;
+            if (retryRank > curRank + 2) {
+              if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
+                pass1 = retryPass;
+              } else {
+                pass2 = retryPass;
+              }
+            }
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
+          }
+        }
+
+        // 2b. Ornate-frame / oval-border interior rescue:
+        // If coverage is still incomplete with <= 4 recognized lines on a bordered page,
+        // crop the centered interior box [20%..80%] x [12%..88%] on adaptive_binary so ornamental borders never hide center text.
+        const postRetryBest =
+          pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+            ? pass2
+            : pass1;
+        const postRetryCov = evaluateOcrCoverage({
+          lineBands: pixelAnalysis.lineBands,
+          blocks: postRetryBest.blocks,
+          pageHeightPx: initialPrepared.height,
+          text: postRetryBest.paragraphs.join("\n"),
+        });
+        if (
+          (postRetryCov.possiblyIncomplete ||
+            !postRetryBest.quality.passed ||
+            postRetryBest.metrics.lineCount <= 3) &&
+          pixelAnalysis.lineBands.length >= 2 &&
+          pixelAnalysis.lineBands.length <= 16
+        ) {
+          try {
+            const binPrepared = await getPrepared(
+              postRetryBest.metricProfile,
+              "adaptive_binary"
+            );
+            const interiorRes = await runRegionOcrPass(
+              binPrepared,
+              {
+                x0: Math.round(binPrepared.width * 0.2),
+                y0: Math.round(binPrepared.height * 0.12),
+                x1: Math.round(binPrepared.width * 0.8),
+                y1: Math.round(binPrepared.height * 0.88),
+              },
+              postRetryBest.bundle,
+              postRetryBest.metricProfile,
+              PSM.AUTO,
+              `${engineLabelForSelection(postRetryBest.bundle, requestedEngine)}-frame-interior`
+            );
+            if (
+              interiorRes &&
+              interiorRes.paragraphs.length > 0 &&
+              (interiorRes.quality.passed ||
+                interiorRes.quality.qualityScore >= postRetryBest.quality.qualityScore) &&
+              (interiorRes.metrics.lineCount > postRetryBest.metrics.lineCount ||
+                interiorRes.quality.qualityScore > postRetryBest.quality.qualityScore + 2)
+            ) {
+              if (!pass2 || pass1.quality.qualityScore <= pass2.quality.qualityScore) {
+                pass1 = interiorRes;
+              } else {
+                pass2 = interiorRes;
+              }
+            }
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
+          }
+        }
+      }
     }
+
+    // 1. Two-Column RTL layout routing (e.g. Table of Contents or dual-column pages)
+    if (
+      requestedEngine === "auto" &&
+      pixelAnalysis.hasTwoColumns &&
+      pixelAnalysis.columnSplitX &&
+      initialPrepared.width >= 300 &&
+      isPureRtlBundle(primaryBundle)
+    ) {
+      try {
+        const splitX = pixelAnalysis.columnSplitX;
+        const headerBottom = Math.round(initialPrepared.height * 0.14);
+        const headerBands = pixelAnalysis.lineBands.filter((b) => b.y1 <= headerBottom);
+        const hasFullWidthHeader = headerBands.some(
+          (b) => b.x0 < splitX - initialPrepared.width * 0.1 && b.x1 > splitX + initialPrepared.width * 0.1
+        );
+        const bodyTopY = hasFullWidthHeader
+          ? Math.min(
+              Math.round(initialPrepared.height * 0.25),
+              Math.max(...headerBands.map((b) => b.y1)) + 4
+            )
+          : 0;
+
+        const regionsToScan: Array<{ rect: { x0: number; y0: number; x1: number; y1: number }; tag: string }> = [];
+        if (hasFullWidthHeader && bodyTopY >= 24) {
+          regionsToScan.push({
+            rect: { x0: 0, y0: 0, x1: initialPrepared.width, y1: bodyTopY },
+            tag: `${engineLabelForSelection(primaryBundle, requestedEngine)}-col-header`,
+          });
+        }
+        // RTL reading order: Right column first, then Left column
+        regionsToScan.push({
+          rect: {
+            x0: Math.max(0, splitX - 4),
+            y0: bodyTopY,
+            x1: initialPrepared.width,
+            y1: initialPrepared.height,
+          },
+          tag: `${engineLabelForSelection(primaryBundle, requestedEngine)}-col-right`,
+        });
+        regionsToScan.push({
+          rect: {
+            x0: 0,
+            y0: bodyTopY,
+            x1: Math.min(initialPrepared.width, splitX + 4),
+            y1: initialPrepared.height,
+          },
+          tag: `${engineLabelForSelection(primaryBundle, requestedEngine)}-col-left`,
+        });
+
+        const colResults: PassResult[] = [];
+        for (const reg of regionsToScan) {
+          const res = await runRegionOcrPass(
+            initialPrepared,
+            reg.rect,
+            primaryBundle,
+            primaryProfile,
+            PSM.SINGLE_BLOCK,
+            reg.tag
+          );
+          if (res && res.paragraphs.length > 0) {
+            colResults.push(res);
+          }
+        }
+        if (colResults.length >= 2) {
+          const mergedParagraphs = colResults.flatMap((c) => c.paragraphs);
+          const mergedBlocks = colResults.flatMap((c) => c.blocks);
+          const meanConf =
+            colResults.reduce((s, c) => s + c.confidence, 0) / colResults.length;
+          const colJoined = mergedParagraphs.join("\n\n");
+          const colQuality = scoreOcrQuality({
+            text: colJoined,
+            wordConfidences: mergedBlocks.flatMap((b) => b.words.map((w) => w.confidence)),
+            pageConfidence: meanConf,
+            expectedImageScript: pixelAnalysis.detectedImageScript,
+            languageHint:
+              languageHint && languageHint !== "auto" ? languageHint : undefined,
+          });
+          if (
+            colQuality.qualityScore >= pass1.quality.qualityScore - 4 ||
+            colQuality.dictionaryMatchRatio >= pass1.quality.dictionaryMatchRatio
+          ) {
+            pass1 = {
+              bundle: primaryBundle,
+              metricProfile: primaryProfile,
+              confidence: meanConf,
+              rawText: colJoined,
+              unfilteredRawText: colResults.map((c) => c.unfilteredRawText).join("\n\n"),
+              paragraphs: mergedParagraphs,
+              blocks: mergedBlocks,
+              metrics: {
+                ...pass1.metrics,
+                lineCount: mergedBlocks.reduce((s, b) => s + (b.lines?.length || 1), 0),
+                wordCount: mergedBlocks.reduce((s, b) => s + b.words.length, 0),
+                meanWordConfidence: meanConf,
+              },
+              quality: colQuality,
+              skippedLines: colResults.flatMap((c) => c.skippedLines),
+              psmUsed: Number(PSM.SINGLE_BLOCK),
+              enhanceMode: "soft_contrast",
+            };
+            pass2 = null;
+            layoutMode = "two_column";
+            columnCount = 2;
+          }
+        }
+      } catch (err) {
+        if (err instanceof OcrAbortedError) throw err;
+      }
+    }
+
+    // 2. Mixed Urdu Nastaliq + Arabic Quran/Hadith region routing (e.g. dense vocalized Naskh ayat inside Urdu prose)
+    const pass1IsSevereNoise =
+      !pass1.quality.passed &&
+      (pass1.quality.meanConfidence < 0.3 ||
+        pass1.quality.failureReasons.includes("line_noise_explosion") ||
+        pass1.quality.failureReasons.includes("excessive_short_fragments"));
+    if (
+      requestedEngine === "auto" &&
+      layoutMode !== "two_column" &&
+      !pass1IsSevereNoise &&
+      (pass1.bundle === "urd" || pass1.bundle === "urd+eng")
+    ) {
+      try {
+        // Detect contiguous regions of Arabic Naskh text either via per-line OCR harakat/script cues or pixel Naskh bands
+        const baseLines = pass1.blocks
+          .flatMap((b) => b.lines && b.lines.length > 0 ? b.lines : [{ text: b.text, confidence: b.confidence, bbox: b.bbox, words: b.words }])
+          .sort((a, b) => a.bbox.y0 - b.bbox.y0);
+
+        const rawRegions: Array<{ y0Norm: number; y1Norm: number }> = [];
+        let runStartIdx = -1;
+        for (let i = 0; i < baseLines.length; i++) {
+          const lineTxt = baseLines[i].text;
+          const strictUrdu = (lineTxt.match(STRICT_URDU_GLYPH_RE) || []).length;
+          const harakat = (lineTxt.match(/[\u064B-\u0652\u0670]/g) || []).length;
+          const pureAr = (lineTxt.match(PURE_ARABIC_GLYPH_RE) || []).length;
+          const ltrMidY = (baseLines[i].bbox.y0 + baseLines[i].bbox.y1) * 0.5 * initialPrepared.height;
+          const matchingBand = pixelAnalysis.lineBands.find(
+            (b) => ltrMidY >= b.y0 - 8 && ltrMidY <= b.y1 + 8
+          );
+          const isArabicCue =
+            (strictUrdu === 0 && (harakat >= 3 || (pureAr >= 2 && lineTxt.length >= 16))) ||
+            (matchingBand?.likelyFontStyle === "naskh" && strictUrdu === 0 && lineTxt.length >= 12);
+
+          if (isArabicCue) {
+            if (runStartIdx === -1) runStartIdx = i;
+          } else if (runStartIdx !== -1) {
+            if (i - runStartIdx >= 2) {
+              rawRegions.push({
+                y0Norm: baseLines[runStartIdx].bbox.y0,
+                y1Norm: baseLines[i - 1].bbox.y1,
+              });
+            }
+            runStartIdx = -1;
+          }
+        }
+        if (runStartIdx !== -1 && baseLines.length - runStartIdx >= 2) {
+          rawRegions.push({
+            y0Norm: baseLines[runStartIdx].bbox.y0,
+            y1Norm: baseLines[baseLines.length - 1].bbox.y1,
+          });
+        }
+
+        // Fallback check on contiguous pixel bands classified as Naskh when urd misread destroyed cues
+        if (rawRegions.length === 0) {
+          const naskhBands = pixelAnalysis.lineBands.filter((b) => b.likelyFontStyle === "naskh");
+          if (naskhBands.length >= 3 && naskhBands.length < pixelAnalysis.lineBands.length * 0.85) {
+            let startBand = -1;
+            for (let i = 0; i < pixelAnalysis.lineBands.length; i++) {
+              if (pixelAnalysis.lineBands[i].likelyFontStyle === "naskh") {
+                if (startBand === -1) startBand = i;
+              } else if (startBand !== -1) {
+                if (i - startBand >= 3) {
+                  rawRegions.push({
+                    y0Norm: pixelAnalysis.lineBands[startBand].y0 / Math.max(1, initialPrepared.height),
+                    y1Norm: pixelAnalysis.lineBands[i - 1].y1 / Math.max(1, initialPrepared.height),
+                  });
+                }
+                startBand = -1;
+              }
+            }
+            if (startBand !== -1 && pixelAnalysis.lineBands.length - startBand >= 3) {
+              rawRegions.push({
+                y0Norm: pixelAnalysis.lineBands[startBand].y0 / Math.max(1, initialPrepared.height),
+                y1Norm: pixelAnalysis.lineBands[pixelAnalysis.lineBands.length - 1].y1 / Math.max(1, initialPrepared.height),
+              });
+            }
+          }
+        }
+
+        // Merge closely adjacent Arabic regions and process up to 3 blocks
+        const mergedRegions: Array<{ y0Norm: number; y1Norm: number }> = [];
+        for (const reg of rawRegions) {
+          if (reg.y1Norm - reg.y0Norm < 0.045) continue;
+          const prev = mergedRegions[mergedRegions.length - 1];
+          if (prev && reg.y0Norm - prev.y1Norm <= 0.025) {
+            prev.y1Norm = Math.max(prev.y1Norm, reg.y1Norm);
+          } else {
+            mergedRegions.push({ ...reg });
+          }
+        }
+
+        if (mergedRegions.length > 0) {
+          const naskhPrepared = await getPrepared("naskh", "soft_contrast");
+          const uncroppedH = initialPrepared.coordTransform.uncroppedH || initialPrepared.height;
+          const replacements: Array<{ y0Norm: number; y1Norm: number; candidate: TwoPassCandidate }> = [];
+
+          for (const reg of mergedRegions.slice(0, 3)) {
+            const cropY0 = Math.max(0, Math.round(reg.y0Norm * uncroppedH - naskhPrepared.coordTransform.offsetY) - 10);
+            const cropY1 = Math.min(naskhPrepared.height, Math.round(reg.y1Norm * uncroppedH - naskhPrepared.coordTransform.offsetY) + 10);
+            const araRes = await runRegionOcrPass(
+              naskhPrepared,
+              { x0: 0, y0: cropY0, x1: naskhPrepared.width, y1: cropY1 },
+              "ara",
+              "naskh",
+              PSM.SINGLE_BLOCK,
+              "tesseract-arabic-region"
+            );
+            if (!araRes || araRes.paragraphs.length === 0) continue;
+
+            const origRegionText = baseLines
+              .filter((l) => {
+                const mid = (l.bbox.y0 + l.bbox.y1) * 0.5;
+                return mid >= reg.y0Norm - 0.006 && mid <= reg.y1Norm + 0.006;
+              })
+              .map((l) => l.text);
+            const origCandScore = scoreTesseractCandidate(origRegionText, pass1.confidence);
+            const araCandScore = scoreTesseractCandidate(araRes.paragraphs, araRes.confidence);
+            const araHasRichArabic =
+              (araRes.rawText.match(/[\u064B-\u0652]/g) || []).length >=
+              (origRegionText.join(" ").match(/[\u064B-\u0652]/g) || []).length;
+
+            if (araCandScore > origCandScore + 2 || (araHasRichArabic && araRes.quality.qualityScore >= pass1.quality.qualityScore - 4)) {
+              replacements.push({ y0Norm: reg.y0Norm, y1Norm: reg.y1Norm, candidate: araRes });
+            }
+          }
+
+          if (replacements.length > 0) {
+            const spliced = spliceRegionBlocksIntoCandidate(pass1, replacements);
+            const splicedQuality = scoreOcrQuality({
+              text: spliced.paragraphs.join("\n\n"),
+              wordConfidences: spliced.blocks.flatMap((b) => b.words.map((w) => w.confidence)),
+              pageConfidence: spliced.confidence,
+              expectedImageScript: pixelAnalysis.detectedImageScript,
+              languageHint:
+                languageHint && languageHint !== "auto" ? languageHint : undefined,
+            });
+            pass1 = {
+              ...pass1,
+              ...spliced,
+              quality: splicedQuality,
+              skippedLines: pass1.skippedLines,
+              unfilteredRawText: spliced.rawText,
+              psmUsed: pass1.psmUsed,
+              enhanceMode: pass1.enhanceMode,
+            };
+            arabicRegionCount = replacements.length;
+            layoutMode = "mixed_script_regions";
+          }
+        }
+      } catch (err) {
+        if (err instanceof OcrAbortedError) throw err;
+      }
+    }
+
+    // 2b. Inline English line rescue on Urdu/Arabic pages (e.g. "Registration number 4371 Copyright", DOIs, emails)
+    // Without polluting RTL prose lines via urd+eng, re-OCR only isolated garbled/Latin-like lines with `eng`.
+    const engTargetWinner =
+      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+        ? pass2
+        : pass1;
+    const engTargetIsSevereNoise =
+      !engTargetWinner.quality.passed &&
+      (engTargetWinner.quality.meanConfidence < 0.3 ||
+        engTargetWinner.quality.failureReasons.includes("line_noise_explosion") ||
+        engTargetWinner.quality.failureReasons.includes("excessive_short_fragments"));
+    if (
+      requestedEngine === "auto" &&
+      layoutMode !== "two_column" &&
+      !engTargetIsSevereNoise &&
+      isPureRtlBundle(engTargetWinner.bundle)
+    ) {
+      try {
+        const rtlLines = engTargetWinner.blocks
+          .flatMap((b) =>
+            b.lines && b.lines.length > 0
+              ? b.lines
+              : [{ text: b.text, confidence: b.confidence, bbox: b.bbox, words: b.words }]
+          )
+          .sort((a, b) => a.bbox.y0 - b.bbox.y0);
+
+        const suspectEngLines = rtlLines
+          .filter((l) => {
+            const txt = l.text.trim();
+            if (!txt || txt.length < 6 || txt.length > 90) return false;
+            // Ignore bottom page margin lines below 93% (e.g. URL watermarks) unless already unmasked
+            const midY = (l.bbox.y0 + l.bbox.y1) * 0.5;
+            if (midY < 0.05 || midY > 0.93) return false;
+            const digitsOrSymbols = (txt.match(/[0-9\u0660-\u0669\u06F0-\u06F9؛٭]/g) || []).length;
+            const bareLetters = txt.replace(/[^\p{L}]/gu, "");
+            const tokens = txt.split(/\s+/).filter(Boolean);
+            const hasLatin = /[A-Za-z]{3,}/.test(txt);
+            const shortNoise = tokens.filter((t) => t.replace(/[^\p{L}]/gu, "").length <= 2).length;
+            return (
+              hasLatin ||
+              (digitsOrSymbols >= 4 && bareLetters.length < txt.length * 0.55) ||
+              (l.confidence < 38 && shortNoise >= Math.max(2, Math.ceil(tokens.length * 0.6)))
+            );
+          })
+          .slice(0, 3);
+
+        if (suspectEngLines.length > 0) {
+          const engPrepared = await getPrepared("naskh", "soft_contrast");
+          const uncroppedH = initialPrepared.coordTransform.uncroppedH || initialPrepared.height;
+          const engReplacements: Array<{
+            y0Norm: number;
+            y1Norm: number;
+            candidate: TwoPassCandidate;
+          }> = [];
+
+          for (const sl of suspectEngLines) {
+            const cropY0 = Math.max(
+              0,
+              Math.round(sl.bbox.y0 * uncroppedH - engPrepared.coordTransform.offsetY) - 10
+            );
+            const cropY1 = Math.min(
+              engPrepared.height,
+              Math.round(sl.bbox.y1 * uncroppedH - engPrepared.coordTransform.offsetY) + 10
+            );
+            const engRes = await runRegionOcrPass(
+              engPrepared,
+              { x0: 0, y0: cropY0, x1: engPrepared.width, y1: cropY1 },
+              "eng",
+              "naskh",
+              PSM.SINGLE_LINE,
+              "tesseract-eng-region"
+            );
+            if (!engRes || engRes.paragraphs.length === 0) continue;
+            const engText = applySafeEnglishOcrPostCorrections(
+              engRes.paragraphs.join(" ").trim()
+            ).text.trim();
+            const engLatin = (engText.match(/[A-Za-z]/g) || []).length;
+            if (
+              engLatin >= 6 &&
+              engRes.quality.latinScriptShare >= 0.72 &&
+              engRes.quality.meanConfidence >= 0.52 &&
+              engRes.quality.dictionaryMatchRatio >= 0.24
+            ) {
+              engReplacements.push({
+                y0Norm: sl.bbox.y0,
+                y1Norm: sl.bbox.y1,
+                candidate: {
+                  ...engRes,
+                  paragraphs: [engText],
+                  rawText: engText,
+                  blocks: engRes.blocks.map((b, idx) =>
+                    idx === 0 ? { ...b, text: engText } : b
+                  ),
+                },
+              });
+            }
+          }
+
+          if (engReplacements.length > 0) {
+            const spliced = spliceRegionBlocksIntoCandidate(engTargetWinner, engReplacements);
+            const splicedQuality = scoreOcrQuality({
+              text: spliced.paragraphs.join("\n\n"),
+              wordConfidences: spliced.blocks.flatMap((b) => b.words.map((w) => w.confidence)),
+              pageConfidence: spliced.confidence,
+              expectedImageScript: pixelAnalysis.detectedImageScript,
+              languageHint:
+                languageHint && languageHint !== "auto" ? languageHint : undefined,
+            });
+            const updatedTarget = {
+              ...engTargetWinner,
+              ...spliced,
+              quality: splicedQuality,
+              skippedLines: engTargetWinner.skippedLines,
+              unfilteredRawText: spliced.rawText,
+              psmUsed: engTargetWinner.psmUsed,
+              enhanceMode: engTargetWinner.enhanceMode,
+            };
+            if (engTargetWinner === pass2 && pass2) {
+              pass2 = updatedTarget;
+            } else {
+              pass1 = updatedTarget;
+            }
+            layoutMode = "mixed_script_regions";
+          }
+        }
+      } catch (err) {
+        if (err instanceof OcrAbortedError) throw err;
+      }
+    }
+
+    const footnoteDividerNormY =
+      typeof pixelAnalysis.footnoteDividerYPx === "number"
+        ? mapProcessedBboxToNormalizedPage(
+            {
+              x0: 0,
+              y0: pixelAnalysis.footnoteDividerYPx,
+              x1: initialPrepared.width,
+              y1: pixelAnalysis.footnoteDividerYPx + 1,
+            },
+            initialPrepared.width,
+            initialPrepared.height,
+            initialPrepared.coordTransform
+          ).y0
+        : undefined;
+
+    const winnerFirst =
+      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+        ? pass2
+        : pass1;
+    const loserCandidate =
+      winnerFirst === pass1 ? pass2 : pass1;
+    const suppressNoisyLoser =
+      loserCandidate &&
+      !loserCandidate.quality.passed &&
+      (loserCandidate.quality.failureReasons.includes("line_noise_explosion") ||
+        loserCandidate.quality.failureReasons.includes("excessive_short_fragments") ||
+        winnerFirst.quality.qualityScore - loserCandidate.quality.qualityScore >= 14);
 
     const {
       paragraphs: reconciledParagraphs,
       dominantBundle,
       wordBoxes: mergedWordBoxes,
-    } = reconcileTwoPassParagraphs(pass1, pass2);
+    } = reconcileTwoPassParagraphs(
+      winnerFirst,
+      suppressNoisyLoser ? null : loserCandidate,
+      { footnoteDividerNormY }
+    );
 
     const partitionedFinal = partitionWatermarkAndUrlLines(
       reconciledParagraphs.join("\n\n"),
@@ -1170,18 +2089,33 @@ export async function runOnDeviceTesseractOcr(
       });
     }
 
+    let postCorrectionsApplied = 0;
     const learnedParagraphs = (partitionedFinal.cleanText || "")
       .split(/\n{2,}/)
       .map((p) => {
         const sanitizedRes = forceRtlSanitize
-          ? sanitizeRtlOcrTextWithReport(p, { stripLatinNoise: true, repairReversed: false })
+          ? sanitizeRtlOcrTextWithReport(p, { stripLatinNoise: false, repairReversed: false })
           : { text: p, flaggedItems: [] };
         for (const item of sanitizedRes.flaggedItems) {
           if (droppedOrFlaggedItems.length < 40) {
             droppedOrFlaggedItems.push(item);
           }
         }
-        return applyLearnedOcrCorrections(sanitizedRes.text, options?.bookId).text.trim();
+        const pLatinCount = (sanitizedRes.text.match(/[A-Za-z]/g) || []).length;
+        const pRtlCount = (sanitizedRes.text.match(/[\u0600-\u06FF]/g) || []).length;
+        const isParaEnglish =
+          dominantBundle === "eng" || (pLatinCount >= 6 && pLatinCount > pRtlCount * 2);
+        const safePost = isParaEnglish
+          ? applySafeEnglishOcrPostCorrections(sanitizedRes.text)
+          : applySafeRtlOcrPostCorrections(sanitizedRes.text, {
+              targetScript: isArabicPreferredBundle(dominantBundle)
+                ? "ar"
+                : isUrduPreferredBundle(dominantBundle)
+                  ? "ur"
+                  : "mixed",
+            });
+        postCorrectionsApplied += safePost.correctionsCount;
+        return applyLearnedOcrCorrections(safePost.text, options?.bookId).text.trim();
       })
       .filter(Boolean);
 
@@ -1208,6 +2142,13 @@ export async function runOnDeviceTesseractOcr(
       }
     }
 
+    const finalCoverage = evaluateOcrCoverage({
+      lineBands: pixelAnalysis.lineBands,
+      blocks: winnerCandidate.blocks,
+      pageHeightPx: initialPrepared.height,
+      text: finalJoinedText,
+    });
+
     const finalQuality = scoreOcrQuality({
       text: finalJoinedText,
       wordConfidences: winnerCandidate.blocks.flatMap((b) =>
@@ -1217,13 +2158,8 @@ export async function runOnDeviceTesseractOcr(
       expectedImageScript: pixelAnalysis.detectedImageScript,
       languageHint:
         languageHint && languageHint !== "auto" ? languageHint : undefined,
-    });
-
-    const finalCoverage = evaluateOcrCoverage({
-      lineBands: pixelAnalysis.lineBands,
-      blocks: winnerCandidate.blocks,
-      pageHeightPx: initialPrepared.height,
-      text: finalJoinedText,
+      expectedLineBands: pixelAnalysis.lineBands.length,
+      recognizedLines: finalCoverage.recognizedLines,
     });
 
     const effectiveHint: LanguageCode =
@@ -1274,11 +2210,14 @@ export async function runOnDeviceTesseractOcr(
       elapsedMs,
       pageWidthPx: initialPrepared.coordTransform.uncroppedW || initialPrepared.width,
       pageHeightPx: initialPrepared.coordTransform.uncroppedH || initialPrepared.height,
+      layoutMode,
+      columnCount,
+      footnoteDetected: typeof footnoteDividerNormY === "number",
+      arabicRegionCount,
+      postCorrectionsApplied,
       attemptHistory,
       failureReason: finalQuality.passed
-        ? finalCoverage.possiblyIncomplete
-          ? "possibly_incomplete_coverage"
-          : undefined
+        ? undefined
         : finalQuality.failureReasons.join(", "),
       timestamp: Date.now(),
     };
@@ -1450,6 +2389,14 @@ async function pageNeedsOcr(
     }
   }
 
+  const rtlCharCount = (bodyOnly.match(/[\u0600-\u06FF]/g) || []).length;
+  if (rtlCharCount >= 20) {
+    const q = scoreOcrQuality({ text: bodyOnly, pageConfidence: 76 });
+    if (!q.passed && q.dictionaryMatchRatio < 0.12 && (await pageHasEmbeddedImage(page))) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -1514,28 +2461,36 @@ function reconstructPdfPageLines(items: TextItemLike[]): string {
     const rtlCount = (joinedRaw.match(/[\u0600-\u06FF]/g) || []).length;
     const latinCount = (joinedRaw.match(/[A-Za-z]/g) || []).length;
 
-    const ordered =
-      latinCount >= rtlCount
-        ? [...line.items].sort((a, b) => a.x - b.x)
-        : line.items;
-
-    let built = "";
-    for (let idx = 0; idx < ordered.length; idx++) {
-      const cur = ordered[idx];
-      if (!built) {
-        built = cur.str;
-        continue;
+    const buildFromItems = (seq: typeof line.items) => {
+      let built = "";
+      for (let idx = 0; idx < seq.length; idx++) {
+        const cur = seq[idx];
+        if (!built) {
+          built = cur.str;
+          continue;
+        }
+        const prev = seq[idx - 1];
+        const gap = cur.x - (prev.x + prev.w);
+        const needsSpace =
+          !/\s$/.test(built) &&
+          !/^\s/.test(cur.str) &&
+          (prev.w <= 0 || gap > 1.8 || /[\u0600-\u06FF]/.test(cur.str));
+        built += (needsSpace ? " " : "") + cur.str;
       }
-      const prev = ordered[idx - 1];
-      const gap = cur.x - (prev.x + prev.w);
-      const needsSpace =
-        !/\s$/.test(built) &&
-        !/^\s/.test(cur.str) &&
-        (prev.w <= 0 || gap > 1.8 || /[\u0600-\u06FF]/.test(cur.str));
-      built += (needsSpace ? " " : "") + cur.str;
-    }
+      return cleanPdfExtractedText(repairReversedRtlLine(built.replace(/\s+/g, " ").trim()));
+    };
 
-    return cleanPdfExtractedText(repairReversedRtlLine(built.replace(/\s+/g, " ").trim()));
+    if (latinCount >= rtlCount) {
+      return buildFromItems([...line.items].sort((a, b) => a.x - b.x));
+    }
+    const rawStr = buildFromItems(line.items);
+    if (line.items.length >= 3) {
+      const descStr = buildFromItems([...line.items].sort((a, b) => b.x - a.x));
+      if (scoreTesseractCandidate([descStr], 75) > scoreTesseractCandidate([rawStr], 75) + 8) {
+        return descStr;
+      }
+    }
+    return rawStr;
   });
 
   const paragraphs: string[] = [];
@@ -1584,7 +2539,7 @@ export async function inspectSinglePdfPageText(
 
 export async function renderPdfPageToDataUrl(
   page: pdfjsLib.PDFPageProxy,
-  maxWidth = 2100
+  maxWidth = 2400
 ): Promise<string> {
   const baseViewport = page.getViewport({ scale: 1.0 });
   const targetScale = Math.min(
@@ -2194,16 +3149,15 @@ export async function extractBookFromFile(
       stage: "Reading Text File",
       currentPage: 1,
       totalPages: 1,
-      detail: "Cleaning Unicode & preparing text...",
+      detail: "Decoding Unicode/ANSI & paginating chapters...",
     });
-    const raw = await file.text();
-    const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
-    pages.push({
-      pageNumber: 1,
-      text: cleaned || raw.trim(),
-      isScanned: false,
-      ocrStatus: "done",
-    });
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const decoded = decodeTextFileBytes(bytes);
+    const parsedTxt = parseTxtToStructuredPages(decoded.text);
+    pages.push(...parsedTxt.pages);
+    if (parsedTxt.chapters.length > 0) {
+      chapters = parsedTxt.chapters;
+    }
   }
 
   const previewText = pages
@@ -2242,10 +3196,13 @@ export function createBookFromText(
   author?: string
 ): Book {
   const now = Date.now();
-  const cleanText = joinBrokenLines(
-    normalizeArabicPresentationForms(text || "")
-  ).trim();
-  const primaryLanguage = detectLanguage(cleanText);
+  const parsedTxt = parseTxtToStructuredPages(text || "");
+  const previewText = parsedTxt.pages
+    .slice(0, 3)
+    .map((p) => p.text)
+    .join("\n\n")
+    .trim();
+  const primaryLanguage = detectLanguage(previewText);
   return {
     id: `book-${now}-${Math.random().toString(36).slice(2, 7)}`,
     title: title.trim() || "Untitled Note",
@@ -2254,10 +3211,9 @@ export function createBookFromText(
     primaryLanguage,
     createdAt: now,
     updatedAt: now,
-    pages: [
-      { pageNumber: 1, text: cleanText, isScanned: false, ocrStatus: "done" },
-    ],
-    rawText: cleanText,
+    pages: parsedTxt.pages,
+    chapters: parsedTxt.chapters.length > 0 ? parsedTxt.chapters : undefined,
+    rawText: previewText.slice(0, 2400),
     lastRead: {
       pageIndex: 0,
       sentenceIndex: 0,
@@ -2499,16 +3455,13 @@ export async function createInstantBookFromNativeUri(
       ];
     } else {
       sourceType = "text";
-      const raw = await blob.text();
-      const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
-      pages = [
-        {
-          pageNumber: 1,
-          text: cleaned || raw.trim(),
-          isScanned: false,
-          ocrStatus: "done",
-        },
-      ];
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const decoded = decodeTextFileBytes(bytes);
+      const parsedTxt = parseTxtToStructuredPages(decoded.text);
+      pages = parsedTxt.pages;
+      if (parsedTxt.chapters.length > 0) {
+        chapters = parsedTxt.chapters;
+      }
     }
   }
 
@@ -2692,16 +3645,13 @@ export async function createInstantBookFromFile(
     ];
   } else {
     sourceType = "text";
-    const raw = await file.text();
-    const cleaned = joinBrokenLines(normalizeArabicPresentationForms(raw)).trim();
-    pages = [
-      {
-        pageNumber: 1,
-        text: cleaned || raw.trim(),
-        isScanned: false,
-        ocrStatus: "done",
-      },
-    ];
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const decoded = decodeTextFileBytes(bytes);
+    const parsedTxt = parseTxtToStructuredPages(decoded.text);
+    pages = parsedTxt.pages;
+    if (parsedTxt.chapters.length > 0) {
+      chapters = parsedTxt.chapters;
+    }
   }
 
   const p1Text = pages[0]?.text || "";

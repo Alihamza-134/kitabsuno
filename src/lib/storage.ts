@@ -382,7 +382,7 @@ export function stripLargeBlobsFromBook(book: Book): {
   };
 }
 
-function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
+export function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
   if (book.isSample) {
     return { book, changed: false };
   }
@@ -421,6 +421,8 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
 
     const isPreV4UneditedScanned =
       p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 4;
+    const isPreV6UneditedScanned =
+      p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 6;
     const canReOcr = Boolean(
       baseBook.sourceUri ||
         baseBook.hasFolderOriginal ||
@@ -432,10 +434,17 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
       canReOcr &&
       Array.isArray(p.ocrWordBoxes) &&
       p.ocrWordBoxes.length > 0;
-    const isPreV4RetryableLowQuality =
-      isPreV4UneditedScanned &&
+    const isPreV6RetryableLowQuality =
+      isPreV6UneditedScanned &&
       canReOcr &&
       p.ocrStatus === "low_quality";
+    const isFalseIncompleteCoverageOnly =
+      isPreV6UneditedScanned &&
+      !canReOcr &&
+      p.ocrStatus === "low_quality" &&
+      p.ocrDiagnostics?.failureReason === "possibly_incomplete_coverage" &&
+      Boolean(cleaned) &&
+      !isLikelyOcrGibberish(cleaned);
     const hasEmbeddedRtlNoise =
       isPreV4UneditedScanned &&
       Boolean(cleaned) &&
@@ -462,10 +471,23 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
         );
       })();
 
+    if (isFalseIncompleteCoverageOnly) {
+      changed = true;
+      return {
+        ...p,
+        text: cleaned,
+        ocrStatus: "done" as const,
+        ocrNotes: undefined,
+        ocrDiagnostics: p.ocrDiagnostics
+          ? { ...p.ocrDiagnostics, failureReason: undefined }
+          : undefined,
+      };
+    }
+
     if (
       p.isScanned &&
       !p.userEdited &&
-      (isPreV4RetryableLowQuality ||
+      (isPreV6RetryableLowQuality ||
         hasOutdatedWordBoxes ||
         ((p.ocrStatus === "done" || isPreV4UneditedScanned) &&
           cleaned &&
@@ -479,6 +501,14 @@ function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
         ocrNotes: undefined,
         ocrDiagnostics: undefined,
         ocrWordBoxes: undefined,
+      };
+    }
+
+    if (p.isScanned && p.ocrStatus === "processing") {
+      changed = true;
+      return {
+        ...p,
+        ocrStatus: "pending" as const,
       };
     }
 
@@ -1063,15 +1093,106 @@ function triggerFileDownload(
   void saveBlobAsFile(filename, blob);
 }
 
+export interface ExportTxtOptions {
+  includeMetadata?: boolean;
+  includeToc?: boolean;
+  includePageMarkers?: boolean;
+  crlf?: boolean;
+}
+
+function sanitizeExportFilename(rawTitle: string): string {
+  return (
+    (rawTitle || "")
+      .replace(/[\\/:*?"<>|]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 64) || "kitabsuno-document"
+  );
+}
+
+export function formatBookAsTxt(
+  book: Book,
+  options: ExportTxtOptions = {}
+): string {
+  const includeMetadata = options.includeMetadata !== false;
+  const includeToc = options.includeToc !== false;
+  const includePageMarkers = options.includePageMarkers !== false;
+  const useCrlf = Boolean(options.crlf);
+
+  const blocks: string[] = [];
+
+  if (includeMetadata) {
+    const metaLines: string[] = [`Title: ${book.title}`];
+    if (book.author && book.author.trim()) {
+      metaLines.push(`Author: ${book.author.trim()}`);
+    }
+    metaLines.push(`Language: ${book.primaryLanguage.toUpperCase()}`);
+    metaLines.push(`Pages: ${book.pages.length}`);
+    if (includeToc && book.chapters && book.chapters.length > 0) {
+      metaLines.push("Chapters:");
+      for (const ch of book.chapters.slice(0, 80)) {
+        metaLines.push(`  - ${ch.title} (p. ${ch.pageNumber})`);
+      }
+    }
+    metaLines.push("----------------------------------------");
+    blocks.push(metaLines.join("\n"));
+  }
+
+  for (const pg of book.pages) {
+    const cleanText = (pg.text || "")
+      .replace(/\r\n?/g, "\n")
+      .trim() || "[No extracted text]";
+    if (includePageMarkers) {
+      const hasHeadingPrefix =
+        pg.chapterTitle && cleanText.startsWith(pg.chapterTitle.trim());
+      const chSuffix =
+        pg.chapterTitle && !hasHeadingPrefix ? `\n${pg.chapterTitle.trim()}` : "";
+      blocks.push(`=== Page ${pg.pageNumber} ===${chSuffix}\n\n${cleanText}`);
+    } else {
+      blocks.push(cleanText);
+    }
+  }
+
+  const rawOut = blocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  return useCrlf ? rawOut.replace(/\r?\n/g, "\r\n") : rawOut;
+}
+
+export function exportPageAsTxt(
+  book: Book,
+  pageNumber: number,
+  options: { crlf?: boolean } = {}
+): boolean {
+  const page = book.pages.find((p) => p.pageNumber === pageNumber);
+  if (!page) return false;
+  const safeName = sanitizeExportFilename(book.title);
+  const cleanText =
+    (page.text || "").replace(/\r\n?/g, "\n").trim() || "[No extracted text]";
+  const lines = [
+    `Title: ${book.title}`,
+    `=== Page ${page.pageNumber} ===`,
+    ...(page.chapterTitle ? [page.chapterTitle] : []),
+    "",
+    cleanText,
+    "",
+  ];
+  const joined = options.crlf
+    ? lines.join("\r\n")
+    : lines.join("\n");
+  triggerFileDownload(
+    `${safeName}-p${page.pageNumber}.txt`,
+    joined,
+    "text/plain;charset=utf-8",
+    true
+  );
+  return true;
+}
+
 export function exportBookDocument(
   book: Book,
-  format: "txt" | "md" = "txt"
+  format: "txt" | "md" = "txt",
+  txtOptions?: ExportTxtOptions
 ): void {
-  const safeName =
-    book.title
-      .replace(/[\\/:*?"<>|]+/g, "")
-      .trim()
-      .slice(0, 64) || "kitabsuno-document";
+  const safeName = sanitizeExportFilename(book.title);
 
   if (format === "md") {
     const lines: string[] = [
@@ -1087,6 +1208,9 @@ export function exportBookDocument(
     ];
     for (const pg of book.pages) {
       lines.push(`## Page ${pg.pageNumber}`);
+      if (pg.chapterTitle) {
+        lines.push(`### ${pg.chapterTitle}`);
+      }
       lines.push("");
       lines.push((pg.text || "").trim() || "[No extracted text]");
       lines.push("");
@@ -1100,12 +1224,7 @@ export function exportBookDocument(
     return;
   }
 
-  const txtBody = book.pages
-    .map(
-      (pg) =>
-        `=== Page ${pg.pageNumber} ===\n\n${(pg.text || "").trim() || "[No extracted text]"}`
-    )
-    .join("\n\n----------------------------------------\n\n");
+  const txtBody = formatBookAsTxt(book, txtOptions);
   triggerFileDownload(
     `${safeName}.txt`,
     txtBody,

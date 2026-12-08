@@ -18,6 +18,8 @@ interface BackgroundPageCanvasProps {
   sourceUri?: string;
   sourceUriAccess?: SourceUriAccess;
   hasFolderOriginal?: boolean;
+  fileSizeBytes?: number;
+  sourceVersion?: number;
   originalExt?: string;
   pageNumber: number;
 }
@@ -33,6 +35,8 @@ const BackgroundPageCanvasInner: React.FC<BackgroundPageCanvasProps> = ({
   sourceUri,
   sourceUriAccess,
   hasFolderOriginal,
+  fileSizeBytes,
+  sourceVersion,
   originalExt,
   pageNumber,
 }) => {
@@ -42,6 +46,7 @@ const BackgroundPageCanvasInner: React.FC<BackgroundPageCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const managedPdfRef = useRef<ManagedPdfDocument | null>(null);
   const loadedBookIdRef = useRef<string | null>(null);
+  const loadedSourceVersionRef = useRef<number | undefined>(sourceVersion);
   const renderSeqRef = useRef(0);
 
   useEffect(() => {
@@ -123,13 +128,25 @@ const BackgroundPageCanvasInner: React.FC<BackgroundPageCanvasProps> = ({
       let offscreen: HTMLCanvasElement | null = null;
 
       try {
-        if (!managedPdfRef.current || loadedBookIdRef.current !== bookId) {
+        if (
+          !managedPdfRef.current ||
+          loadedBookIdRef.current !== bookId ||
+          loadedSourceVersionRef.current !== sourceVersion
+        ) {
           if (managedPdfRef.current) {
             await managedPdfRef.current.destroy().catch(() => {});
             managedPdfRef.current = null;
           }
           const loaded = await openPdfForBook(
-            { id: bookId, sourceUri, sourceUriAccess, originalExt } as never,
+            {
+              id: bookId,
+              sourceType,
+              sourceUri,
+              sourceUriAccess,
+              hasFolderOriginal,
+              fileSizeBytes,
+              originalExt,
+            } as never,
             originalExt || "pdf"
           );
           if (!loaded || cancelled || mySeq !== renderSeqRef.current) {
@@ -138,6 +155,7 @@ const BackgroundPageCanvasInner: React.FC<BackgroundPageCanvasProps> = ({
           }
           managedPdfRef.current = loaded;
           loadedBookIdRef.current = bookId;
+          loadedSourceVersionRef.current = sourceVersion;
         }
 
         const pdf = managedPdfRef.current?.pdf;
@@ -225,6 +243,8 @@ const BackgroundPageCanvasInner: React.FC<BackgroundPageCanvasProps> = ({
     sourceUri,
     sourceUriAccess,
     hasFolderOriginal,
+    fileSizeBytes,
+    sourceVersion,
     originalExt,
     pageNumber,
   ]);

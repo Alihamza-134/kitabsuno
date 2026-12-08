@@ -157,6 +157,10 @@ const RAW_URDU_WORDS = `
 واقعہ خطرہ محسوس حوالے کر عمر برس مہینے دن رات صلبی کسے قسم تقدیر قسمت تنہا یاد وفا شوہر متوفی میاں
 ابن ہشام صحیح مسلم بخاری ترمذی نسائی ابو داؤد مسند احمد سیرہ سیرت طبقات ابن سعد تاریخ طبری فتح الباری
 شخص محترم خدمت تعارف ترجمہ مسودہ وعدہ تشریف طباعت حسن کمال نظر فضل کرم سرپرستی استاد رہنمائی دوست علمی مشورہ مشوروں نتیجہ کوتاہی ذمہ دار ممنون مصروفیت مصروفیتوں باوجود مختصر جامع تبصرہ صورت نوازا خطاط شکریہ ادا تصحیح کتابت خندہ پیشانی سعادت عزیز آرٹسٹ آخرت آخر دعا امت مسلمہ اصلاح باعث ناشر والدین اساتذہ اکرم شفاعت نصیب مرحلہ تعاون آمین ثم بارک علیہ الرحیق المختوم مبارکپوری سلفیہ موصوف بیت گزری الفاظ لبادہ اوڑھ فوراً حاضر لائے وفا دسمبر ماں بہن بھائی
+خاکہ کمپنی اقتدار جمہوریت سیاست سیاسی حکومت پاکستان عدلیہ مشرف یقین شہادت متعین بحران تحریک وکلاء وکلا سوچ مجبور فیصلہ کن نتیجہ تاریخی باب اختیارات مابین کشمکش صورت حال بنیادی استدلال عنصر اقتصادی دونوں طاقت مجموعہ وجود تعلق حد روک تواتر لہٰذا تقویت بخشش انفرادیت نمایاں بااختیار ترغیب عقلی اختیار قوت شامل برتری مستحکم پہلو اصلی انگریزی تحریر مقصد محض نظر مضمون آئندہ خاص طور دور فوجی حاکمیت وضاحت پیپلز پارٹی جماعت جماعتیں ضابطہ اخلاق متفق میثاق دستخط انتخابات مرکز صوبہ پنجاب سندھ بلوچستان سرحد خیبر پختونخوا پختونخواہ مسلم لیگ قاف نون آئینی ترمیم اٹھارہویں قانون قوانین اقدامات شہرت اہم نظام قیام حوالے نتیجہ اخذ پائیدار ملک حالات تبدیلی
+انصار مہاجرین منافقین غزوہ غزوات قریش یہود ہجرت نبوت رسالت صحابہ صحابی تشریح تفصیل فہرست مضامین ہاشم ابوطالب خباب ارت احزاب حنین خیبر تبوک صلح قبیلہ قبائل سردار امیر لشکر معرکہ فتح شکست عہد پیمان وفاداری سازش فریب خوف خوفزدہ بزدل حفاظت انتظام مددگار تائید نصرت بشارت تبلیغ دعوت وحی غار حرا جبرائیل امین صادق بنو نضیر قینقاع قریظہ مدینہ منورہ مکہ مکرمہ بیت اللہ مسجد نبوی صفہ اصحاب عرض ناشر طبع جدید ایڈیشن قارئین تبصرہ معیار کاوش تقابل مسودہ کتابت اعراب
+اکیاون باون ترپن چون پچپن چھپن ستاون اٹھاون انسٹھ ساٹھ اکسٹھ باسٹھ تریسٹھ
+ایڈیشن حقوق اشاعت ترجمہ نقل محفوظ قیمت مجلد سفید آفسیٹ پیپر روڈ ٹیلیفون فیکس لاہور پاکستان ہندوستان فرمانبرداری راہ کرو گے پاؤ گے جملہ مکتبہ سلفیہ مولوی
 `;
 
 // High-frequency Arabic & Quranic/Islamic lexicon
@@ -165,15 +169,17 @@ const RAW_ARABIC_WORDS = `
 الذي التي الذين اللاتي بنعمته تتم الصالحات اشهد ان لا اله الا وحده شريك له محمدا عبده رسوله
 صلى عليه وسلم وصفيه خليله ادى الرسالة بلغ الامانة نصح الامة وكشف الغمة فصلى تسليما كثيرا
 تبارك تعالى سبحانه عز وجل اللهم امين رضى عنه عنها عنهم اجمعين رحمه غفر وبارك
-من في عن على الى حتى مع عند بين قبل بعد فوق تحت دون نحو حول خلال
-هذا هذه هؤلاء ذلك تلك اولئك هنا هناك ثم او ام بل لكن لو اذا اذ ان كان يكون كانت كانوا
-قال قالوا يقول قلت قلنا حدثنا اخبرنا روى عن
-كتاب كتب باب فصل حديث سورة اية القران السنة الشريعة الفقه العقيدة السيرة التاريخ الادب
-مقدمة تمهيد خاتمة فهرس الطبعة الثالثة الاولى الثانية الرابعة دار النشر مكتبة
-يا ايها الناس امنوا اتقوا اعلموا وجد وجدوا علم علماء فقهاء مسلمون مؤمنون
-سلام عليكم وبركاته خير شر حق باطل نور ظلمات هدى ضلال صبر شكر توكل اخلاص صدق عدل احسان
-ليست ليس ما لا لم لن قد سوف سن كل بعض جميع غير سوى مثل نفس عين ذات
+من في عن على الى حتى مع عند بين قبل بعد فوق تحت دون نحو حول خلال لدى منذ مذ ربما لعل ليت
+هذا هذه هؤلاء ذلك تلك اولئك هنا هناك ثم او ام بل لكن لو اذا اذ ان كان يكون كانت كانوا اصبح صار ليس
+قال قالوا يقول قلت قلنا حدثنا اخبرنا روى عن ذكر اضاف اشار اكد اوضح بين شرح
+كتاب كتب باب فصل حديث سورة اية القران السنة الشريعة الفقه العقيدة السيرة التاريخ الادب الفكر الثقافة
+مقدمة تمهيد خاتمة فهرس الطبعة الثالثة الاولى الثانية الرابعة دار النشر مكتبة جامعة معهد مركز حقوق محفوظة رقم هاتف فاكس
+يا ايها الناس امنوا اتقوا اعلموا وجد وجدوا علم علماء فقهاء مسلمون مؤمنون انسان مجتمع امة دولة شعب
+سلام عليكم وبركاته خير شر حق باطل نور ظلمات هدى ضلال صبر شكر توكل اخلاص صدق عدل احسان رحمة حكمة
+ليست ليس ما لا لم لن قد سوف سن كل بعض جميع غير سوى مثل نفس عين ذات امر امور شأن سبب نتائج
 مكة المدينة رسول نبي صحابة التابعين صحيح مسلم البخاري الترمذي ابو داود النسائي ابن ماجه مسند احمد السيرة النبوية
+الدين الدنيا الاخرة الحياة الموت العمل القول القلب العقل الروح النفس العلم المعرفة القراءة الاستماع الفهم النظر البحث الدراسة التجربة
+منافقون المنافقون قلوبهم مرض وعد غرور طائفة يثرب مقام ارجعوا بيوتنا عورة فرارا اقطار الفتنة عاهدوا الادبار عهد مسؤولا الموت قليل قليلا اشحة احبط اعمالهم يسيرا احزاب الاحزاب انباء يبدو نصر يفرح ينصر عزيز رحيم
 `;
 
 const RAW_ENGLISH_WORDS = `
@@ -183,7 +189,8 @@ book books page pages chapter author edition volume press library print text sca
 urdu arabic english language translation script word words sentence paragraph note highlight bookmark search settings
 islamic history defense defence military arms procurement buildup weekly research fellow studies war college king london washington pakistan india
 university professor doctor general secretary foundation institute report article newspaper journal review analysis international
-free download online copyright permission commercial purpose email address website
+free download online copyright permission commercial purpose email address website registration number telephone fax price rights reserved published publication publisher street road city country
+should could would may might must shall very much many more such same each every own life world hand time state house place system part number group problem
 `;
 
 function buildDictSet(raw: string, rtl: boolean): Set<string> {
@@ -297,6 +304,8 @@ export interface ScoreOcrQualityInput {
   pageConfidence?: number;
   expectedImageScript?: DetectedImageScript;
   languageHint?: LanguageCode | OcrLanguageOverride;
+  expectedLineBands?: number;
+  recognizedLines?: number;
 }
 
 /**
@@ -348,6 +357,16 @@ export function scoreOcrQuality(
         ? Number(input.pageConfidence)
         : 50;
   const meanConfidence = Math.max(0, Math.min(1, rawConf / 100));
+  let medianConfidence = meanConfidence;
+  if (validConfs.length > 0) {
+    const sortedConfs = [...validConfs].sort((a, b) => a - b);
+    const medRaw = sortedConfs[Math.floor(sortedConfs.length / 2)];
+    medianConfidence = Math.max(0, Math.min(1, medRaw / 100));
+  }
+  const effectiveConfidence =
+    validConfs.length >= 8
+      ? Math.min(meanConfidence, (meanConfidence + medianConfidence) * 0.5)
+      : meanConfidence;
 
   // Token evaluation (ignoring pure numbers and punctuation)
   const rawTokens = evalText.split(/\s+/).filter(Boolean);
@@ -383,18 +402,33 @@ export function scoreOcrQuality(
   }
 
   let matchedTokenCount = 0;
+  let longMatchedCount = 0;
   let plausibleTokens = 0;
   let singleCharFragments = 0;
+  let twoCharTokens = 0;
+  let impossibleInitialRtlCount = 0;
+  let mixedDigitLetterCount = 0;
 
   for (const tok of alphaTokens) {
     const hasRtl = /[\u0600-\u06FF]/.test(tok);
     const latinAlpha = tok.replace(/[^A-Za-z]/g, "");
     const rtlAlpha = stripDiacriticsFromText(tok).replace(/[^\u0600-\u06FF]/g, "");
     const pureLen = Math.max(rtlAlpha.length, latinAlpha.length);
+    if (/[\d\u0660-\u0669\u06F0-\u06F9]/.test(tok) && (hasRtl || latinAlpha.length > 0)) {
+      mixedDigitLetterCount++;
+    }
+
+    // Medial/final-only Urdu letters (ے, ں, ھ) or standalone harakat cannot start real words
+    const trimmedTok = tok.replace(/^[^\p{L}\u064B-\u065F\u0670]+/u, "");
+    const hasImpossibleInitial =
+      hasRtl && /^[\u06D2\u06BA\u06BE\u064B-\u065F\u0670]/.test(trimmedTok);
+    if (hasImpossibleInitial) {
+      impossibleInitialRtlCount++;
+    }
 
     if (pureLen === 1) {
       // Valid single-letter words: Urdu/Arabic "و", English "a"/"I"
-      if (tok === "و" || /^[aAiI]$/.test(latinAlpha)) {
+      if (!hasImpossibleInitial && (tok === "و" || /^[aAiI]$/.test(latinAlpha))) {
         matchedTokenCount++;
         plausibleTokens++;
       } else {
@@ -403,18 +437,31 @@ export function scoreOcrQuality(
       continue;
     }
 
+    if (pureLen === 2) {
+      twoCharTokens++;
+    }
+
     if (hasRtl && rtlAlpha.length >= latinAlpha.length) {
-      const known = isKnownRtlWord(rtlAlpha);
-      if (known) matchedTokenCount++;
-      // Unknown 2-char RTL tokens ("اش", "ہک", "نف", "تس") are a classic Nastaliq OCR failure;
+      const known = !hasImpossibleInitial && isKnownRtlWord(rtlAlpha);
+      if (known) {
+        matchedTokenCount++;
+        if (rtlAlpha.length >= 3) longMatchedCount++;
+      }
+      // Unknown 2-char RTL tokens ("اش", "ہک", "نف", "تس") or impossible initials are Nastaliq OCR fragments;
       // require dictionary confirmation for 2-char RTL words and >=3 chars without weird mixing otherwise.
       const hasRepeatedGarbage = /([\u0600-\u06FF])\1\1/.test(rtlAlpha);
-      if (known || (rtlAlpha.length >= 3 && latinAlpha.length === 0 && !hasRepeatedGarbage)) {
+      if (
+        !hasImpossibleInitial &&
+        (known || (rtlAlpha.length >= 3 && latinAlpha.length === 0 && !hasRepeatedGarbage))
+      ) {
         plausibleTokens++;
       }
     } else if (latinAlpha.length > 0) {
       const knownEn = isKnownEnglishWord(latinAlpha);
-      if (knownEn) matchedTokenCount++;
+      if (knownEn) {
+        matchedTokenCount++;
+        if (latinAlpha.length >= 3) longMatchedCount++;
+      }
       if (isPlausibleEnglishWord(latinAlpha)) {
         plausibleTokens++;
       }
@@ -422,6 +469,11 @@ export function scoreOcrQuality(
   }
 
   const dictionaryMatchRatio = matchedTokenCount / tokenCount;
+  const longDictRatio = longMatchedCount / tokenCount;
+  const shortOneTwoRatio = (singleCharFragments + twoCharTokens) / tokenCount;
+  const nonAlphaShare = (rawTokens.length - alphaTokens.length) / Math.max(1, rawTokens.length);
+  const mixedDigitLetterRatio = mixedDigitLetterCount / tokenCount;
+  const impossibleInitialRatio = impossibleInitialRtlCount / tokenCount;
 
   const replacementCount = (evalText.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
   const replacementPenalty = Math.min(0.8, (replacementCount / Math.max(1, evalText.length)) * 8);
@@ -433,6 +485,16 @@ export function scoreOcrQuality(
     (1 - Math.min(1, fragmentRatio * 1.4)) * 0.18 +
     (1 - Math.min(1, weirdSymbolRatio * 2)) * 0.1 -
     replacementPenalty;
+
+  if (impossibleInitialRatio > 0.03) {
+    charPlausibility -= Math.min(0.32, impossibleInitialRatio * 1.6);
+  }
+  if (shortOneTwoRatio > 0.58) {
+    charPlausibility -= Math.min(0.28, (shortOneTwoRatio - 0.58) * 1.25);
+  }
+  if (mixedDigitLetterRatio >= 0.06) {
+    charPlausibility -= Math.min(0.25, mixedDigitLetterRatio * 1.2);
+  }
 
   // Mixed-script inside single tokens or dense Latin consonant/case noise hurts plausibility
   const weirdMixedTokens = alphaTokens.filter(
@@ -515,32 +577,109 @@ export function scoreOcrQuality(
     rawScore = Math.min(rawScore, 26);
     failureReasons.push("excessive_single_char_fragments");
   }
+
+  const expectedBands = input.expectedLineBands ?? 0;
+  const recLines = input.recognizedLines ?? 0;
+  const hasLineNoiseExplosion =
+    expectedBands >= 2 &&
+    recLines > Math.max(expectedBands * 2.5, expectedBands + 12) &&
+    effectiveConfidence < 0.52 &&
+    longDictRatio < 0.08;
+  if (hasLineNoiseExplosion) {
+    rawScore = Math.min(rawScore, 26);
+    failureReasons.push("line_noise_explosion");
+  }
+
+  if (
+    tokenCount >= 12 &&
+    shortOneTwoRatio >= 0.63 &&
+    longDictRatio < 0.06 &&
+    effectiveConfidence < 0.54
+  ) {
+    rawScore = Math.min(rawScore, 28);
+    failureReasons.push("excessive_short_fragments");
+  }
+
+  if (
+    rawTokens.length >= 12 &&
+    nonAlphaShare >= 0.22 &&
+    (mixedDigitLetterRatio >= 0.06 || shortOneTwoRatio >= 0.58) &&
+    effectiveConfidence < 0.54
+  ) {
+    rawScore = Math.min(rawScore, 26);
+    failureReasons.push("noisy_symbols_and_digits");
+  }
+
   const isReadablePureRtl =
     arabicScriptShare >= 0.88 &&
     tokenCount >= 24 &&
     matchedTokenCount >= 10 &&
+    longMatchedCount >= 5 &&
     dictionaryMatchRatio >= 0.16 &&
     charPlausibility >= 0.65 &&
-    meanConfidence >= 0.24 &&
+    effectiveConfidence >= 0.28 &&
     fragmentRatio < 0.45 &&
+    shortOneTwoRatio < 0.6 &&
+    impossibleInitialRatio < 0.08 &&
+    !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
-  if (meanConfidence < 0.34 && dictionaryMatchRatio < 0.22 && !isReadablePureRtl) {
-    rawScore = Math.min(rawScore, 34);
+  const isReadableShortOrMixed =
+    tokenCount >= 5 &&
+    matchedTokenCount >= 3 &&
+    longMatchedCount >= 2 &&
+    dictionaryMatchRatio >= 0.14 &&
+    charPlausibility >= 0.58 &&
+    effectiveConfidence >= 0.34 &&
+    fragmentRatio < 0.45 &&
+    shortOneTwoRatio < 0.58 &&
+    impossibleInitialRatio < 0.08 &&
+    rawScore >= 46 &&
+    !hasLineNoiseExplosion &&
+    !embeddedLatinNoiseInRtl;
+
+  const isReadableEnglish =
+    latinScriptShare >= 0.72 &&
+    tokenCount >= 6 &&
+    matchedTokenCount >= 3 &&
+    longMatchedCount >= 2 &&
+    dictionaryMatchRatio >= 0.14 &&
+    charPlausibility >= 0.62 &&
+    effectiveConfidence >= 0.36 &&
+    latinDictHitRatio >= 0.14 &&
+    rawScore >= 44 &&
+    !hasLineNoiseExplosion;
+
+  if (
+    ((effectiveConfidence < 0.34 && dictionaryMatchRatio < 0.22) ||
+      (effectiveConfidence < 0.3 && (longDictRatio < 0.05 || shortOneTwoRatio >= 0.6))) &&
+    !isReadablePureRtl &&
+    !isReadableShortOrMixed &&
+    !isReadableEnglish
+  ) {
+    rawScore = Math.min(rawScore, 30);
     failureReasons.push("very_low_ocr_confidence");
   }
 
   const qualityScore = Math.max(0, Math.min(100, Math.round(rawScore)));
 
   const hasScriptFailure = failureReasons.some(
-    (r) => r.startsWith("script_mismatch") || r === "latin_hallucination_in_rtl_page"
+    (r) =>
+      r.startsWith("script_mismatch") ||
+      r === "latin_hallucination_in_rtl_page" ||
+      r === "latin_gibberish_low_dictionary_match" ||
+      r === "line_noise_explosion" ||
+      r === "excessive_short_fragments" ||
+      r === "noisy_symbols_and_digits"
   );
   const passed =
     !hasScriptFailure &&
     ((qualityScore >= 46 &&
       charPlausibility >= 0.48 &&
       !(tokenCount >= 6 && dictionaryMatchRatio < 0.2 && !(meanConfidence >= 0.72 && charPlausibility >= 0.72))) ||
-      isReadablePureRtl);
+      isReadablePureRtl ||
+      isReadableShortOrMixed ||
+      isReadableEnglish);
 
   if (!passed && failureReasons.length === 0) {
     if (dictionaryMatchRatio < 0.2) failureReasons.push("low_dictionary_coverage");
@@ -569,6 +708,7 @@ export interface OcrCoverageEvaluation {
   expectedLineBands: number;
   recognizedLines: number;
   possiblyIncomplete: boolean;
+  overFragmented: boolean;
   missingRegions: Array<{ y0Pct: number; y1Pct: number }>;
 }
 
@@ -577,7 +717,7 @@ export interface OcrCoverageEvaluation {
  * to detect missing vertical regions (e.g. bottom half omitted by layout segmentation).
  */
 export function evaluateOcrCoverage(input: {
-  lineBands: Array<{ y0: number; y1: number }>;
+  lineBands: Array<{ y0: number; y1: number; x0?: number; x1?: number }>;
   blocks: Array<{
     bbox: { x0: number; y0: number; x1: number; y1: number };
     lines?: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }>;
@@ -586,7 +726,14 @@ export function evaluateOcrCoverage(input: {
   text: string;
 }): OcrCoverageEvaluation {
   const pageH = Math.max(1, input.pageHeightPx);
-  const bands = (input.lineBands || []).filter((b) => b.y1 > b.y0);
+  // Ignore oversized non-prose illustration/seal/border-frame bands (>15% page height) so decorative plates don't trigger incomplete-coverage warnings
+  const proseBands = (input.lineBands || []).filter(
+    (b) => b.y1 > b.y0 && b.y1 - b.y0 <= pageH * 0.15
+  );
+  const bands =
+    proseBands.length > 0
+      ? proseBands
+      : (input.lineBands || []).filter((b) => b.y1 > b.y0 && b.y1 - b.y0 <= pageH * 0.25);
   const expectedLineBands = bands.length;
 
   const recognizedBoxes: Array<{ y0: number; y1: number }> = [];
@@ -610,6 +757,7 @@ export function evaluateOcrCoverage(input: {
       expectedLineBands: 0,
       recognizedLines,
       possiblyIncomplete: false,
+      overFragmented: false,
       missingRegions: [],
     };
   }
@@ -620,7 +768,7 @@ export function evaluateOcrCoverage(input: {
   for (const band of bands) {
     const normY0 = Math.max(0, Math.min(1, band.y0 / pageH));
     const normY1 = Math.max(normY0, Math.min(1, band.y1 / pageH));
-    const pad = 0.015;
+    const pad = 0.018;
     const hit = recognizedBoxes.some(
       (rb) => Math.min(normY1 + pad, rb.y1) > Math.max(normY0 - pad, rb.y0)
     );
@@ -637,7 +785,7 @@ export function evaluateOcrCoverage(input: {
   const bandMatchRatio = matchedBands / expectedLineBands;
   const lineCountRatio = Math.min(1, recognizedLines / expectedLineBands);
   const coverageRatio = Number(
-    Math.max(bandMatchRatio, Math.min(1, (bandMatchRatio * 0.65) + (lineCountRatio * 0.35))).toFixed(3)
+    Math.max(bandMatchRatio, Math.min(1, bandMatchRatio * 0.65 + lineCountRatio * 0.35)).toFixed(3)
   );
 
   // Merge adjacent missing bands into contiguous vertical regions
@@ -652,14 +800,19 @@ export function evaluateOcrCoverage(input: {
   }
 
   const possiblyIncomplete =
-    (expectedLineBands >= 5 && coverageRatio < 0.68) ||
-    (expectedLineBands >= 8 && recognizedLines < expectedLineBands * 0.52);
+    (expectedLineBands >= 6 && coverageRatio < 0.62) ||
+    (expectedLineBands >= 9 && recognizedLines < expectedLineBands * 0.5);
+
+  const overFragmented =
+    expectedLineBands >= 2 &&
+    recognizedLines > Math.max(expectedLineBands * 2.4, expectedLineBands + 12);
 
   return {
     coverageRatio,
     expectedLineBands,
     recognizedLines,
     possiblyIncomplete,
+    overFragmented,
     missingRegions,
   };
 }

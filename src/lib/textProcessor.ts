@@ -99,7 +99,7 @@ export function stripDiacriticsFromText(
   }
   return src
     .replace(/[\u064B-\u064D](?!$|\s|[.,،۔؟!؛:()«»])/g, "")
-    .replace(/\u0650(?!$|\s)/g, "")
+    .replace(/\u0650(?!$|\s|[.,،۔؟!؛:()«»])/g, "")
     .replace(/[\u064E\u064F\u0652-\u065F\u0670]/g, "");
 }
 
@@ -437,7 +437,32 @@ function integerToUrduWords(n: number): string {
   return parts.join(" ");
 }
 
-const ARABIC_ONES = ["", "واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثماية", "تسعة"];
+function decimalFractionToWords(frac: string, target: "ur" | "ar"): string {
+  const digitsOnly = frac.replace(/\D/g, "");
+  if (!digitsOnly) return "";
+  if (!digitsOnly.startsWith("0") && digitsOnly.length <= 2) {
+    const num = Number(digitsOnly);
+    return target === "ur" ? integerToUrduWords(num) : integerToArabicWords(num);
+  }
+  return Array.from(digitsOnly)
+    .map((ch) => (target === "ur" ? URDU_NUM_0_99[Number(ch)] : integerToArabicWords(Number(ch))))
+    .join(" ");
+}
+
+function ordinalToUrduWords(n: number, suffix: string): string {
+  if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n) || n > 999) {
+    return `${n}${suffix}`;
+  }
+  const isFeminineOrOblique = suffix === "ویں" || suffix === "وی";
+  if (n === 1) return isFeminineOrOblique ? (suffix === "وی" ? "پہلی" : "پہلی") : "پہلا";
+  if (n === 2) return isFeminineOrOblique ? "دوسری" : "دوسرا";
+  if (n === 3) return isFeminineOrOblique ? "تیسری" : "تیسرا";
+  if (n === 4) return isFeminineOrOblique ? "چوتھی" : "چوتھا";
+  if (n === 6) return isFeminineOrOblique ? "چھٹی" : "چھٹا";
+  return `${integerToUrduWords(n)}${suffix}`;
+}
+
+const ARABIC_ONES = ["", "واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية", "تسعة"];
 const ARABIC_TENS = ["", "عشرة", "عشرون", "ثلاثون", "أربعون", "خمسون", "ستون", "سبعون", "ثمانون", "تسعون"];
 
 function integerToArabicWords(n: number): string {
@@ -448,12 +473,12 @@ function integerToArabicWords(n: number): string {
   if (n === 10) return "عشرة";
   if (n === 11) return "أحد عشر";
   if (n === 12) return "اثنا عشر";
-  if (n >= 13 && n <= 19) return `${ARABIC_ONES[n - 10].replace("ثماية", "ثمانية")} عشر`;
-  if (n < 10) return ARABIC_ONES[n].replace("ثماية", "ثمانية");
+  if (n >= 13 && n <= 19) return `${ARABIC_ONES[n - 10]} عشر`;
+  if (n < 10) return ARABIC_ONES[n];
   if (n < 100) {
     const u = n % 10;
     const t = Math.floor(n / 10);
-    return u === 0 ? ARABIC_TENS[t] : `${ARABIC_ONES[u].replace("ثماية", "ثمانية")} و${ARABIC_TENS[t]}`;
+    return u === 0 ? ARABIC_TENS[t] : `${ARABIC_ONES[u]} و${ARABIC_TENS[t]}`;
   }
   const parts: string[] = [];
   let rem = n;
@@ -519,10 +544,14 @@ export function normalizeArabicForTts(
     out = stripDiacriticsFromText(out, true);
   }
   out = normalizeIndicDigitsToAscii(out)
+    .replace(/(\d{1,5})\s*[%٪]/g, (_, p) => `${integerToArabicWords(Number(p))} في المائة`)
+    .replace(/(\d{1,4})\.(\d{1,4})/g, (_, a, b) => `${integerToArabicWords(Number(a))} فاصلة ${decimalFractionToWords(b, "ar")}`)
     .replace(/(\d{3,4})\s*ھـ?/g, (_, y) => `${integerToArabicWords(Number(y))} هجري`)
-    .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, "$1، $2")
+    .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, (_, a, b) => `${integerToArabicWords(Number(a))}، ${integerToArabicWords(Number(b))}`)
     .replace(/(?<!\d)\d{1,5}(?!\d)/g, (d) => integerToArabicWords(Number(d)))
     .replace(/(?:^|\s)(?:—+|–+|-{2,})(?=\s|$)/g, "، ")
+    .replace(/[(«“‘]+/g, "")
+    .replace(/[)»”’]+(?=\s|$)/g, "، ")
     .replace(/([.,!?،۔؟؛:])(?=\S)/g, "$1 ");
   return out.replace(/\s+/g, " ").trim();
 }
@@ -684,11 +713,13 @@ export function joinBrokenLines(text: string): string {
       if (lines.length === 0) return "";
       if (lines.length === 1) return lines[0];
 
-      // Preserve short poetry couplets, headings, or bullet lists cleanly
+      // Preserve short poetry couplets, headings, or bullet lists cleanly; join wrapped 42+ char prose lines
       const avgLen =
         lines.reduce((sum, l) => sum + l.length, 0) / lines.length;
       const hasBullets = lines.some((l) => /^([•\-*–]|\d+[.)])\s/.test(l));
-      if (avgLen < 56 || hasBullets) {
+      const mostlyTerminated =
+        lines.filter((l) => /[.!?۔؟؛:]$/.test(l)).length >= Math.ceil(lines.length * 0.75);
+      if (hasBullets || avgLen < 42 || (avgLen < 54 && mostlyTerminated)) {
         return lines.join("\n");
       }
 
@@ -1065,11 +1096,17 @@ export function normalizeSegmentTextForLanguage(
       base = stripDiacriticsFromText(base, true);
     }
     base = normalizeIndicDigitsToAscii(base)
+      .replace(/(\d{1,3})\s*(ویں|واں|وی)(?=\s|$|[.,،۔؟!؛:])/g, (_, n, suf) => ordinalToUrduWords(Number(n), suf))
+      .replace(/(\d{1,5})\s*[%٪]/g, (_, p) => `${integerToUrduWords(Number(p))} فیصد`)
+      .replace(/(\d{1,4})\.(\d{1,4})/g, (_, a, b) => `${integerToUrduWords(Number(a))} اعشاریہ ${decimalFractionToWords(b, "ur")}`)
+      .replace(/(\d{1,4})\s*(?:ق\.?\s*م\.?|ق۔م)(?=\s|$|[.,،۔؟!؛:])/g, (_, y) => `${integerToUrduWords(Number(y))} قبل از مسیح`)
       .replace(/(\d{3,4})\s*ء(?=\s|$|[.,،۔؟!؛:])/g, (_, y) => `${integerToUrduWords(Number(y))} عیسوی`)
       .replace(/(\d{3,4})\s*[\u06BE\u06C1](?=\s|$|[.,،۔؟!؛:])/g, (_, y) => `${integerToUrduWords(Number(y))} ہجری`)
       .replace(/(\d{1,4})\s*\/\s*(\d{1,4})/g, (_, a, b) => `${integerToUrduWords(Number(a))}، ${integerToUrduWords(Number(b))}`)
       .replace(/(?<!\d)\d{1,6}(?!\d)/g, (d) => integerToUrduWords(Number(d)))
       .replace(/(?:^|\s)(?:—+|–+|-{2,})(?=\s|$)/g, "، ")
+      .replace(/[(«“‘]+/g, "")
+      .replace(/[)»”’]+(?=\s|$)/g, "، ")
       .replace(/([۔؟؛])(?=\S)/g, "$1 ")
       .replace(/([،,:!])(?=\S)/g, "$1 ");
     return base.replace(/\s+/g, " ").trim();
@@ -1673,7 +1710,7 @@ export function isLikelyOcrGibberish(text: string): boolean {
     }).length;
 
     if (
-      fragmentRatio >= 0.62 &&
+      fragmentRatio >= 0.64 &&
       longRealWords / tokens.length < 0.2 &&
       !hasRealEnglishWord &&
       totalRtlLexCount <= Math.max(2, Math.floor(tokens.length * 0.12))
@@ -1700,7 +1737,7 @@ export function isLikelyOcrGibberish(text: string): boolean {
     const latinLooksGibberish =
       !hasRealEnglishWord &&
       ((avgLen <= 3.7 && (shortRatio >= 0.65 || noVowelRatio >= 0.34)) ||
-        (latinWords.length >= 4 && capsOrTinyJunk / latinWords.length >= 0.32) ||
+        (latinWords.length >= 4 && capsOrTinyJunk / latinWords.length >= 0.34) ||
         (latinWords.length >= 6 && avgLen <= 3.85 && arabicWords.length >= 4));
 
     if (latinLooksGibberish) {
@@ -1710,9 +1747,8 @@ export function isLikelyOcrGibberish(text: string): boolean {
       const tinyRtlRatio =
         arabicWords.filter((w) => w.length <= 2).length / arabicWords.length;
       if (
-        avgRtlLen <= 3.2 ||
-        tinyRtlRatio >= 0.42 ||
-        totalRtlLexCount <= Math.max(3, Math.floor(arabicWords.length * 0.28))
+        (avgRtlLen <= 3.1 || tinyRtlRatio >= 0.44) &&
+        totalRtlLexCount <= Math.max(2, Math.floor(arabicWords.length * 0.25))
       ) {
         return true;
       }
@@ -1742,3 +1778,571 @@ export function isLikelyOcrGibberish(text: string): boolean {
 
   return false;
 }
+
+const VALID_POST_HONORIFIC_WORDS = new Set([
+  "نے", "کا", "کی", "کے", "کو", "سے", "میں", "پر", "اور", "بھی", "تو", "ہی", "یہ", "وہ",
+  "اس", "ان", "جو", "جس", "جن", "جب", "اب", "پھر", "صرف", "بہت", "کچھ", "کوئی", "سب",
+  "ہاں", "نہیں", "تشریف", "فرما", "فرمایا", "فرماتے", "حاضر", "دیکھ", "سنا", "بتایا",
+  "لکھا", "پوچھا", "اٹھے", "بیٹھے", "گئے", "آئے", "لائے", "ہوئے", "کعبہ", "والے",
+  "والی", "والا", "صلی", "اللہ", "الله", "علیہ", "عليه", "وسلم", "رضی", "رحمہ", "تعالی",
+  "کریم", "اکرم", "صاحب", "پاک", "آخر", "آخری", "اول", "مبارک", "خود", "اپنے", "اپنی",
+  "اپنا", "انھوں", "انہوں", "تم", "ہم", "کبھی", "ہمیشہ", "فوراً", "جلد", "عین", "ساتھ",
+  "پاس", "ہاتھ", "چہرہ", "لب", "دل", "گھر", "شہر", "مکہ", "مدینہ", "طائف", "قیام",
+]);
+
+const SAFE_ASPIRATE_H_TO_HE_REPAIRS: Record<string, string> = {
+  تہا: "تھا",
+  تہی: "تھی",
+  تہے: "تھے",
+  تہیں: "تھیں",
+  ابہی: "ابھی",
+  کبہی: "کبھی",
+  سبہی: "سبھی",
+  کچہ: "کچھ",
+  مجہ: "مجھ",
+  مجہے: "مجھے",
+  تجہ: "تجھ",
+  تجہے: "تجھے",
+  سمجہ: "سمجھ",
+  سمجہے: "سمجھے",
+  سمجہا: "سمجھا",
+  سمجہی: "سمجھی",
+  پڑہ: "پڑھ",
+  پڑہا: "پڑھا",
+  پڑہی: "پڑھی",
+  پڑہے: "پڑھے",
+  بڑہ: "بڑھ",
+  بڑہا: "بڑھا",
+  بڑہی: "بڑھی",
+  بڑہے: "بڑھے",
+  چڑہ: "چڑھ",
+  چڑہا: "چڑھا",
+  چڑہی: "چڑھی",
+  چڑہے: "چڑھے",
+  لکہ: "لکھ",
+  لکہا: "لکھا",
+  لکہی: "لکھی",
+  لکہے: "لکھے",
+  دیکہا: "دیکھا",
+  دیکہی: "دیکھی",
+  دیکہے: "دیکھے",
+  رکہا: "رکھا",
+  رکہی: "رکھی",
+  رکہے: "رکھے",
+};
+
+function isGarbledSalatCluster(tok: string): boolean {
+  const bare = stripDiacriticsFromText(tok).replace(/[^\u0600-\u06FF0-9A-Za-z]/g, "");
+  if (!bare || bare.length < 2 || bare.length > 10) return false;
+  if (bare.includes("ﷺ")) return false;
+  const urNorm = normalizeArabicUrduVariants(bare, "ur");
+  if (VALID_POST_HONORIFIC_WORDS.has(urNorm)) return false;
+  // Never rewrite words in Urdu/Arabic function lists
+  if (
+    new RegExp(URDU_FUNCTION_WORDS_RE.source).test(` ${urNorm} `) ||
+    new RegExp(ARABIC_COMMON_WORDS_RE.source).test(` ${normalizeArabicUrduVariants(bare, "ar")} `)
+  ) {
+    return false;
+  }
+  const retroflexOrCluster = (bare.match(/[ٹڈڑظپچگ]/g) || []).length;
+  const weirdDigitsOrLatin = /[0-9A-Za-z]/.test(bare) && /[\u0600-\u06FF]/.test(bare);
+  const looksLikeSalatMangle =
+    /(?:ٹپ|ڈل|ڈپ|یلپ|ٹیل|لکڈ|ڈیٹ|ٹاہ|ڈلن|پٹیل|پظ|ٹنل|چٹ|ظل|ٹک)/.test(bare);
+  return looksLikeSalatMangle || retroflexOrCluster >= 2 || weirdDigitsOrLatin;
+}
+
+/**
+ * Applies strictly high-confidence, dictionary-safe offline post-OCR repairs
+ * for Urdu Nastaliq & Arabic Naskh without hallucinating or deleting real words.
+ */
+export function applySafeRtlOcrPostCorrections(
+  text: string,
+  options: { targetScript?: "ur" | "ar" | "mixed" } = {}
+): { text: string; correctionsCount: number } {
+  if (!text) return { text: "", correctionsCount: 0 };
+  let correctionsCount = 0;
+  let out = normalizeArabicPresentationForms(text);
+
+  // 1. Rejoin unambiguously split Urdu particles & common function words
+  if (options.targetScript !== "ar") {
+    const splitFixes: Array<[RegExp, string]> = [
+      [/(^|[\s«"(])م\s+یں(?=$|[\s۔،؟!؛:"')»])/g, "$1میں"],
+      [/(^|[\s«"(])ک\s+([ےیاوہ])(?=$|[\s۔،؟!؛:"')»])/g, "$1ک$2"],
+      [/(^|[\s«"(])پ\s+ر(?=$|[\s۔،؟!؛:"')»])/g, "$1پر"],
+      [/(^|[\s«"(])س\s+ے(?=$|[\s۔،؟!؛:"')»])/g, "$1سے"],
+      [/(^|[\s«"(])ن\s+ے(?=$|[\s۔،؟!؛:"')»])/g, "$1نے"],
+      [/(^|[\s«"(])ہ\s+(ے|یں|وا|وئی|وئے|وتا|وتی|وتے)(?=$|[\s۔،؟!؛:"')»])/g, "$1ہ$2"],
+      [/(^|[\s«"(])تھ\s+([ایے]|یں)(?=$|[\s۔،؟!؛:"')»])/g, "$1تھ$2"],
+      [/(^|[\s«"(])بھ\s+ی(?=$|[\s۔،؟!؛:"')»])/g, "$1بھی"],
+      [/(^|[\s«"(])نہ\s+یں(?=$|[\s۔،؟!؛:"')»])/g, "$1نہیں"],
+      [/(^|[\s«"(])چنان\s+چہ(?=$|[\s۔،؟!؛:"')»])/g, "$1چنانچہ"],
+      [/(^|[\s«"(])کیون\s+کہ(?=$|[\s۔،؟!؛:"')»])/g, "$1کیونکہ"],
+      [/(^|[\s«"(])ا\s+(للہ|ور|پنے|پنی|پنا)(?=$|[\s۔،؟!؛:"')»])/g, "$1ا$2"],
+      [/(^|[\s«"(])رسو\s+ل(?=$|[\s۔،؟!؛:"')»])/g, "$1رسول"],
+    ];
+    for (const [re, rep] of splitFixes) {
+      out = out.replace(re, (_m, g1, g2) => {
+        correctionsCount++;
+        if (typeof g2 === "string") {
+          return rep.replace("$1", g1 || "").replace("$2", g2);
+        }
+        return rep.replace("$1", g1 || "");
+      });
+    }
+
+    // 2. Fix high-confidence ہ -> ھ aspirate non-words (exclude Urdu/Arabic punctuation like ۔ ، ؟ ؛)
+    out = out.replace(/[\u0620-\u064A\u066E-\u06D3\u06D5\u064B-\u0652\u0670]+/g, (word) => {
+      const bare = stripDiacriticsFromText(word);
+      const urForm = normalizeArabicUrduVariants(bare, "ur");
+      const replacement = SAFE_ASPIRATE_H_TO_HE_REPAIRS[urForm];
+      if (replacement && replacement !== word) {
+        correctionsCount++;
+        return replacement;
+      }
+      return word;
+    });
+
+    // 3. Contextual ﷺ repair immediately after honorific prefixes ("رسول اللہ", "آپ", "نبی", "حضور", "آنحضرت", "محمد")
+    const lines = out.split("\n");
+    out = lines
+      .map((line) => {
+        const toks = line.split(/\s+/).filter(Boolean);
+        if (toks.length < 2) return line;
+        const rebuilt: string[] = [];
+        for (let i = 0; i < toks.length; i++) {
+          const prevClean = i > 0 ? stripDiacriticsFromText(toks[i - 1]).replace(/[^\u0600-\u06FF]/g, "") : "";
+          const prev2Clean = i > 1 ? stripDiacriticsFromText(toks[i - 2]).replace(/[^\u0600-\u06FF]/g, "") : "";
+          const hasStrongHonorificPrefix =
+            (prev2Clean === "رسول" && (prevClean === "اللہ" || prevClean === "الله")) ||
+            prevClean === "آنحضرت" ||
+            prevClean === "حضور" ||
+            prevClean === "نبی" ||
+            prevClean === "پیغمبر" ||
+            prevClean === "محمد" ||
+            (prevClean === "آپ" && isGarbledSalatCluster(toks[i]));
+
+          if (hasStrongHonorificPrefix && isGarbledSalatCluster(toks[i])) {
+            // Check if the garbled ﷺ calligraph was split into 2 adjacent junk tokens
+            if (i + 1 < toks.length && isGarbledSalatCluster(toks[i + 1])) {
+              i++;
+            }
+            rebuilt.push("ﷺ");
+            correctionsCount++;
+            continue;
+          }
+          rebuilt.push(toks[i]);
+        }
+        return rebuilt.join(" ");
+      })
+      .join("\n");
+  }
+
+  // 4. Remove stray spaces before combining harakat marks & normalize Arabic/Urdu punctuation spacing
+  const beforePunct = out;
+  out = out
+    .replace(/\s+([\u064B-\u065F\u0670]+)/g, "$1")
+    .replace(/\s+([۔،؟؛!])/g, "$1")
+    .replace(/([۔،؟؛])(?=[\u0600-\u06FFA-Za-z0-9])/g, "$1 ");
+
+  // Clean isolated ©/O/@ acting as Quranic Ayah separator ۝ strictly between vocalized Arabic words
+  out = out.replace(
+    /([\u0600-\u06FF]*[\u064B-\u0652][\u0600-\u06FF\u064B-\u0652]*)\s+[©O®@]\s+([\u0600-\u06FF]*[\u064B-\u0652][\u0600-\u06FF\u064B-\u0652]*)/g,
+    (_, a, b) => {
+      correctionsCount++;
+      return `${a} ۝ ${b}`;
+    }
+  );
+  if (out !== beforePunct && correctionsCount === 0) {
+    correctionsCount++;
+  }
+
+  return { text: out, correctionsCount };
+}
+
+/**
+ * Applies deterministic, zero-hallucination post-OCR repairs for English / Latin text:
+ * - Expands typographic ligatures (ﬁ ﬂ ﬀ ﬃ ﬄ) & normalizes smart quotes/dashes
+ * - Strips stray vertical-bar border artifacts (|, ¦, │)
+ * - Repairs obvious digit-confusable letters inside numeric IDs/years/phones (e.g. 437l -> 4371, 199O -> 1990)
+ * - Fixes missing space after sentence/clause punctuation before letters while preserving decimals & URLs
+ */
+export function applySafeEnglishOcrPostCorrections(
+  text: string
+): { text: string; correctionsCount: number } {
+  if (!text) return { text: "", correctionsCount: 0 };
+  let correctionsCount = 0;
+  let out = text
+    .replace(/\uFB00/g, "ff")
+    .replace(/\uFB01/g, "fi")
+    .replace(/\uFB02/g, "fl")
+    .replace(/\uFB03/g, "ffi")
+    .replace(/\uFB04/g, "ffl")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, " — ")
+    .replace(/[|│┃¦]+/g, " ");
+
+  const beforeRepairs = out;
+  // Soft-hyphen line wrap inside English words ("comprehen-\nsive" -> "comprehensive")
+  out = out.replace(/([A-Za-z]{2,})-\s*\n\s*([a-z]{2,})/g, (_, a, b) => {
+    correctionsCount++;
+    return `${a}${b}`;
+  });
+  // Numeric tokens where OCR confused l/I with 1 or O with 0 (e.g. "437l" -> "4371", "199O" -> "1990")
+  out = out.replace(/\b(\d+)([lIOo])(?=\d|\b)/g, (full, digits, conf) => {
+    const mapped = conf === "O" || conf === "o" ? "0" : "1";
+    correctionsCount++;
+    return `${digits}${mapped}`;
+  });
+  out = out.replace(/\b([lI])(\d{2,})\b/g, (_, _conf, digits) => {
+    correctionsCount++;
+    return `1${digits}`;
+  });
+  // Missing space after comma/semicolon/colon/sentence period when followed by an English word (avoid URLs/decimals)
+  out = out.replace(
+    /([A-Za-z]{2,}[,;!?])([A-Za-z]{2,})/g,
+    (_, left, right) => {
+      correctionsCount++;
+      return `${left} ${right}`;
+    }
+  );
+  out = out.replace(/\s{2,}/g, " ").trim();
+  if (out !== beforeRepairs && correctionsCount === 0) {
+    correctionsCount++;
+  }
+  return { text: out, correctionsCount };
+}
+
+/**
+ * Decodes raw .txt file bytes cleanly across UTF-8 (with or without BOM), UTF-16LE/BE,
+ * and legacy Windows-1256 (Arabic/Urdu ANSI) or Windows-1252 (English ANSI) 100% offline.
+ */
+export function decodeTextFileBytes(
+  bytes: Uint8Array
+): { text: string; encoding: string } {
+  if (!bytes || bytes.byteLength === 0) {
+    return { text: "", encoding: "utf-8" };
+  }
+
+  const decodeUtf16BeSafe = (slice: Uint8Array): string => {
+    try {
+      return new TextDecoder("utf-16be").decode(slice);
+    } catch {
+      const swapped = new Uint8Array(slice.length);
+      for (let i = 0; i + 1 < slice.length; i += 2) {
+        swapped[i] = slice[i + 1];
+        swapped[i + 1] = slice[i];
+      }
+      return new TextDecoder("utf-16le").decode(swapped);
+    }
+  };
+
+  // 1. Explicit BOM checks
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return {
+      text: new TextDecoder("utf-8").decode(bytes.subarray(3)).replace(/^\uFEFF/, ""),
+      encoding: "utf-8-bom",
+    };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return {
+      text: new TextDecoder("utf-16le").decode(bytes.subarray(2)).replace(/^\uFEFF/, ""),
+      encoding: "utf-16le",
+    };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return {
+      text: decodeUtf16BeSafe(bytes.subarray(2)).replace(/^\uFEFF/, ""),
+      encoding: "utf-16be",
+    };
+  }
+
+  // 2. BOM-less UTF-16LE / UTF-16BE heuristic on sample prefix
+  const sampleLen = Math.min(bytes.length, 512);
+  if (sampleLen >= 8 && sampleLen % 2 === 0) {
+    let evenZeros = 0;
+    let oddZeros = 0;
+    const pairs = Math.floor(sampleLen / 2);
+    for (let i = 0; i < pairs * 2; i += 2) {
+      if (bytes[i] === 0) evenZeros++;
+      if (bytes[i + 1] === 0) oddZeros++;
+    }
+    if (oddZeros >= pairs * 0.28 && evenZeros < pairs * 0.08) {
+      return {
+        text: new TextDecoder("utf-16le").decode(bytes).replace(/^\uFEFF/, ""),
+        encoding: "utf-16le",
+      };
+    }
+    if (evenZeros >= pairs * 0.28 && oddZeros < pairs * 0.08) {
+      return {
+        text: decodeUtf16BeSafe(bytes).replace(/^\uFEFF/, ""),
+        encoding: "utf-16be",
+      };
+    }
+  }
+
+  // 3. Strict UTF-8 validation first
+  try {
+    const strictUtf8 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return { text: strictUtf8.replace(/^\uFEFF/, ""), encoding: "utf-8" };
+  } catch {
+    // Disambiguate legacy Windows-1256 (Arabic/Urdu ANSI) vs Windows-1252 (English ANSI)
+    let asciiLetters = 0;
+    let win1256ArabicBytes = 0;
+    let win1252PunctBytes = 0;
+    const scanLen = Math.min(bytes.length, 4096);
+    for (let i = 0; i < scanLen; i++) {
+      const b = bytes[i];
+      if ((b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)) {
+        asciiLetters++;
+      } else if (b >= 0xc1 && b <= 0xed) {
+        win1256ArabicBytes++;
+      } else if (b >= 0x91 && b <= 0x97) {
+        win1252PunctBytes++;
+      }
+    }
+
+    if (win1256ArabicBytes > 0 && (win1256ArabicBytes >= asciiLetters * 0.35 || win1252PunctBytes === 0)) {
+      try {
+        const win1256 = new TextDecoder("windows-1256").decode(bytes);
+        return { text: win1256, encoding: "windows-1256" };
+      } catch {
+        // fallback below
+      }
+    }
+    try {
+      const win1252 = new TextDecoder("windows-1252").decode(bytes);
+      return { text: win1252, encoding: "windows-1252" };
+    } catch {
+      try {
+        const win1256 = new TextDecoder("windows-1256").decode(bytes);
+        return { text: win1256, encoding: "windows-1256" };
+      } catch {
+        return { text: new TextDecoder("utf-8").decode(bytes), encoding: "utf-8" };
+      }
+    }
+  }
+}
+
+function detectTxtChapterHeading(block: string): string | undefined {
+  const firstLine = (block || "").split("\n")[0]?.trim() || "";
+  if (!firstLine || firstLine.length < 3 || firstLine.length > 90) return undefined;
+
+  // Markdown heading (# .. ###### Heading)
+  const md = firstLine.match(/^#{1,6}\s+(.+)$/);
+  if (md) return md[1].trim().slice(0, 80);
+
+  // Explicit English chapter / part heading
+  if (
+    /^(?:chapter|part|section|book|preface|introduction|prologue|epilogue|appendix|foreword|lesson|unit|act|scene)\b(?:\s+(?:\d+|[ivxlcdm]+))?(?:[:.\-–—]\s*.+)?$/i.test(
+      firstLine
+    )
+  ) {
+    return firstLine.slice(0, 80);
+  }
+
+  // Explicit Urdu / Arabic heading keywords
+  if (
+    /^(?:باب|فصل|عنوان|حصہ|جلد|مقدمہ|دیباچہ|تعارف|خاتمہ|عرض\s+ناشر|پیش\s+لفظ|فہرست|سبق|مضمون|خطبہ|غزوہ|سورة|سورت|الدرس|المقدمة|الفصل|الباب|التمهيد|الخاتمة|الجزء|المجلد|المبحث|المطلب|حديث)\b/i.test(
+      firstLine
+    ) &&
+    firstLine.length <= 75
+  ) {
+    return firstLine.slice(0, 80);
+  }
+
+  // Numbered short standalone heading without terminal sentence punctuation
+  if (
+    /^(?:[\d\u0660-\u0669\u06F0-\u06F9]+[.)۔:\-–]|\(\s*[\d\u0660-\u0669\u06F0-\u06F9]+\s*\))\s*\S+/.test(
+      firstLine
+    ) &&
+    firstLine.length <= 58 &&
+    !/[۔.!?؟،]$/.test(firstLine)
+  ) {
+    return firstLine.slice(0, 80);
+  }
+
+  // Standalone short title block (1 line, 2-7 words, no sentence period)
+  if (!block.includes("\n") && firstLine.length >= 4 && firstLine.length <= 44) {
+    const words = firstLine.split(/\s+/).filter(Boolean);
+    if (words.length >= 1 && words.length <= 7 && !/[۔.!?؟،,;:\-—]$/.test(firstLine)) {
+      return firstLine;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Parses a raw `.txt` string into structured, paginated BookPage[] + Table of Contents chapters.
+ * Supports KitabSuno `=== Page N ===` / `=== صفحہ N ===` markers, `\f` form feeds,
+ * Markdown/Urdu/Arabic/English chapter detection, and clean paragraph wrapping preservation.
+ */
+export function parseTxtToStructuredPages(
+  rawText: string,
+  options: { targetCharsPerPage?: number; preserveExplicitBreaks?: boolean } = {}
+): {
+  pages: BookPage[];
+  chapters: Array<{ title: string; pageNumber: number }>;
+} {
+  const targetChars = Math.max(800, options.targetCharsPerPage ?? 2000);
+  const hardMaxChars = Math.round(targetChars * 1.42);
+  const preserveExplicit = options.preserveExplicitBreaks !== false;
+
+  const cleanNormalized = normalizeArabicPresentationForms(rawText || "")
+    .replace(/\u0000/g, "")
+    .replace(/\r\n?/g, "\n")
+    .trim();
+
+  if (!cleanNormalized) {
+    return {
+      pages: [{ pageNumber: 1, text: "", isScanned: false, ocrStatus: "done" }],
+      chapters: [],
+    };
+  }
+
+  const EXPLICIT_BREAK_RE =
+    /(?:\f+|^(?:={3,}\s*(?:page|pg\.?|صفحہ)\s*[\d\u0660-\u0669\u06F0-\u06F9]+\s*={3,}|-{3,}\s*(?:page|pg\.?|صفحہ)\s*[\d\u0660-\u0669\u06F0-\u06F9]+\s*-{3,})$)/gim;
+
+  const hasExplicitBreaks = preserveExplicit && EXPLICIT_BREAK_RE.test(cleanNormalized);
+  EXPLICIT_BREAK_RE.lastIndex = 0;
+
+  const chapters: Array<{ title: string; pageNumber: number }> = [];
+  const seenChapters = new Set<string>();
+  const registerChapter = (title: string | undefined, pageNumber: number) => {
+    if (!title) return;
+    const key = `${pageNumber}:${title}`;
+    if (seenChapters.has(key)) return;
+    seenChapters.add(key);
+    chapters.push({ title, pageNumber });
+  };
+
+  if (hasExplicitBreaks) {
+    // If file begins with an export metadata header before the first explicit page marker,
+    // trim the preamble so Page 1 stays Page 1 on round-trip re-import.
+    const firstMarkerMatch = EXPLICIT_BREAK_RE.exec(cleanNormalized);
+    EXPLICIT_BREAK_RE.lastIndex = 0;
+    let bodyForSplit = cleanNormalized;
+    if (firstMarkerMatch && firstMarkerMatch.index > 0) {
+      const preamble = cleanNormalized.slice(0, firstMarkerMatch.index).trim();
+      if (
+        /^(?:title\s*:|author\s*:|language\s*:|chapters?\s*:|={3,}|---\s*kitabsuno)/im.test(
+          preamble
+        ) ||
+        preamble.length <= 900
+      ) {
+        bodyForSplit = cleanNormalized.slice(firstMarkerMatch.index);
+      }
+    }
+
+    const sections = bodyForSplit
+      .split(EXPLICIT_BREAK_RE)
+      .map((s) => joinBrokenLines(s).replace(/^#{1,3}\s+/gm, "").trim())
+      .filter(Boolean);
+
+    if (sections.length >= 1) {
+      const pages: BookPage[] = sections.map((secText, idx) => {
+        const pageNumber = idx + 1;
+        const firstPara = secText.split(/\n{2,}/)[0] || "";
+        const heading = detectTxtChapterHeading(firstPara);
+        registerChapter(heading, pageNumber);
+        return {
+          pageNumber,
+          text: secText,
+          chapterTitle: heading,
+          isScanned: false,
+          ocrStatus: "done",
+        };
+      });
+      return { pages, chapters };
+    }
+  }
+
+  // Split plain text into clean blocks separated by blank lines or horizontal dividers (=== / ---)
+  const rawBlocks = cleanNormalized
+    .split(/\n(?:\s*(?:[-=_*]{3,}|[۔]{3,})\s*\n+|\n+)/)
+    .map((b) => {
+      // Strip markdown heading hashes cleanly for display while detecting heading
+      const headingOnly = b.trim().match(/^#{1,3}\s+(.+)$/);
+      if (headingOnly) return headingOnly[1].trim();
+      return joinBrokenLines(b).replace(/^#{1,3}\s+/gm, "").trim();
+    })
+    .filter(Boolean);
+
+  // Split any oversized single block without blank lines cleanly at sentence boundaries
+  const normalizedBlocks: string[] = [];
+  for (const blk of rawBlocks) {
+    if (blk.length <= hardMaxChars) {
+      normalizedBlocks.push(blk);
+      continue;
+    }
+    const sentences = splitParagraphIntoSentences(blk, 260);
+    let chunk = "";
+    for (const s of sentences) {
+      if (chunk && chunk.length + 2 + s.length > targetChars) {
+        normalizedBlocks.push(chunk.trim());
+        chunk = s;
+      } else {
+        chunk = chunk ? `${chunk} ${s}` : s;
+      }
+    }
+    if (chunk.trim()) normalizedBlocks.push(chunk.trim());
+  }
+
+  const pages: BookPage[] = [];
+  let curBlocks: string[] = [];
+  let curChars = 0;
+  let curHeading: string | undefined;
+
+  const flushPage = () => {
+    if (curBlocks.length === 0) return;
+    const pageNumber = pages.length + 1;
+    const text = curBlocks.join("\n\n").trim();
+    if (curHeading) {
+      registerChapter(curHeading, pageNumber);
+    }
+    pages.push({
+      pageNumber,
+      text,
+      chapterTitle: curHeading,
+      isScanned: false,
+      ocrStatus: "done",
+    });
+    curBlocks = [];
+    curChars = 0;
+    curHeading = undefined;
+  };
+
+  for (let i = 0; i < normalizedBlocks.length; i++) {
+    const blk = normalizedBlocks[i];
+    const heading = detectTxtChapterHeading(blk);
+    const nextPageThreshold = Math.round(targetChars * 0.38);
+
+    // Start new page cleanly before major headings if current page already has real content
+    if (heading && curBlocks.length > 0 && curChars >= nextPageThreshold) {
+      flushPage();
+    } else if (curBlocks.length > 0 && curChars + blk.length + 2 > targetChars) {
+      // Avoid stranding a heading alone at the very bottom of a page
+      flushPage();
+    }
+
+    if (heading) {
+      if (!curHeading) curHeading = heading;
+      else {
+        // Still record mid-page chapter heading in TOC mapped to this page
+        registerChapter(heading, pages.length + 1);
+      }
+    }
+
+    curBlocks.push(blk);
+    curChars += blk.length + 2;
+  }
+  flushPage();
+
+  if (pages.length === 0) {
+    pages.push({ pageNumber: 1, text: cleanNormalized, isScanned: false, ocrStatus: "done" });
+  }
+
+  return { pages, chapters };
+}
+

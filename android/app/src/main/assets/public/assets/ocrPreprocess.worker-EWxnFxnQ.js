@@ -1,0 +1,1 @@
+function e(e){return new Worker(`/assets/ocrPreprocess.worker-CFWeHpJV.js`,{name:e?.name})}export{e as default};

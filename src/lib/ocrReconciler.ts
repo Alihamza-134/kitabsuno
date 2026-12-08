@@ -1,5 +1,7 @@
 import type { BookPage } from "../types/book";
 import {
+  applySafeEnglishOcrPostCorrections,
+  applySafeRtlOcrPostCorrections,
   detectLanguage,
   isLikelyOcrGibberish,
   joinBrokenLines,
@@ -130,13 +132,22 @@ export function cleanTesseractOcrText(
     .split(/\n{2,}/)
     .map((block) => {
       const cleaned = block.replace(/\s+/g, " ").trim();
+      const postTarget = isArabicPreferredBundle(langBundle)
+        ? "ar"
+        : isUrduPreferredBundle(langBundle)
+          ? "ur"
+          : "mixed";
+      const repaired =
+        langBundle === "eng"
+          ? applySafeEnglishOcrPostCorrections(cleaned).text
+          : applySafeRtlOcrPostCorrections(cleaned, { targetScript: postTarget }).text;
       if (isUrduPreferredBundle(langBundle)) {
-        return normalizeWordForScript(cleaned, "ur");
+        return normalizeWordForScript(repaired, "ur");
       }
       if (isArabicPreferredBundle(langBundle)) {
-        return normalizeWordForScript(cleaned, "ar");
+        return normalizeWordForScript(repaired, "ar");
       }
-      return cleaned;
+      return repaired;
     })
     .filter((p) => {
       if (!p) return false;
@@ -345,18 +356,33 @@ export function scoreTesseractCandidate(
     normalizeWordForScript(joined, "ar").match(ARABIC_WORD_LEXICON_RE) || []
   ).length;
   const tokens = joined.split(/\s+/).filter(Boolean);
-  const meaningfulTokens = tokens.filter((t) => t.length >= 2).length;
-  const singleCharNoise = tokens.filter(
-    (t) => t.length === 1 && !/[وIa0-9]/.test(t)
-  ).length;
+  const meaningfulTokens = tokens.filter((t) => {
+    const letters = t.replace(/[^\p{L}]/gu, "");
+    return letters.length >= 3;
+  }).length;
+  const shortFragmentNoise = tokens.filter((t) => {
+    const letters = t.replace(/[^\p{L}]/gu, "");
+    return letters.length === 1 && !/[وIa]/.test(letters);
+  }).length;
+  const twoCharOrLess = tokens.filter((t) => {
+    const letters = t.replace(/[^\p{L}]/gu, "");
+    return letters.length >= 1 && letters.length <= 2;
+  }).length;
+  const shortRatio = tokens.length > 0 ? twoCharOrLess / tokens.length : 0;
+  const nonAlphaNoise = tokens.filter((t) => !/[\p{L}]/u.test(t)).length;
+  const nonAlphaRatio = tokens.length > 0 ? nonAlphaNoise / tokens.length : 0;
+  const fragmentPenalty =
+    shortFragmentNoise * 4 +
+    (tokens.length >= 10 && shortRatio > 0.62 ? (shortRatio - 0.62) * 120 : 0) +
+    (tokens.length >= 10 && nonAlphaRatio > 0.2 ? (nonAlphaRatio - 0.2) * 90 : 0);
 
   return (
-    Math.min(100, Math.max(0, confidence)) +
-    Math.min(60, rtlChars * 0.45) +
-    Math.min(30, strictUrduChars * 2 + pureArabicChars * 2) +
-    Math.min(36, (urduLexHits + arabicLexHits) * 3) +
-    Math.min(40, meaningfulTokens * 1.2) -
-    singleCharNoise * 4
+    Math.min(100, Math.max(0, confidence)) * 1.15 +
+    Math.min(35, rtlChars * 0.35) +
+    Math.min(20, strictUrduChars * 1.5 + pureArabicChars * 1.5) +
+    Math.min(32, (urduLexHits + arabicLexHits) * 2.5) +
+    Math.min(35, meaningfulTokens * 1.1) -
+    fragmentPenalty
   );
 }
 
@@ -604,7 +630,9 @@ function collectCandidateLines(candidate: TwoPassCandidate): OcrLineBlock[] {
       });
     }
   }
-  return lines.sort((a, b) => a.bbox.y0 - b.bbox.y0);
+  return lines.sort(
+    (a, b) => (a.bbox.y0 + a.bbox.y1) * 0.5 - (b.bbox.y0 + b.bbox.y1) * 0.5
+  );
 }
 
 function lineVerticalOverlapRatio(
@@ -614,6 +642,99 @@ function lineVerticalOverlapRatio(
   const overlap = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
   const minH = Math.max(1e-4, Math.min(a.y1 - a.y0, b.y1 - b.y0));
   return overlap / minH;
+}
+
+function horizontalOverlapRatio(
+  a: { x0: number; x1: number },
+  b: { x0: number; x1: number }
+): number {
+  const overlap = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0));
+  const minW = Math.max(1e-4, Math.min(a.x1 - a.x0, b.x1 - b.x0));
+  return overlap / minW;
+}
+
+function bboxCenterX(box: { x0: number; x1: number }): number {
+  return (box.x0 + box.x1) * 0.5;
+}
+
+function normalizeTokenForDedup(tok: string): string {
+  const forms = normalizeArabicPresentationForms(tok || "")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+    .toLowerCase();
+  return normalizeArabicUrduVariants(forms, "ur");
+}
+
+function tokensMatchForDedup(a: string, b: string): boolean {
+  const na = normalizeTokenForDedup(a);
+  const nb = normalizeTokenForDedup(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (
+    na.length >= 3 &&
+    nb.length >= 3 &&
+    Math.abs(na.length - nb.length) <= 2 &&
+    (na.includes(nb) || nb.includes(na))
+  ) {
+    return true;
+  }
+  if (Math.abs(na.length - nb.length) <= 1 && Math.min(na.length, nb.length) >= 4) {
+    let diffs = 0;
+    const minLen = Math.min(na.length, nb.length);
+    for (let i = 0; i < minLen; i++) {
+      if (na[i] !== nb[i]) diffs++;
+      if (diffs > 1) return false;
+    }
+    return diffs + Math.abs(na.length - nb.length) <= 1;
+  }
+  return false;
+}
+
+function orderLineWordsWithInlineLtrRuns<T extends OcrWordBox>(
+  words: T[],
+  isRtlLine: boolean
+): T[] {
+  const ordered = [...words].sort((a, b) =>
+    isRtlLine
+      ? bboxCenterX(b.bbox) - bboxCenterX(a.bbox)
+      : bboxCenterX(a.bbox) - bboxCenterX(b.bbox)
+  );
+  if (!isRtlLine || ordered.length < 2) return ordered;
+
+  const isLatinWord = (w: OcrWordBox) =>
+    /[A-Za-z]/.test(w.text) && !/[\u0600-\u06FF]/.test(w.text);
+  const isNeutralConnector = (w: OcrWordBox) =>
+    !/[\u0600-\u06FF\p{L}]/u.test(w.text) && /[0-9/\-–&]/.test(w.text);
+
+  let i = 0;
+  while (i < ordered.length) {
+    if (!isLatinWord(ordered[i])) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    let latinCount = 1;
+    while (j < ordered.length) {
+      if (isLatinWord(ordered[j])) {
+        latinCount++;
+        j++;
+      } else if (
+        isNeutralConnector(ordered[j]) &&
+        j + 1 < ordered.length &&
+        isLatinWord(ordered[j + 1])
+      ) {
+        j++;
+      } else {
+        break;
+      }
+    }
+    if (latinCount >= 2) {
+      const sub = ordered.slice(i, j).sort((a, b) => bboxCenterX(a.bbox) - bboxCenterX(b.bbox));
+      ordered.splice(i, j - i, ...sub);
+    }
+    i = j;
+  }
+  return ordered;
 }
 
 function mergeMissingWordsOnLine(
@@ -638,14 +759,18 @@ function mergeMissingWordsOnLine(
     detectedBaseLang === "ar" ? "ar" : detectedBaseLang === "ur" ? "ur" : "mixed";
 
   const usedAlt = new Set<number>();
-  const mergedBoxes: OcrWordBox[] = [];
+  type TaggedWord = OcrWordBox & { _fromAltRescue?: boolean };
+  const mergedBoxes: TaggedWord[] = [];
 
   for (const bw of baseWords) {
     const bwEval = scoreWordLanguageAlignment(bw.text, baseBundle, bw.confidence);
     let bestAltIdx = -1;
     let bestAwEval: { script: "ur" | "ar" | "en" | "neutral"; score: number } | null = null;
     for (let i = 0; i < altWords.length; i++) {
-      if (bboxOverlapRatio(bw.bbox, altWords[i].bbox) < 0.3) continue;
+      const ov2d = bboxOverlapRatio(bw.bbox, altWords[i].bbox);
+      const xOv = horizontalOverlapRatio(bw.bbox, altWords[i].bbox);
+      const yOv = lineVerticalOverlapRatio(bw.bbox, altWords[i].bbox);
+      if (ov2d < 0.28 && !(xOv >= 0.42 && yOv >= 0.25)) continue;
       usedAlt.add(i);
       const awEval = scoreWordLanguageAlignment(
         altWords[i].text,
@@ -658,14 +783,23 @@ function mergeMissingWordsOnLine(
       }
     }
 
+    const cleanLatinAlpha = bw.text.replace(/[^A-Za-z]/g, "");
     const keepBase =
       bw.confidence >= 80 &&
-      bwEval.script === expectedBaseScript &&
-      !isLikelyOcrGibberish(bw.text);
+      !isLikelyOcrGibberish(bw.text) &&
+      (bwEval.script === expectedBaseScript ||
+        (bwEval.script === "en" &&
+          cleanLatinAlpha.length >= 4 &&
+          /[aeiouyAEIOUY]/.test(cleanLatinAlpha)));
+    const altDuplicatesPrev =
+      bestAltIdx >= 0 &&
+      mergedBoxes.length > 0 &&
+      tokensMatchForDedup(mergedBoxes[mergedBoxes.length - 1].text, altWords[bestAltIdx].text);
     const useAlt =
       !keepBase &&
       bestAltIdx >= 0 &&
       bestAwEval &&
+      !(altDuplicatesPrev && bw.confidence >= 50) &&
       bestAwEval.score > bwEval.score + 6;
 
     const chosen = useAlt ? altWords[bestAltIdx] : bw;
@@ -676,17 +810,42 @@ function mergeMissingWordsOnLine(
         : lineFallbackScript;
     const cleanText = normalizeWordForScript(chosen.text, normScript);
     if (cleanText) {
-      mergedBoxes.push({ ...chosen, text: cleanText });
+      mergedBoxes.push({ ...chosen, text: cleanText, _fromAltRescue: false });
     }
   }
+
+  const avgBaseW =
+    mergedBoxes.length > 0
+      ? Math.max(
+          0.02,
+          mergedBoxes.reduce((s, w) => s + Math.max(0.01, w.bbox.x1 - w.bbox.x0), 0) /
+            mergedBoxes.length
+        )
+      : 0.04;
 
   // Rescue non-overlapping words from alt line that base missed across all blocks
   // Rule: never silently discard recognized words — keep low-confidence words instead of dropping
   for (let i = 0; i < altWords.length; i++) {
     if (usedAlt.has(i)) continue;
     const aw = altWords[i];
-    const hasOverlap = allBaseWords.some((bw) => bboxOverlapRatio(bw.bbox, aw.bbox) >= 0.25);
-    if (hasOverlap) continue;
+    const alreadyOnLine = mergedBoxes.some((mb) => {
+      const ov2d = bboxOverlapRatio(mb.bbox, aw.bbox);
+      const xOv = horizontalOverlapRatio(mb.bbox, aw.bbox);
+      if (ov2d >= 0.22 || xOv >= 0.35) return true;
+      const dist = Math.abs(bboxCenterX(mb.bbox) - bboxCenterX(aw.bbox));
+      return dist <= avgBaseW * 0.9 && tokensMatchForDedup(mb.text, aw.text);
+    });
+    if (alreadyOnLine) continue;
+
+    const hasBaseOverlap = allBaseWords.some((bw) => {
+      const ov2d = bboxOverlapRatio(bw.bbox, aw.bbox);
+      if (ov2d >= 0.22) return true;
+      const yOv = lineVerticalOverlapRatio(bw.bbox, aw.bbox);
+      const xOv = horizontalOverlapRatio(bw.bbox, aw.bbox);
+      return yOv >= 0.35 && xOv >= 0.38;
+    });
+    if (hasBaseOverlap) continue;
+
     const awEval = scoreWordLanguageAlignment(aw.text, altBundle, aw.confidence);
     const hasSpeakable = /[\p{L}\p{N}]/u.test(aw.text);
     if (hasSpeakable && (awEval.score >= 5 || aw.text.trim().length >= 2)) {
@@ -696,6 +855,7 @@ function mergeMissingWordsOnLine(
           aw.text,
           awEval.script === "ar" ? "ar" : awEval.script === "en" ? "en" : lineFallbackScript
         ),
+        _fromAltRescue: true,
       });
     }
   }
@@ -703,24 +863,88 @@ function mergeMissingWordsOnLine(
   const isRtlLine =
     isPureRtlBundle(baseBundle) ||
     /[\u0600-\u06FF]/.test(baseLine.text + " " + altLine.text);
-  mergedBoxes.sort((a, b) => (isRtlLine ? b.bbox.x0 - a.bbox.x0 : a.bbox.x0 - b.bbox.x0));
+  const sortedBoxes = orderLineWordsWithInlineLtrRuns(mergedBoxes, isRtlLine);
 
-  const mergedText = mergedBoxes.map((w) => w.text).filter(Boolean).join(" ").trim();
+  // Deduplicate adjacent identical/near-identical tokens caused by slightly shifted TwoPass bounding boxes
+  const dedupedBoxes: OcrWordBox[] = [];
+  for (const curr of sortedBoxes) {
+    if (dedupedBoxes.length > 0) {
+      const prev = dedupedBoxes[dedupedBoxes.length - 1] as TaggedWord;
+      const xOv = horizontalOverlapRatio(prev.bbox, curr.bbox);
+      const centerDist = Math.abs(bboxCenterX(prev.bbox) - bboxCenterX(curr.bbox));
+      const pairAvgW = Math.max(
+        0.015,
+        ((prev.bbox.x1 - prev.bbox.x0) + (curr.bbox.x1 - curr.bbox.x0)) * 0.5
+      );
+      const isCloseOrRescued =
+        Boolean(prev._fromAltRescue) ||
+        Boolean(curr._fromAltRescue) ||
+        xOv >= 0.25 ||
+        centerDist <= pairAvgW * 0.85;
+      if (isCloseOrRescued && tokensMatchForDedup(prev.text, curr.text)) {
+        const keepCurr =
+          (!curr._fromAltRescue && Boolean(prev._fromAltRescue)) ||
+          (Boolean(curr._fromAltRescue) === Boolean(prev._fromAltRescue) &&
+            curr.confidence > prev.confidence + 5);
+        const winner = keepCurr ? curr : prev;
+        dedupedBoxes[dedupedBoxes.length - 1] = {
+          text: winner.text,
+          confidence: Math.max(prev.confidence, curr.confidence),
+          bbox: {
+            x0: Math.min(prev.bbox.x0, curr.bbox.x0),
+            y0: Math.min(prev.bbox.y0, curr.bbox.y0),
+            x1: Math.max(prev.bbox.x1, curr.bbox.x1),
+            y1: Math.max(prev.bbox.y1, curr.bbox.y1),
+          },
+        };
+        continue;
+      }
+    }
+    const { _fromAltRescue: _ignore, ...cleanWord } = curr;
+    void _ignore;
+    dedupedBoxes.push(cleanWord);
+  }
+
+  const mergedText = dedupedBoxes.map((w) => w.text).filter(Boolean).join(" ").trim();
   return {
     text: mergedText || baseLine.text,
-    words: mergedBoxes.length > 0 ? mergedBoxes : baseWords,
+    words: dedupedBoxes.length > 0 ? dedupedBoxes : baseWords,
   };
 }
 
 export function reconcileTwoPassParagraphs(
   primary: TwoPassCandidate,
-  secondary: TwoPassCandidate | null
+  secondary: TwoPassCandidate | null,
+  options?: { footnoteDividerNormY?: number }
 ): {
   paragraphs: string[];
   dominantBundle: TesseractLangBundle;
   wordBoxes?: BookPage["ocrWordBoxes"];
 } {
   if (!secondary) {
+    if (typeof options?.footnoteDividerNormY === "number") {
+      const lines = collectCandidateLines(primary);
+      if (lines.length >= 2) {
+        const divY = options.footnoteDividerNormY;
+        const bodyLines = lines
+          .filter((l) => (l.bbox.y0 + l.bbox.y1) * 0.5 < divY)
+          .map((l) => l.text.trim())
+          .filter(Boolean);
+        const footLines = lines
+          .filter((l) => (l.bbox.y0 + l.bbox.y1) * 0.5 >= divY)
+          .map((l) => l.text.trim())
+          .filter(Boolean);
+        if (bodyLines.length > 0 && footLines.length > 0) {
+          const bodyParas = cleanTesseractOcrText(bodyLines.join("\n"), primary.bundle);
+          const footParas = cleanTesseractOcrText(footLines.join("\n"), primary.bundle);
+          return {
+            paragraphs: [...bodyParas, ...footParas],
+            dominantBundle: primary.bundle,
+            wordBoxes: extractWordBoxesFromBlocks(primary.blocks),
+          };
+        }
+      }
+    }
     return {
       paragraphs: primary.paragraphs,
       dominantBundle: primary.bundle,
@@ -831,14 +1055,21 @@ export function reconcileTwoPassParagraphs(
     }
   }
 
-  fusedLines.sort((a, b) => a.y0 - b.y0);
+  fusedLines.sort((a, b) => (a.y0 + a.y1) * 0.5 - (b.y0 + b.y1) * 0.5);
 
-  // Group sorted visual lines into paragraphs cleanly by vertical gap
+  // Group sorted visual lines into paragraphs cleanly by vertical gap and standalone headings
   const lineHeights = fusedLines
     .map((l) => Math.max(0.008, l.y1 - l.y0))
     .sort((a, b) => a - b);
   const medianLineH =
     lineHeights.length > 0 ? lineHeights[Math.floor(lineHeights.length / 2)] : 0.032;
+
+  const isHeadingCandidate = (txt: string, wordLen: number) =>
+    txt.length >= 4 &&
+    txt.length <= 42 &&
+    wordLen >= 1 &&
+    wordLen <= 7 &&
+    !/[.!?۔؟،؛:]$/.test(txt);
 
   const paragraphStrings: string[] = [];
   let curLines: string[] = [];
@@ -846,10 +1077,34 @@ export function reconcileTwoPassParagraphs(
     const fl = fusedLines[i];
     const cleanTxt = fl.text.replace(/\s+/g, " ").trim();
     if (!cleanTxt) continue;
+    const wordCount = cleanTxt.split(/\s+/).filter(Boolean).length;
     if (i > 0 && curLines.length > 0) {
-      const gap = fl.y0 - fusedLines[i - 1].y1;
-      const prevLineEndedPara = /[۔.!?؟]$/.test(curLines[curLines.length - 1]);
-      if (gap > medianLineH * 0.85 || (prevLineEndedPara && gap > medianLineH * 0.45)) {
+      const prevFl = fusedLines[i - 1];
+      const gap = fl.y0 - prevFl.y1;
+      const prevTxt = curLines[curLines.length - 1];
+      const prevWordCount = prevTxt.split(/\s+/).filter(Boolean).length;
+      const prevEndedPara = /[۔.!?؟]$/.test(prevTxt);
+      const currIsHeading =
+        isHeadingCandidate(cleanTxt, wordCount) &&
+        gap > medianLineH * 0.35 &&
+        (prevEndedPara || prevTxt.length >= 36);
+      const prevWasStandaloneHeading =
+        curLines.length === 1 &&
+        isHeadingCandidate(prevTxt, prevWordCount) &&
+        cleanTxt.length >= 34;
+
+      const crossesFootnoteDivider =
+        typeof options?.footnoteDividerNormY === "number" &&
+        (prevFl.y0 + prevFl.y1) * 0.5 < options.footnoteDividerNormY &&
+        (fl.y0 + fl.y1) * 0.5 >= options.footnoteDividerNormY;
+
+      if (
+        crossesFootnoteDivider ||
+        gap > medianLineH * 0.85 ||
+        (prevEndedPara && gap > medianLineH * 0.42) ||
+        currIsHeading ||
+        prevWasStandaloneHeading
+      ) {
         paragraphStrings.push(curLines.join(" ").replace(/\s+/g, " ").trim());
         curLines = [];
       }
@@ -885,5 +1140,63 @@ export function reconcileTwoPassParagraphs(
       allMergedBoxes.length > 0
         ? allMergedBoxes
         : extractWordBoxesFromBlocks(base.blocks),
+  };
+}
+
+/**
+ * Splices higher-accuracy region OCR blocks (e.g. Arabic Quran/Hadith Naskh blocks
+ * re-scanned with `ara.traineddata`) into an Urdu Nastaliq base candidate at exact [y0Norm..y1Norm].
+ */
+export function spliceRegionBlocksIntoCandidate(
+  base: TwoPassCandidate,
+  replacements: Array<{
+    y0Norm: number;
+    y1Norm: number;
+    candidate: TwoPassCandidate;
+  }>
+): TwoPassCandidate {
+  if (!replacements || replacements.length === 0) return base;
+
+  const baseLines = collectCandidateLines(base);
+  const keptBaseLines = baseLines.filter((line) => {
+    const midY = (line.bbox.y0 + line.bbox.y1) * 0.5;
+    return !replacements.some(
+      (r) => midY >= r.y0Norm - 0.008 && midY <= r.y1Norm + 0.008
+    );
+  });
+
+  const splicedRegionLines = replacements.flatMap((r) => collectCandidateLines(r.candidate));
+  const combinedLines = [...keptBaseLines, ...splicedRegionLines].sort(
+    (a, b) => (a.bbox.y0 + a.bbox.y1) * 0.5 - (b.bbox.y0 + b.bbox.y1) * 0.5
+  );
+
+  if (combinedLines.length === 0) return base;
+
+  const rebuiltBlock: OcrParagraphBlock = {
+    text: combinedLines.map((l) => l.text).join("\n"),
+    confidence:
+      combinedLines.reduce((s, l) => s + l.confidence, 0) / combinedLines.length,
+    bbox: {
+      x0: Math.min(...combinedLines.map((l) => l.bbox.x0)),
+      y0: Math.min(...combinedLines.map((l) => l.bbox.y0)),
+      x1: Math.max(...combinedLines.map((l) => l.bbox.x1)),
+      y1: Math.max(...combinedLines.map((l) => l.bbox.y1)),
+    },
+    words: combinedLines.flatMap((l) => l.words),
+    lines: combinedLines,
+  };
+
+  return {
+    ...base,
+    confidence: rebuiltBlock.confidence,
+    paragraphs: combinedLines.map((l) => l.text),
+    rawText: combinedLines.map((l) => l.text).join("\n"),
+    blocks: [rebuiltBlock],
+    metrics: {
+      ...base.metrics,
+      lineCount: combinedLines.length,
+      wordCount: rebuiltBlock.words.length,
+      meanWordConfidence: rebuiltBlock.confidence,
+    },
   };
 }

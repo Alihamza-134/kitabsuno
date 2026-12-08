@@ -27,16 +27,19 @@ export interface PreprocessOcrResult {
 /**
  * Removes long thin straight horizontal divider lines (e.g. footnote separator rules)
  * and straight vertical box-frame borders around callouts without touching curved calligraphy.
+ * Returns footnoteDividerYPx if a lower-page horizontal footnote rule was detected.
  */
 function suppressThinStraightRules(
   gray: Uint8Array,
   width: number,
   height: number
-): void {
-  if (width < 120 || height < 120) return;
+): { footnoteDividerYPx?: number } {
+  if (width < 120 || height < 120) return {};
 
-  // 1. Horizontal straight rules spanning >= 28% width with <= 6px thickness
-  const minHorizRun = Math.max(80, Math.round(width * 0.28));
+  let footnoteDividerYPx: number | undefined;
+
+  // 1. Horizontal straight rules spanning >= 26% width with <= 6px thickness
+  const minHorizRun = Math.max(80, Math.round(width * 0.26));
   const horizRows: number[] = [];
   for (let y = 2; y < height - 2; y++) {
     const off = y * width;
@@ -64,7 +67,26 @@ function suppressThinStraightRules(
     const y0 = horizRows[i];
     const y1 = horizRows[j];
     const thickness = y1 - y0 + 1;
-    if (thickness <= Math.max(6, Math.round(height * 0.005))) {
+    if (thickness <= Math.max(6, Math.round(height * 0.0055))) {
+      // Detect lower-page footnote separator rule before erasing it
+      if (y0 >= height * 0.56 && y1 <= height * 0.935) {
+        let inkBelow = 0;
+        const scanEnd = Math.min(height - 2, Math.round(height * 0.96));
+        for (let sy = y1 + 4; sy <= scanEnd; sy += 2) {
+          const sOff = sy * width;
+          for (let sx = Math.round(width * 0.08); sx < Math.round(width * 0.92); sx += 3) {
+            if (gray[sOff + sx] < 175) {
+              inkBelow++;
+              if (inkBelow >= 24) break;
+            }
+          }
+          if (inkBelow >= 24) break;
+        }
+        if (inkBelow >= 24) {
+          footnoteDividerYPx = (y0 + y1) >> 1;
+        }
+      }
+
       for (let y = Math.max(0, y0 - 1); y <= Math.min(height - 1, y1 + 1); y++) {
         const off = y * width;
         let runStart = -1;
@@ -82,6 +104,78 @@ function suppressThinStraightRules(
       }
     }
     i = j + 1;
+  }
+
+  // 1b. Slightly-skewed thin lower-page footnote separator rules (e.g. 0.5-1.5 deg tilt across scans):
+  // scan a 4px vertical window in [0.60*H .. 0.94*H] for a wide thin run where >=80% columns are <=3px thick.
+  if (footnoteDividerYPx === undefined) {
+    const winStart = Math.max(4, Math.round(height * 0.6));
+    const winEnd = Math.min(height - 8, Math.round(height * 0.94));
+    const minSkewedRun = Math.max(85, Math.round(width * 0.28));
+    for (let y = winStart; y <= winEnd; y += 2) {
+      let runStart = -1;
+      for (let x = 0; x <= width; x++) {
+        let hit = false;
+        if (x < width) {
+          for (let dy = 0; dy < 4 && y + dy < height; dy++) {
+            if (gray[(y + dy) * width + x] < 185) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit && runStart === -1) {
+          runStart = x;
+        } else if (!hit && runStart !== -1) {
+          const runLen = x - runStart;
+          if (runLen >= minSkewedRun) {
+            let thinCols = 0;
+            for (let rx = runStart; rx < x; rx++) {
+              let colInk = 0;
+              for (let dy = -1; dy <= 5; dy++) {
+                const sy = y + dy;
+                if (sy >= 0 && sy < height && gray[sy * width + rx] < 185) colInk++;
+              }
+              if (colInk <= 3) thinCols++;
+            }
+            if (thinCols >= runLen * 0.78) {
+              // Confirm real footnote text ink below the rule
+              let inkBelow = 0;
+              const scanEnd = Math.min(height - 2, Math.round(height * 0.96));
+              for (let sy = y + 5; sy <= scanEnd; sy += 2) {
+                const sOff = sy * width;
+                for (let sx = Math.round(width * 0.08); sx < Math.round(width * 0.92); sx += 3) {
+                  if (gray[sOff + sx] < 175) {
+                    inkBelow++;
+                    if (inkBelow >= 20) break;
+                  }
+                }
+                if (inkBelow >= 20) break;
+              }
+              if (inkBelow >= 20) {
+                footnoteDividerYPx = y + 2;
+                // Clean only the thin rule pixels along this detected skewed span
+                for (let rx = runStart; rx < x; rx++) {
+                  let colInk = 0;
+                  for (let dy = -1; dy <= 5; dy++) {
+                    const sy = y + dy;
+                    if (sy >= 0 && sy < height && gray[sy * width + rx] < 185) colInk++;
+                  }
+                  if (colInk <= 3) {
+                    for (let dy = 0; dy < 4 && y + dy < height; dy++) {
+                      gray[(y + dy) * width + rx] = 255;
+                    }
+                  }
+                }
+                break;
+              }
+            }
+          }
+          runStart = -1;
+        }
+      }
+      if (footnoteDividerYPx !== undefined) break;
+    }
   }
 
   // 2. Thin straight vertical box borders (tall unbroken vertical run; scales safely with 3-4x upscaling)
@@ -127,15 +221,46 @@ function suppressThinStraightRules(
       }
     }
   }
+
+  return { footnoteDividerYPx };
 }
 
 function applyUnsharpAndSoftContrast(
   src: Uint8Array,
   width: number,
   height: number,
-  amount = 0.72
+  amount = 0.38
 ): Uint8Array {
   const out = new Uint8Array(width * height);
+  // Estimate 5th percentile ink floor and 85th percentile paper ceiling using a fast histogram
+  const hist = new Uint32Array(256);
+  const step = Math.max(1, Math.floor((width * height) / 40000));
+  let totalSamples = 0;
+  for (let i = 0; i < src.length; i += step) {
+    hist[src[i]]++;
+    totalSamples++;
+  }
+  let p04 = 28;
+  let p88 = 232;
+  let cum = 0;
+  const lowTarget = totalSamples * 0.04;
+  const highTarget = totalSamples * 0.88;
+  let gotLow = false;
+  for (let v = 0; v < 256; v++) {
+    cum += hist[v];
+    if (!gotLow && cum >= lowTarget) {
+      p04 = v;
+      gotLow = true;
+    }
+    if (cum >= highTarget) {
+      p88 = v;
+      break;
+    }
+  }
+  const blackFloor = Math.max(12, Math.min(72, p04));
+  const whiteCeil = Math.max(blackFloor + 90, Math.min(242, p88 - 8));
+  const span = Math.max(40, whiteCeil - blackFloor);
+
   for (let y = 0; y < height; y++) {
     const y0 = Math.max(0, y - 1);
     const y1 = Math.min(height - 1, y + 1);
@@ -151,12 +276,16 @@ function applyUnsharpAndSoftContrast(
           src[rowOff + x1] +
           2 * c) /
         6;
+      // Gentle unsharp preserves 1-2px Nastaliq nuqta dots without white ringing halos
       const sharpened = Math.max(0, Math.min(255, c + amount * (c - blur)));
-      // Crisp-ink tone curve calibrated for Nastaliq nuqta dots & hairlines:
-      // deepens faint anti-aliased strokes while keeping clean paper pure white.
-      const linear = Math.max(0, Math.min(1, (sharpened - 62) / (214 - 62)));
-      const curved = Math.round(Math.pow(linear, 1.42) * 255);
-      out[rowOff + x] = sharpened >= 214 ? 255 : curved >= 242 ? 255 : curved;
+      if (sharpened >= whiteCeil) {
+        out[rowOff + x] = 255;
+      } else {
+        const linear = Math.max(0, Math.min(1, (sharpened - blackFloor) / span));
+        // Gentle gamma keeps thin strokes & nuqta dots dark and legible for LSTM
+        const curved = Math.round(Math.pow(linear, 1.15) * 255);
+        out[rowOff + x] = curved >= 246 ? 255 : curved;
+      }
     }
   }
   return out;
@@ -220,6 +349,26 @@ export function preprocessRgbaForOcr(
   }
 
   // 2. Shadow / uneven illumination removal via coarse background field + division
+  // Estimate global paper brightness (80th percentile) so shaded graphics/borders don't divide by dark ink
+  const lumsHist = new Uint32Array(256);
+  const histStep = Math.max(1, Math.floor(pixelCount / 40000));
+  let histTotal = 0;
+  for (let p = 0; p < pixelCount; p += histStep) {
+    lumsHist[lums[p]]++;
+    histTotal++;
+  }
+  let p80 = 242;
+  let cumPaper = 0;
+  const targetP80 = histTotal * 0.8;
+  for (let v = 0; v < 256; v++) {
+    cumPaper += lumsHist[v];
+    if (cumPaper >= targetP80) {
+      p80 = Math.max(170, v);
+      break;
+    }
+  }
+  const paperFloor = Math.max(140, Math.round(p80 * 0.72));
+
   const cols = 16;
   const rows = 20;
   const bgGrid = new Float32Array(cols * rows);
@@ -238,23 +387,36 @@ export function preprocessRgbaForOcr(
         const rowOff = y * safeW;
         for (let x = x0; x < x1; x += 2) {
           const v = lums[rowOff + x];
-          if (v >= 135) {
+          if (v >= paperFloor) {
             maxSampleSum += v;
             sampleCount++;
           }
         }
       }
-      bgGrid[r * cols + c] = sampleCount >= 4 ? maxSampleSum / sampleCount : 245;
+      bgGrid[r * cols + c] = sampleCount >= 6 ? maxSampleSum / sampleCount : p80;
     }
   }
 
   const normalized = new Uint8Array(pixelCount);
   for (let y = 0; y < safeH; y++) {
-    const gy = Math.min(rows - 1, Math.floor((y * rows) / safeH));
+    const fy = Math.max(0, Math.min(rows - 1, ((y + 0.5) * rows) / safeH - 0.5));
+    const gy0 = Math.floor(fy);
+    const gy1 = Math.min(rows - 1, gy0 + 1);
+    const ty = fy - gy0;
     const rowOff = y * safeW;
     for (let x = 0; x < safeW; x++) {
-      const gx = Math.min(cols - 1, Math.floor((x * cols) / safeW));
-      const bg = Math.max(128, bgGrid[gy * cols + gx]);
+      const fx = Math.max(0, Math.min(cols - 1, ((x + 0.5) * cols) / safeW - 0.5));
+      const gx0 = Math.floor(fx);
+      const gx1 = Math.min(cols - 1, gx0 + 1);
+      const tx = fx - gx0;
+
+      const bg00 = bgGrid[gy0 * cols + gx0];
+      const bg10 = bgGrid[gy0 * cols + gx1];
+      const bg01 = bgGrid[gy1 * cols + gx0];
+      const bg11 = bgGrid[gy1 * cols + gx1];
+      const topBg = bg00 * (1 - tx) + bg10 * tx;
+      const botBg = bg01 * (1 - tx) + bg11 * tx;
+      const bg = Math.max(135, topBg * (1 - ty) + botBg * ty);
       const ratio = (lums[rowOff + x] / bg) * 255;
       normalized[rowOff + x] = Math.min(255, Math.max(0, Math.round(ratio)));
     }
@@ -262,27 +424,33 @@ export function preprocessRgbaForOcr(
 
   // 3. Contrast & thresholding:
   // soft_contrast preserves anti-aliased Nastaliq nuqta dots & curves;
-  // adaptive_binary cleans heavy shadow camera photos.
+  // adaptive_binary uses Sauvola local mean+variance thresholding with a noise-floor guard.
   let processed: Uint8Array = new Uint8Array(pixelCount);
   if (binarize && safeW >= 32 && safeH >= 32) {
     const stride = safeW + 1;
     const integral = new Float64Array(stride * (safeH + 1));
+    const integralSq = new Float64Array(stride * (safeH + 1));
     for (let y = 1; y <= safeH; y++) {
       let rowSum = 0;
+      let rowSumSq = 0;
       const srcRow = (y - 1) * safeW;
       const dstRow = y * stride;
       const prevRow = (y - 1) * stride;
       for (let x = 1; x <= safeW; x++) {
-        rowSum += normalized[srcRow + x - 1];
+        const val = normalized[srcRow + x - 1];
+        rowSum += val;
+        rowSumSq += val * val;
         integral[dstRow + x] = integral[prevRow + x] + rowSum;
+        integralSq[dstRow + x] = integralSq[prevRow + x] + rowSumSq;
       }
     }
 
     const halfWin = Math.max(
-      12,
-      Math.round(Math.min(safeW, safeH) * (metricProfile === "nastaliq" ? 0.022 : 0.018))
+      14,
+      Math.round(Math.min(safeW, safeH) * (metricProfile === "nastaliq" ? 0.022 : 0.019))
     );
-    const sensitivity = metricProfile === "nastaliq" ? 0.12 : 0.14;
+    const sauvolaK = metricProfile === "nastaliq" ? 0.21 : 0.24;
+    const sauvolaR = 128;
 
     for (let y = 0; y < safeH; y++) {
       const y0 = Math.max(0, y - halfWin);
@@ -299,10 +467,19 @@ export function preprocessRgbaForOcr(
           integral[r0 + x1 + 1] -
           integral[r1 + x0] +
           integral[r0 + x0];
+        const sumSq =
+          integralSq[r1 + x1 + 1] -
+          integralSq[r0 + x1 + 1] -
+          integralSq[r1 + x0] +
+          integralSq[r0 + x0];
         const localMean = sum / count;
+        const localVar = Math.max(0, sumSq / count - localMean * localMean);
+        const stdDev = Math.sqrt(localVar);
+        const sauvolaThresh = localMean * (1 + sauvolaK * (stdDev / sauvolaR - 1));
         const px = normalized[rowOff + x];
-        if (px < localMean * (1 - sensitivity) && px < 218) {
-          processed[rowOff + x] = Math.min(90, Math.round(px * 0.45));
+        const contrastDropReq = Math.max(12, localMean * 0.08);
+        if (px < Math.min(208, sauvolaThresh) && px < localMean - contrastDropReq) {
+          processed[rowOff + x] = Math.min(68, Math.round(px * 0.35));
         } else {
           processed[rowOff + x] = 255;
         }
@@ -313,12 +490,72 @@ export function preprocessRgbaForOcr(
       normalized,
       safeW,
       safeH,
-      metricProfile === "nastaliq" ? 0.72 : 0.55
+      metricProfile === "nastaliq" ? 0.38 : 0.30
     );
   }
 
+  // Remove strictly isolated 1x1 scanner dust speckles whose 8 neighbors are all clean paper (>= 218),
+  // preserving every multi-pixel Nastaliq nuqta, hamza, and diacritic dot.
+  if (safeW >= 16 && safeH >= 16) {
+    for (let y = 1; y < safeH - 1; y++) {
+      const rowOff = y * safeW;
+      const prevOff = (y - 1) * safeW;
+      const nextOff = (y + 1) * safeW;
+      for (let x = 1; x < safeW - 1; x++) {
+        if (processed[rowOff + x] >= 185) continue;
+        if (
+          processed[prevOff + x - 1] >= 218 &&
+          processed[prevOff + x] >= 218 &&
+          processed[prevOff + x + 1] >= 218 &&
+          processed[rowOff + x - 1] >= 218 &&
+          processed[rowOff + x + 1] >= 218 &&
+          processed[nextOff + x - 1] >= 218 &&
+          processed[nextOff + x] >= 218 &&
+          processed[nextOff + x + 1] >= 218
+        ) {
+          processed[rowOff + x] = 255;
+        }
+      }
+    }
+  }
+
+  // On upscaled (>=1500px wide) binary scans, remove tiny isolated <=2x2 halftone/JPEG dust specks
+  // completely surrounded by clean white border (real Nastaliq nuqtas at this DPI are >= 4x4 px)
+  if (binarize && safeW >= 1500 && safeH >= 1500) {
+    for (let y = 1; y < safeH - 2; y++) {
+      const rM1 = (y - 1) * safeW;
+      const r0 = y * safeW;
+      const r1 = (y + 1) * safeW;
+      const r2 = (y + 2) * safeW;
+      for (let x = 1; x < safeW - 2; x++) {
+        if (processed[r0 + x] >= 180) continue;
+        const borderWhite =
+          processed[rM1 + x - 1] >= 220 &&
+          processed[rM1 + x] >= 220 &&
+          processed[rM1 + x + 1] >= 220 &&
+          processed[rM1 + x + 2] >= 220 &&
+          processed[r0 + x - 1] >= 220 &&
+          processed[r0 + x + 2] >= 220 &&
+          processed[r1 + x - 1] >= 220 &&
+          processed[r1 + x + 2] >= 220 &&
+          processed[r2 + x - 1] >= 220 &&
+          processed[r2 + x] >= 220 &&
+          processed[r2 + x + 1] >= 220 &&
+          processed[r2 + x + 2] >= 220;
+        if (borderWhite) {
+          processed[r0 + x] = 255;
+          processed[r0 + x + 1] = 255;
+          processed[r1 + x] = 255;
+          processed[r1 + x + 1] = 255;
+        }
+      }
+    }
+  }
+
+  let detectedFootnoteDividerYPx: number | undefined;
   if (suppressRules) {
-    suppressThinStraightRules(processed, safeW, safeH);
+    const ruleInfo = suppressThinStraightRules(processed, safeW, safeH);
+    detectedFootnoteDividerYPx = ruleInfo.footnoteDividerYPx;
   }
 
   // 4. Projection-based deskew (-6..+6 deg, 0.5 deg step on downsampled grid)
@@ -377,10 +614,21 @@ export function preprocessRgbaForOcr(
         const dOff = y * safeW;
         for (let x = 0; x < safeW; x++) {
           const dx = x - cxFull;
-          const sx = Math.round(cxFull + dx * cos - dy * sin);
-          const sy = Math.round(cyFull + dx * sin + dy * cos);
-          if (sx >= 0 && sx < safeW && sy >= 0 && sy < safeH) {
-            rotated[dOff + x] = processed[sy * safeW + sx];
+          const fx = cxFull + dx * cos - dy * sin;
+          const fy = cyFull + dx * sin + dy * cos;
+          const x0 = Math.floor(fx);
+          const y0 = Math.floor(fy);
+          if (x0 >= 0 && x0 < safeW - 1 && y0 >= 0 && y0 < safeH - 1) {
+            const tx = fx - x0;
+            const ty = fy - y0;
+            const p00 = processed[y0 * safeW + x0];
+            const p10 = processed[y0 * safeW + x0 + 1];
+            const p01 = processed[(y0 + 1) * safeW + x0];
+            const p11 = processed[(y0 + 1) * safeW + x0 + 1];
+            const val =
+              (p00 * (1 - tx) + p10 * tx) * (1 - ty) +
+              (p01 * (1 - tx) + p11 * tx) * ty;
+            rotated[dOff + x] = Math.min(255, Math.max(0, Math.round(val)));
           }
         }
       }
@@ -448,6 +696,16 @@ export function preprocessRgbaForOcr(
   // Recompute lineBands & script metrics on the post-deskew, post-crop output buffer
   // so cropLineImagesFromDataUrl slices align 1:1 with the processed image coordinates.
   const postAnalysis = analyzeImagePixelsForOcr(outRgba, outW, outH);
+  const shiftedFootnoteDividerYPx =
+    detectedFootnoteDividerYPx !== undefined
+      ? detectedFootnoteDividerYPx - cropY0 + quietPad
+      : undefined;
+  const validFootnoteDividerYPx =
+    shiftedFootnoteDividerYPx !== undefined &&
+    shiftedFootnoteDividerYPx >= Math.round(outH * 0.45) &&
+    shiftedFootnoteDividerYPx < outH - 8
+      ? shiftedFootnoteDividerYPx
+      : undefined;
   const analysis: ImageScriptAnalysis = {
     ...postAnalysis,
     detectedImageScript:
@@ -464,6 +722,7 @@ export function preprocessRgbaForOcr(
         : preAnalysis.latinScriptScore,
     isDarkBackgroundInverted: preAnalysis.isDarkBackgroundInverted,
     maskedBands: preAnalysis.maskedBands,
+    footnoteDividerYPx: validFootnoteDividerYPx,
   };
 
   return {

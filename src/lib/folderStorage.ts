@@ -711,9 +711,16 @@ function createOpfsDriver(
           const movable = tempHandle as unknown as {
             move?: (destDir: FileSystemDirectoryHandle, newName: string) => Promise<void>;
           };
+          let moved = false;
           if (typeof movable.move === "function") {
-            await movable.move(dir, name);
-          } else {
+            try {
+              await movable.move(dir, name);
+              moved = true;
+            } catch {
+              moved = false;
+            }
+          }
+          if (!moved) {
             const finalHandle = await dir.getFileHandle(name, { create: true });
             const outWritable = await finalHandle.createWritable();
             const tempFile = await tempHandle.getFile();
@@ -829,14 +836,22 @@ export function createMemoryFolderDriver(
     failPaths?: Set<string>;
   }
 ): FolderDriver & { dumpFiles: () => Record<string, Uint8Array> } {
-  const files = new Map<string, { bytes: Uint8Array; updatedAt: number }>();
+  interface VirtualFileEntry {
+    bytes?: Uint8Array;
+    blob?: Blob;
+    size: number;
+    updatedAt: number;
+  }
+  const files = new Map<string, VirtualFileEntry>();
   const persistToIdb = Boolean(options?.persistToIdb && typeof indexedDB !== "undefined");
   let hydratedFromIdb = !persistToIdb;
 
   for (const [k, v] of Object.entries(initialFiles)) {
     const norm = k.replace(/^\/+/, "");
+    const bytes = typeof v === "string" ? new TextEncoder().encode(v) : new Uint8Array(v);
     files.set(norm, {
-      bytes: typeof v === "string" ? new TextEncoder().encode(v) : new Uint8Array(v),
+      bytes,
+      size: bytes.length,
       updatedAt: Date.now(),
     });
   }
@@ -853,10 +868,23 @@ export function createMemoryFolderDriver(
         req.onsuccess = () => {
           const cur = req.result;
           if (cur) {
-            const val = cur.value as { bytes: ArrayBuffer; updatedAt: number };
-            if (val?.bytes) {
+            const val = cur.value as {
+              bytes?: ArrayBuffer;
+              blob?: Blob;
+              size?: number;
+              updatedAt: number;
+            };
+            if (val?.blob && val.blob.size >= 0) {
               files.set(String(cur.key), {
-                bytes: new Uint8Array(val.bytes),
+                blob: val.blob,
+                size: val.size ?? val.blob.size,
+                updatedAt: val.updatedAt || Date.now(),
+              });
+            } else if (val?.bytes) {
+              const u8 = new Uint8Array(val.bytes);
+              files.set(String(cur.key), {
+                bytes: u8,
+                size: u8.length,
                 updatedAt: val.updatedAt || Date.now(),
               });
             }
@@ -876,17 +904,29 @@ export function createMemoryFolderDriver(
     }
   };
 
-  const persistEntry = async (path: string, bytes: Uint8Array | null, updatedAt = Date.now()) => {
+  const persistEntry = async (path: string, entry: VirtualFileEntry | null) => {
     if (!persistToIdb) return;
     try {
       const db = await openVirtualVfsDb();
       await new Promise<void>((resolve) => {
         const tx = db.transaction(VIRTUAL_VFS_STORE, "readwrite");
         const store = tx.objectStore(VIRTUAL_VFS_STORE);
-        if (bytes === null) {
+        if (entry === null) {
           store.delete(path);
-        } else {
-          store.put({ bytes: new Uint8Array(bytes).buffer, updatedAt }, path);
+        } else if (entry.blob) {
+          store.put(
+            { blob: entry.blob, size: entry.size, updatedAt: entry.updatedAt },
+            path
+          );
+        } else if (entry.bytes) {
+          store.put(
+            {
+              bytes: new Uint8Array(entry.bytes).buffer,
+              size: entry.size,
+              updatedAt: entry.updatedAt,
+            },
+            path
+          );
         }
         tx.oncomplete = () => {
           db.close();
@@ -902,6 +942,9 @@ export function createMemoryFolderDriver(
     }
   };
 
+  const shouldWriteBackup = (normPath: string, size: number) =>
+    size <= 2 * 1024 * 1024 || /\.(json|jsonl)$/i.test(normPath);
+
   return {
     backend: "opfs",
     displayName: options?.displayName || "KitabSuno App Storage",
@@ -909,7 +952,7 @@ export function createMemoryFolderDriver(
     dumpFiles() {
       const out: Record<string, Uint8Array> = {};
       for (const [k, v] of files.entries()) {
-        out[k] = v.bytes;
+        if (v.bytes) out[k] = v.bytes;
       }
       return out;
     },
@@ -931,7 +974,7 @@ export function createMemoryFolderDriver(
     async getStorageInfo() {
       await ensureHydrated();
       let usedBytes = 0;
-      for (const v of files.values()) usedBytes += v.bytes.length;
+      for (const v of files.values()) usedBytes += v.size;
       return {
         availableBytes: options?.availableBytes ?? 2 * 1024 * 1024 * 1024,
         usedBytes,
@@ -948,9 +991,14 @@ export function createMemoryFolderDriver(
         if (entry) recoveredFromBackup = true;
       }
       if (!entry) return { exists: false, content: "" };
+      const content = entry.bytes
+        ? new TextDecoder().decode(entry.bytes)
+        : entry.blob
+          ? await entry.blob.text()
+          : "";
       return {
         exists: true,
-        content: new TextDecoder().decode(entry.bytes),
+        content,
         recoveredFromBackup,
       };
     },
@@ -966,7 +1014,10 @@ export function createMemoryFolderDriver(
     async readBinary(relPath) {
       await ensureHydrated();
       const entry = files.get(relPath.replace(/^\/+/, ""));
-      return entry ? new Uint8Array(entry.bytes) : null;
+      if (!entry) return null;
+      if (entry.bytes) return new Uint8Array(entry.bytes);
+      if (entry.blob) return new Uint8Array(await entry.blob.arrayBuffer());
+      return null;
     },
 
     async writeBinaryAtomic(relPath, bytes) {
@@ -976,19 +1027,43 @@ export function createMemoryFolderDriver(
         throw new Error(`Simulated write failure on ${norm}`);
       }
       const prev = files.get(norm);
-      if (prev) {
-        files.set(`${norm}.bak`, { bytes: prev.bytes, updatedAt: prev.updatedAt });
-        await persistEntry(`${norm}.bak`, prev.bytes, prev.updatedAt);
+      if (prev && shouldWriteBackup(norm, prev.size)) {
+        files.set(`${norm}.bak`, prev);
+        await persistEntry(`${norm}.bak`, prev);
       }
       const now = Date.now();
       const copy = new Uint8Array(bytes);
-      files.set(norm, { bytes: copy, updatedAt: now });
-      await persistEntry(norm, copy, now);
+      const nextEntry: VirtualFileEntry = {
+        bytes: copy,
+        size: copy.length,
+        updatedAt: now,
+      };
+      files.set(norm, nextEntry);
+      await persistEntry(norm, nextEntry);
       return { ok: true, bytes: copy.length };
     },
 
     async writeBinaryFromFileChunked(relPath, file, _mimeType, onProgress) {
       await ensureHydrated();
+      const norm = relPath.replace(/^\/+/, "");
+      if (options?.failPaths?.has(norm)) {
+        throw new Error(`Simulated write failure on ${norm}`);
+      }
+      if (persistToIdb && file.size > 1024 * 1024) {
+        const now = Date.now();
+        const storedBlob = new Blob([file], {
+          type: file.type || "application/octet-stream",
+        });
+        const nextEntry: VirtualFileEntry = {
+          blob: storedBlob,
+          size: storedBlob.size,
+          updatedAt: now,
+        };
+        files.set(norm, nextEntry);
+        await persistEntry(norm, nextEntry);
+        onProgress?.(storedBlob.size, storedBlob.size);
+        return { ok: true, bytes: storedBlob.size };
+      }
       const buf = new Uint8Array(await file.arrayBuffer());
       onProgress?.(buf.length, buf.length);
       return await this.writeBinaryAtomic(relPath, buf);
@@ -998,8 +1073,15 @@ export function createMemoryFolderDriver(
       await ensureHydrated();
       const entry = files.get(relPath.replace(/^\/+/, ""));
       if (!entry) throw new Error(`File not found: ${relPath}`);
-      const end = Math.min(entry.bytes.length, offset + length);
-      return entry.bytes.slice(Math.max(0, offset), end);
+      const start = Math.max(0, offset);
+      const end = Math.min(entry.size, start + length);
+      if (entry.bytes) {
+        return entry.bytes.slice(start, end);
+      }
+      if (entry.blob) {
+        return new Uint8Array(await entry.blob.slice(start, end).arrayBuffer());
+      }
+      return new Uint8Array(0);
     },
 
     async getFileInfo(relPath) {
@@ -1008,7 +1090,7 @@ export function createMemoryFolderDriver(
       if (!entry) return { exists: false, size: 0 };
       return {
         exists: true,
-        size: entry.bytes.length,
+        size: entry.size,
         lastModified: entry.updatedAt,
       };
     },
@@ -1028,7 +1110,7 @@ export function createMemoryFolderDriver(
           seen.set(rest, {
             name: rest,
             isDir: false,
-            size: v.bytes.length,
+            size: v.size,
             lastModified: v.updatedAt,
           });
         } else {
