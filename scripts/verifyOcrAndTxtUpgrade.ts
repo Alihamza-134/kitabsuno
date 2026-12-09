@@ -30,7 +30,11 @@ import {
   joinBrokenLines,
   parseTxtToStructuredPages,
 } from "../src/lib/textProcessor";
-import { evaluateOcrCoverage, scoreOcrQuality } from "../src/lib/ocrQualityGate";
+import {
+  evaluateOcrCoverage,
+  scoreOcrQuality,
+  shouldUnderlineLowConfidenceWord,
+} from "../src/lib/ocrQualityGate";
 import { PdfOcrScheduler } from "../src/lib/ocrScheduler";
 import {
   cleanTesseractOcrText,
@@ -140,6 +144,24 @@ async function runTxtSuite() {
   const dUtf16Be = decodeTextFileBytes(encodeUtf16BeWithoutBom(enSample));
   assert.equal(dUtf16Be.encoding, "utf-16be");
   assert.equal(dUtf16Be.text, enSample);
+
+  // Pure Urdu/Arabic BOM-less UTF-16LE and UTF-16BE (0x06 high byte cadence, zero 0x00 bytes!)
+  const pureUrUtf16 = "سیرت النبی اور اسلامی تاریخ کا مستند بیان یہاں درج ہے۔";
+  const encodeUtf16LeNoBom = (s: string) => {
+    const out = new Uint8Array(s.length * 2);
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      out[i * 2] = code & 0xff;
+      out[i * 2 + 1] = (code >> 8) & 0xff;
+    }
+    return out;
+  };
+  const dPureUrLe = decodeTextFileBytes(encodeUtf16LeNoBom(pureUrUtf16));
+  assert.equal(dPureUrLe.encoding, "utf-16le", `Expected utf-16le on BOM-less pure Urdu, got ${dPureUrLe.encoding}`);
+  assert.equal(dPureUrLe.text, pureUrUtf16);
+  const dPureUrBe = decodeTextFileBytes(encodeUtf16BeWithoutBom(pureUrUtf16));
+  assert.equal(dPureUrBe.encoding, "utf-16be", `Expected utf-16be on BOM-less pure Urdu, got ${dPureUrBe.encoding}`);
+  assert.equal(dPureUrBe.text, pureUrUtf16);
 
   // Windows-1256 legacy Arabic bytes (e.g., "كتاب" in cp1256: 0xDF 0xCA 0xC7 0xC8)
   const cp1256Bytes = new Uint8Array([0xdf, 0xca, 0xc7, 0xc8]);
@@ -282,6 +304,24 @@ function makeMockCandidate(
     lowConfWordRatio: 0,
     likelyFontStyle: bundle === "ara" ? "naskh" : "nastaliq",
   };
+  const builtLines = lines.map((l) => ({
+    text: l.text,
+    confidence: l.conf ?? 84,
+    bbox: { x0: 0.1, y0: l.y0, x1: 0.9, y1: l.y1 },
+    words: l.text
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((w, idx) => ({
+        text: w,
+        confidence: l.conf ?? 84,
+        bbox: {
+          x0: 0.1 + idx * 0.1,
+          y0: l.y0,
+          x1: 0.19 + idx * 0.1,
+          y1: l.y1,
+        },
+      })),
+  }));
   return {
     bundle,
     metricProfile: bundle === "ara" ? "naskh" : "nastaliq",
@@ -298,25 +338,8 @@ function makeMockCandidate(
           x1: 0.9,
           y1: Math.max(...lines.map((l) => l.y1)),
         },
-        words: [],
-        lines: lines.map((l) => ({
-          text: l.text,
-          confidence: l.conf ?? 84,
-          bbox: { x0: 0.1, y0: l.y0, x1: 0.9, y1: l.y1 },
-          words: l.text
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((w, idx) => ({
-              text: w,
-              confidence: l.conf ?? 84,
-              bbox: {
-                x0: 0.1 + idx * 0.1,
-                y0: l.y0,
-                x1: 0.19 + idx * 0.1,
-                y1: l.y1,
-              },
-            })),
-        })),
+        words: builtLines.flatMap((l) => l.words),
+        lines: builtLines,
       },
     ],
     metrics: defaultMetrics,
@@ -335,6 +358,15 @@ async function runPostCorrectionAndReconcilerSuite() {
   assert.ok(repaired.text.includes(" کہ "), `Expected 'ک ہ' -> 'کہ', got: ${repaired.text}`);
   assert.ok(repaired.text.includes(" میں "), `Expected 'م یں' -> 'میں', got: ${repaired.text}`);
   assert.ok(repaired.text.includes("تھا"), `Expected 'تہا' -> 'تھا', got: ${repaired.text}`);
+
+  // Strip isolated mid-prose ASCII digit hallucinations while preserving citations/years/labeled numbers
+  const digitNoisyUrdu =
+    "یہ سنت باقی رہنے والا توشہ ہے 27 اور ا 27 ہان مسلمان کی عمر 8 سال تھی (5/130) سن 2002 میں۔";
+  const digitRepaired = applySafeRtlOcrPostCorrections(digitNoisyUrdu, { targetScript: "ur" });
+  assert.ok(!/\b27\b/.test(digitRepaired.text), `Isolated mid-prose '27' must be stripped, got: ${digitRepaired.text}`);
+  assert.ok(digitRepaired.text.includes("8 سال"), `Labeled count '8 سال' must stay intact, got: ${digitRepaired.text}`);
+  assert.ok(digitRepaired.text.includes("5/130"), `Citation '5/130' must stay intact, got: ${digitRepaired.text}`);
+  assert.ok(digitRepaired.text.includes("2002"), `Year '2002' must stay intact, got: ${digitRepaired.text}`);
 
   // Footnote divider separation in reconciler (two-pass & single-pass)
   const primary = makeMockCandidate("urd", [
@@ -423,6 +455,23 @@ async function runPostCorrectionAndReconcilerSuite() {
   });
   assert.equal(initialHeCoverScore.passed, true, `Urdu initial-ھ & dictionary-backed cover must pass, got: ${initialHeCoverScore.failureReasons.join(",")}`);
 
+  // Bilingual mixed prose + citations/UI numbers must pass cleanly instead of failing noisy_symbols_and_digits
+  const bilingualMixScore = scoreOcrQuality({
+    text: "Page 16 Background OCR\nاس کتاب میں رسول اللہ ﷺ کی سیرت اور مسلمانوں کے لیے عملی نمونہ بیان کیا گیا ہے (5/130)۔",
+    pageConfidence: 46,
+    languageHint: "ur",
+    expectedImageScript: "mixed",
+  });
+  assert.equal(bilingualMixScore.passed, true, `Bilingual mixed prose must pass, got: ${bilingualMixScore.failureReasons.join(",")}`);
+
+  // True OCR gibberish must still FAIL quality gate
+  const gibberishScore = scoreOcrQuality({
+    text: "x q z k v 1 9 ; ' # 2 3 @ % & * ^ ~ `",
+    pageConfidence: 18,
+    languageHint: "ur",
+  });
+  assert.equal(gibberishScore.passed, false, "Pure symbol/latin gibberish must still fail");
+
   // Coverage Gate: oversized floral/frame bands (>15% pageH) must NOT trigger false possiblyIncomplete
   const framedCov = evaluateOcrCoverage({
     lineBands: [
@@ -444,6 +493,27 @@ async function runPostCorrectionAndReconcilerSuite() {
   });
   assert.equal(framedCov.expectedLineBands, 2);
   assert.equal(framedCov.possiblyIncomplete, false, "Oversized graphic border band must not cause false possiblyIncomplete");
+
+  // Dictionary-aware reader underline suppression: verified dictionary words at ~20% stay clean, unknown noise is underlined
+  const dictPrimary = makeMockCandidate("urd", [
+    { text: "امت رسول عالم سکششتل", y0: 0.2, y1: 0.25, conf: 20 },
+  ]);
+  const dictReconciled = reconcileTwoPassParagraphs(dictPrimary, null);
+  const rawLowWords = (dictReconciled.wordBoxes || [])
+    .filter((w) => w.lowConfidence)
+    .map((w) => w.text);
+  const underlinedWords = (dictReconciled.wordBoxes || [])
+    .filter((w) => w.lowConfidence && shouldUnderlineLowConfidenceWord(w.text, w.confidence))
+    .map((w) => w.text);
+  assert.equal(rawLowWords.length, 4, "Raw wordBoxes keep all <30% items for diagnostics");
+  assert.ok(
+    !underlinedWords.includes("امت") && !underlinedWords.includes("رسول") && !underlinedWords.includes("عالم"),
+    `Verified dictionary words at 20% confidence must not be underlined, got: ${JSON.stringify(underlinedWords)}`
+  );
+  assert.ok(
+    underlinedWords.includes("سکششتل"),
+    `Unknown low-confidence token must remain underlined, got: ${JSON.stringify(underlinedWords)}`
+  );
 
   // Scheduler check: valid short ocrStatus="done" quote page must NOT be flipped to low_quality by isSparseOrWatermarkText
   const shortBook: Book = {
@@ -497,9 +567,9 @@ async function runPostCorrectionAndReconcilerSuite() {
     );
   });
   assert.equal(scheduledHolder.page?.ocrStatus, "done", "Scheduler must keep valid short quote page as done, not override to low_quality");
-  assert.equal(scheduledHolder.page?.ocrVersion, 6, "Scheduler must stamp ocrVersion 6");
+  assert.equal(scheduledHolder.page?.ocrVersion, 7, "Scheduler must stamp ocrVersion 7");
 
-  // Storage migration check: pre-v6 low_quality + possibly_incomplete_coverage recovery
+  // Storage migration check: pre-v7 low_quality recovery without local PDF
   const sampleDiag: NonNullable<Book["pages"][number]["ocrDiagnostics"]> = {
     detectedImageScript: "arabic_script",
     chosenEngine: "tesseract-urdu-nastaliq",
@@ -537,6 +607,14 @@ async function runPostCorrectionAndReconcilerSuite() {
         ocrVersion: 5,
         ocrDiagnostics: sampleDiag,
       },
+      {
+        pageNumber: 4,
+        text: "اس کتاب میں مسلمانوں کے لیے عملی نمونہ اور ہدایت کا بیان موجود ہے۔",
+        isScanned: true,
+        ocrStatus: "low_quality",
+        ocrVersion: 6,
+        ocrDiagnostics: { ...sampleDiag, failureReason: "noisy_symbols_and_digits" },
+      },
     ],
     bookmarks: [],
     highlights: [],
@@ -547,7 +625,10 @@ async function runPostCorrectionAndReconcilerSuite() {
   });
   assert.equal(migNoSource.changed, true);
   assert.equal(migNoSource.book.pages[0].ocrStatus, "done");
+  assert.equal(migNoSource.book.pages[0].ocrVersion, 7);
   assert.equal(migNoSource.book.pages[0].ocrDiagnostics?.failureReason, undefined);
+  assert.equal(migNoSource.book.pages[1].ocrStatus, "done");
+  assert.equal(migNoSource.book.pages[1].ocrVersion, 7);
 
   const migWithSource = repairBookOnLoad({
     ...migNoSource.book,
@@ -559,7 +640,7 @@ async function runPostCorrectionAndReconcilerSuite() {
         text: "Registration number 4371 Copyright",
         isScanned: true,
         ocrStatus: "low_quality",
-        ocrVersion: 5,
+        ocrVersion: 6,
         ocrDiagnostics: sampleDiag,
       },
     ],
@@ -567,7 +648,7 @@ async function runPostCorrectionAndReconcilerSuite() {
   assert.equal(migWithSource.changed, true);
   assert.equal(migWithSource.book.pages[0].ocrStatus, "pending");
 
-  console.log("   [PASS] Safe Urdu/Arabic/English post-OCR repairs, short/mixed/English quality gates, frame coverage, scheduler v6, and cache migration.");
+  console.log("   [PASS] Safe Urdu/Arabic/English post-OCR repairs, short/mixed/English quality gates, frame coverage, scheduler v7, and cache migration.");
 }
 
 async function runRealScannedPageTests() {
@@ -822,6 +903,104 @@ async function runRealScannedPageTests() {
       `   - Benchmark page26 prose: chars=${cleaned26.length}, score=${score26.qualityScore}, dict=${Math.round(
         score26.dictionaryMatchRatio * 100
       )}%, conf=${Math.round(res26.data.confidence || 0)}%`
+    );
+
+    // Benchmark 4: English UI screenshot script detection + image_78103c35 pastel highlight + mixed Naskh/Nastaliq
+    const uiShot = await loadImageRgba(
+      path.join(ASSETS_DIR, "WhatsApp_Image_2026-11-30_at_11.06.34_AM_fee36403.jpeg")
+    );
+    const uiAnalysis = analyzeImagePixelsForOcr(uiShot.rgba, uiShot.width, uiShot.height);
+    assert.equal(
+      uiAnalysis.detectedImageScript,
+      "latin",
+      `English UI screenshot must classify as latin, got ${uiAnalysis.detectedImageScript}`
+    );
+
+    const p78 = await loadImageRgba(path.join(ASSETS_DIR, "image_78103c35.png"));
+    const p78Up = upscaleRgbaCanvas(p78.rgba, p78.width, p78.height, 1650);
+    const prep78 = preprocessRgbaForOcr(p78Up.rgba, p78Up.width, p78Up.height, {
+      enhanceMode: "soft_contrast",
+      skipWatermarks: true,
+      cropMargins: true,
+    });
+    const res78 = await urdWorker.recognize(
+      rgbaToPngBuffer(prep78.rgba, prep78.width, prep78.height)
+    );
+    const cleaned78 = applySafeRtlOcrPostCorrections(
+      cleanTesseractOcrText(res78.data.text || "", "urd").join("\n\n"),
+      { targetScript: "ur" }
+    ).text;
+    const score78 = scoreOcrQuality({
+      text: cleaned78,
+      pageConfidence: res78.data.confidence || 0,
+      languageHint: "ur",
+      expectedImageScript: "arabic_script",
+    });
+    assert.equal(
+      score78.passed,
+      true,
+      `image_78103c35 highlighted mixed page must pass quality gate, got: ${score78.failureReasons.join(",")}`
+    );
+    console.log(
+      `   - Benchmark image_78103c35 mixed highlighted: score=${score78.qualityScore}, dict=${Math.round(
+        score78.dictionaryMatchRatio * 100
+      )}%, conf=${Math.round(res78.data.confidence || 0)}%, uiScript=${uiAnalysis.detectedImageScript}`
+    );
+
+    // Benchmark 5: image_5dc2289e (Page 18 low-res framed mixed Urdu + Quranic Ayah + Arabic Durood + clipped green URL)
+    const p18 = await loadImageRgba(path.join(ASSETS_DIR, "image_5dc2289e.png"));
+    const p18Up = upscaleRgbaCanvas(
+      p18.rgba,
+      p18.width,
+      p18.height,
+      Math.round(p18.width * 3.35)
+    );
+    const prep18 = preprocessRgbaForOcr(p18Up.rgba, p18Up.width, p18Up.height, {
+      metricProfile: "nastaliq",
+      enhanceMode: "soft_contrast",
+      skipWatermarks: false,
+      suppressBoxRules: true,
+      cropMargins: true,
+    });
+    assert.ok(
+      prep18.analysis.lineBands.length >= 7 && prep18.analysis.lineBands.length <= 15,
+      `image_5dc2289e must preserve clean body line bands without splitting into fragments, got ${prep18.analysis.lineBands.length}`
+    );
+    await urdWorker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+      preserve_interword_spaces: "1",
+      user_defined_dpi: "300",
+    });
+    const res18 = await urdWorker.recognize(
+      rgbaToPngBuffer(prep18.rgba, prep18.width, prep18.height)
+    );
+    const cleaned18 = applySafeRtlOcrPostCorrections(
+      cleanTesseractOcrText(res18.data.text || "", "urd").join("\n\n"),
+      { targetScript: "ur" }
+    ).text;
+    const score18 = scoreOcrQuality({
+      text: cleaned18,
+      pageConfidence: res18.data.confidence || 0,
+      languageHint: "ur",
+      expectedImageScript: "arabic_script",
+    });
+    assert.equal(
+      score18.passed,
+      true,
+      `image_5dc2289e Page 18 must pass quality gate, got: ${score18.failureReasons.join(",")} (text=${cleaned18.slice(0, 120)})`
+    );
+    assert.ok(
+      score18.qualityScore >= 50,
+      `image_5dc2289e Page 18 expected qualityScore >= 50, got ${score18.qualityScore}`
+    );
+    assert.ok(
+      !/31108010|KitaboSunnat/i.test(cleaned18),
+      `Clipped top URL sliver / frame border noise must not leak into Page 18 output, got: ${cleaned18.slice(0, 120)}`
+    );
+    console.log(
+      `   - Benchmark image_5dc2289e Page 18 mixed Urdu/Arabic: bands=${prep18.analysis.lineBands.length}, score=${score18.qualityScore}, dict=${Math.round(
+        score18.dictionaryMatchRatio * 100
+      )}%, conf=${Math.round(res18.data.confidence || 0)}%`
     );
   } finally {
     await urdWorker.terminate();

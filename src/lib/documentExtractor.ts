@@ -397,9 +397,9 @@ async function preprocessDataUrlForTesseract(
       const canvas = document.createElement("canvas");
       try {
         const maxAxis = Math.max(img.width, img.height);
-        // Upscale low-res scans cleanly up to ~4x (~2800px vertical) so Nastaliq nuqtas & hairlines survive
-        const targetMinAxis = metricProfile === "nastaliq" ? 2800 : 2400;
-        const maxScale = metricProfile === "nastaliq" ? 4.0 : 3.4;
+        // Upscale low-res scans cleanly without over-eroding thin Nastaliq connectors
+        const targetMinAxis = metricProfile === "nastaliq" ? 2250 : 2100;
+        const maxScale = metricProfile === "nastaliq" ? 3.35 : 3.2;
         const scale =
           maxAxis < targetMinAxis
             ? Math.min(maxScale, targetMinAxis / Math.max(1, maxAxis))
@@ -504,14 +504,27 @@ interface CroppedLineStrip {
   stripScale: number;
   padX: number;
   padY: number;
+  likelyFontStyle?: "nastaliq" | "naskh" | "unknown";
 }
 
 async function cropLineImagesFromDataUrl(
   preparedDataUrl: string,
-  lineBands: Array<{ y0: number; y1: number; x0?: number; x1?: number }>,
+  lineBands: Array<{
+    y0: number;
+    y1: number;
+    x0?: number;
+    x1?: number;
+    likelyFontStyle?: "nastaliq" | "naskh" | "unknown";
+  }>,
   imgWidth: number,
   imgHeight: number,
-  allBands: Array<{ y0: number; y1: number; x0?: number; x1?: number }> = lineBands
+  allBands: Array<{
+    y0: number;
+    y1: number;
+    x0?: number;
+    x1?: number;
+    likelyFontStyle?: "nastaliq" | "naskh" | "unknown";
+  }> = lineBands
 ): Promise<CroppedLineStrip[]> {
   if (typeof document === "undefined" || lineBands.length === 0) return [];
   const sortedAll = [...allBands].sort((a, b) => a.y0 - b.y0);
@@ -531,16 +544,20 @@ async function cropLineImagesFromDataUrl(
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
         for (const band of lineBands.slice(0, 160)) {
-          if (band.y1 - band.y0 + 1 > maxSingleLineH) continue;
-          // Clamp vertical padding to half the clear whitespace gap above/below so adjacent Nastaliq lines never collide
+          const bh = band.y1 - band.y0 + 1;
+          if (bh > maxSingleLineH) continue;
+          if (bh < 14 && (band.y0 < imgHeight * 0.035 || band.y1 > imgHeight * 0.965)) {
+            continue;
+          }
+          // Clamp vertical padding to roughly half the clear whitespace gap above/below so adjacent Nastaliq lines never collide
           let prevEnd = -1;
           let nextStart = imgHeight;
           for (const other of sortedAll) {
             if (other.y1 < band.y0 && other.y1 > prevEnd) prevEnd = other.y1;
             if (other.y0 > band.y1 && other.y0 < nextStart) nextStart = other.y0;
           }
-          const padTop = Math.max(2, Math.min(12, prevEnd >= 0 ? Math.floor((band.y0 - prevEnd) * 0.45) : 12));
-          const padBot = Math.max(2, Math.min(12, nextStart < imgHeight ? Math.floor((nextStart - band.y1) * 0.45) : 12));
+          const padTop = Math.max(4, Math.min(22, prevEnd >= 0 ? Math.floor((band.y0 - prevEnd) * 0.52) : 18));
+          const padBot = Math.max(4, Math.min(22, nextStart < imgHeight ? Math.floor((nextStart - band.y1) * 0.52) : 18));
           const y0 = Math.max(0, band.y0 - padTop);
           const y1 = Math.min(imgHeight, band.y1 + padBot);
           const h = Math.max(12, y1 - y0);
@@ -551,8 +568,8 @@ async function cropLineImagesFromDataUrl(
           const cropX0 = hasTightX ? Math.max(0, Math.floor((band.x0 as number) - 24)) : 0;
           const cropX1 = hasTightX ? Math.min(imgWidth, Math.ceil((band.x1 as number) + 24)) : imgWidth;
           const cropW = Math.max(16, cropX1 - cropX0);
-          // Upscale short strips to Tesseract LSTM's optimal ~96px line height
-          const stripScale = h < 96 ? Math.min(2.4, 96 / h) : 1;
+          // Gently upscale very short strips up to ~72px without distorting delicate cursive diacritics
+          const stripScale = h < 72 ? Math.min(1.6, 72 / h) : 1;
           const borderX = 20;
           const borderY = 20;
           const drawW = Math.max(16, Math.round(cropW * stripScale));
@@ -571,6 +588,7 @@ async function cropLineImagesFromDataUrl(
             stripScale,
             padX: borderX,
             padY: borderY,
+            likelyFontStyle: band.likelyFontStyle,
           });
         }
       } finally {
@@ -938,7 +956,13 @@ export async function runOnDeviceTesseractOcr(
     const runPerLineCandidate = async (
       bundle: TesseractLangBundle,
       metricProfile: FontMetricProfile,
-      targetBands: Array<{ y0: number; y1: number }>,
+      targetBands: Array<{
+        y0: number;
+        y1: number;
+        x0?: number;
+        x1?: number;
+        likelyFontStyle?: "nastaliq" | "naskh" | "unknown";
+      }>,
       tag = "tesseract-per-line"
     ): Promise<PassResult | null> => {
       if (targetBands.length === 0) return null;
@@ -952,117 +976,319 @@ export async function runOnDeviceTesseractOcr(
       );
       if (lineCrops.length === 0) return null;
 
-      const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+      interface PerCropSlotResult {
+        crop: CroppedLineStrip;
+        text: string;
+        conf: number;
+        extractedBlocks: OcrParagraphBlock[];
+        usedPrepared: typeof prepared;
+      }
+
+      const cropResults: PerCropSlotResult[] = new Array(lineCrops.length);
+
+      // Step 1: Recognize every line strip once with primary bundle, then release slot before any secondary worker acquire
+      {
+        const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+        try {
+          try {
+            await slot.worker.setParameters({
+              preserve_interword_spaces: "1",
+              user_defined_dpi: "300",
+              tessedit_pageseg_mode: PSM.SINGLE_LINE,
+            });
+          } catch {
+            // Ignore optional param tuning error
+          }
+          for (let i = 0; i < lineCrops.length; i++) {
+            const crop = lineCrops[i];
+            assertNotAborted();
+            const { data } = await Promise.race([
+              withTimeout(
+                slot.worker.recognize(crop.dataUrl, undefined, { text: true, blocks: true }),
+                12_000,
+                `Tesseract per-line (${bundle})`
+              ),
+              jobPromiseGuard,
+            ]);
+            const rawLine = (data.text || "").trim();
+            const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
+            const cleanedLine = cleanTesseractOcrText(rawLine, bundle).join(" ").trim();
+            const extractedBlocks = cleanedLine
+              ? extractParagraphBlocksFromPage(
+                  data.blocks,
+                  cleanedLine,
+                  bundle,
+                  Math.max(1, Math.round(crop.cropW * crop.stripScale) + crop.padX * 2),
+                  Math.max(1, Math.round((crop.y1 - crop.y0) * crop.stripScale) + crop.padY * 2)
+                )
+              : [];
+            cropResults[i] = {
+              crop,
+              text: cleanedLine,
+              conf: lineConf,
+              extractedBlocks,
+              usedPrepared: prepared,
+            };
+          }
+        } finally {
+          release();
+        }
+      }
+
+      // Step 2: Adaptive-binary rescue for blank or severely low-confidence RTL strips
+      if (isPureRtlBundle(bundle)) {
+        const binaryRetryIndices: number[] = [];
+        for (let i = 0; i < cropResults.length; i++) {
+          const r = cropResults[i];
+          const alphaLen = r.text.replace(/[^\u0600-\u06FFa-zA-Z]/g, "").length;
+          if (!r.text || r.conf < 24 || alphaLen < 3) {
+            binaryRetryIndices.push(i);
+          }
+        }
+        if (binaryRetryIndices.length > 0) {
+          const binPrepared = await getPrepared(metricProfile, "adaptive_binary");
+          const binBandsToCrop = binaryRetryIndices.map((idx) => {
+            const c = cropResults[idx].crop;
+            const normBand = mapProcessedBboxToNormalizedPage(
+              { x0: c.cropX0, y0: c.y0, x1: c.cropX0 + c.cropW, y1: c.y1 },
+              prepared.width,
+              prepared.height,
+              prepared.coordTransform
+            );
+            const uncW = binPrepared.coordTransform.uncroppedW || binPrepared.width;
+            const uncH = binPrepared.coordTransform.uncroppedH || binPrepared.height;
+            return {
+              x0: Math.max(0, Math.round(normBand.x0 * uncW - binPrepared.coordTransform.offsetX)),
+              y0: Math.max(0, Math.round(normBand.y0 * uncH - binPrepared.coordTransform.offsetY)),
+              x1: Math.min(binPrepared.width, Math.round(normBand.x1 * uncW - binPrepared.coordTransform.offsetX)),
+              y1: Math.min(binPrepared.height, Math.round(normBand.y1 * uncH - binPrepared.coordTransform.offsetY)),
+              likelyFontStyle: c.likelyFontStyle,
+            };
+          });
+          const binCrops = await cropLineImagesFromDataUrl(
+            binPrepared.dataUrl,
+            binBandsToCrop,
+            binPrepared.width,
+            binPrepared.height,
+            binPrepared.analysis.lineBands
+          );
+          if (binCrops.length === binaryRetryIndices.length) {
+            const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+            try {
+              try {
+                await slot.worker.setParameters({
+                  preserve_interword_spaces: "1",
+                  user_defined_dpi: "300",
+                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
+                });
+              } catch {
+                // Ignore optional param tuning error
+              }
+              for (let k = 0; k < binaryRetryIndices.length; k++) {
+                const targetIdx = binaryRetryIndices[k];
+                const bCrop = binCrops[k];
+                const orig = cropResults[targetIdx];
+                assertNotAborted();
+                const { data } = await Promise.race([
+                  withTimeout(
+                    slot.worker.recognize(bCrop.dataUrl, undefined, { text: true, blocks: true }),
+                    12_000,
+                    `Tesseract per-line bin (${bundle})`
+                  ),
+                  jobPromiseGuard,
+                ]);
+                const rawBin = (data.text || "").trim();
+                const binConf = Number.isFinite(data.confidence) ? data.confidence : 0;
+                const cleanBin = cleanTesseractOcrText(rawBin, bundle).join(" ").trim();
+                if (!cleanBin) continue;
+                const origAlpha = orig.text.replace(/[^\u0600-\u06FFa-zA-Z]/g, "").length;
+                const binAlpha = cleanBin.replace(/[^\u0600-\u06FFa-zA-Z]/g, "").length;
+                const binBetter =
+                  !orig.text ||
+                  (origAlpha < 3 && binAlpha >= 3) ||
+                  (scoreTesseractCandidate([cleanBin], binConf) >
+                    scoreTesseractCandidate([orig.text], orig.conf) &&
+                    binConf >= orig.conf);
+                if (binBetter) {
+                  cropResults[targetIdx] = {
+                    crop: bCrop,
+                    text: cleanBin,
+                    conf: binConf,
+                    extractedBlocks: extractParagraphBlocksFromPage(
+                      data.blocks,
+                      cleanBin,
+                      bundle,
+                      Math.max(1, Math.round(bCrop.cropW * bCrop.stripScale) + bCrop.padX * 2),
+                      Math.max(1, Math.round((bCrop.y1 - bCrop.y0) * bCrop.stripScale) + bCrop.padY * 2)
+                    ),
+                    usedPrepared: binPrepared,
+                  };
+                }
+              }
+            } finally {
+              release();
+            }
+          }
+        }
+      }
+
+      // Step 3: Per-line Arabic Naskh ('ara') specialist pass only on Naskh/harakat lines (never overriding true Urdu lines)
+      if (isPureRtlBundle(bundle) && bundle !== "ara") {
+        const URDU_FUNC_GUARD_RE =
+          /(?:^|\s)(?:میں|ہیں|ہے|کے|کی|کا|کو|نے|سے|پر|اور|تم|لوگ|تھا|تھی|تھے)(?=\s|$)/g;
+        const araIndices: number[] = [];
+        for (let i = 0; i < cropResults.length; i++) {
+          const r = cropResults[i];
+          const hasUrduGlyph = new RegExp(STRICT_URDU_GLYPH_RE.source).test(r.text);
+          const urduFuncHits = (r.text.match(URDU_FUNC_GUARD_RE) || []).length;
+          if (hasUrduGlyph || urduFuncHits >= 2) continue;
+          const harakatHits = (r.text.match(/[\u064B-\u0652\u0670]/g) || []).length;
+          const isNaskhBand = r.crop.likelyFontStyle === "naskh";
+          const looksArabic =
+            (isNaskhBand && urduFuncHits <= 1) ||
+            (harakatHits >= 2 && urduFuncHits === 0) ||
+            (r.conf < 38 && urduFuncHits === 0 && r.text.length >= 8);
+          if (looksArabic) {
+            araIndices.push(i);
+          }
+        }
+        if (araIndices.length > 0) {
+          const { slot: araSlot, release: araRelease } = await acquireOnDeviceTesseractWorker("ara", jobId);
+          try {
+            try {
+              await araSlot.worker.setParameters({
+                preserve_interword_spaces: "1",
+                user_defined_dpi: "300",
+                tessedit_pageseg_mode: PSM.SINGLE_LINE,
+              });
+            } catch {
+              // Ignore optional param tuning error
+            }
+            for (const targetIdx of araIndices) {
+              const orig = cropResults[targetIdx];
+              assertNotAborted();
+              const { data } = await Promise.race([
+                withTimeout(
+                  araSlot.worker.recognize(orig.crop.dataUrl, undefined, { text: true, blocks: true }),
+                  12_000,
+                  "Tesseract per-line (ara)"
+                ),
+                jobPromiseGuard,
+              ]);
+              const rawAra = (data.text || "").trim();
+              const araConf = Number.isFinite(data.confidence) ? data.confidence : 0;
+              const cleanAra = cleanTesseractOcrText(rawAra, "ara").join(" ").trim();
+              if (!cleanAra) continue;
+              const origFuncHits = (orig.text.match(URDU_FUNC_GUARD_RE) || []).length;
+              if (origFuncHits >= 1 && !orig.crop.likelyFontStyle?.includes("naskh")) continue;
+              const araHarakat = (cleanAra.match(/[\u064B-\u0652]/g) || []).length;
+              const origHarakat = (orig.text.match(/[\u064B-\u0652]/g) || []).length;
+              const araScore =
+                scoreTesseractCandidate([cleanAra], araConf) +
+                (araHarakat > origHarakat ? 2 : 0);
+              const origScore = scoreTesseractCandidate([orig.text], orig.conf);
+              if (!orig.text || araScore > origScore) {
+                cropResults[targetIdx] = {
+                  crop: orig.crop,
+                  text: cleanAra,
+                  conf: araConf,
+                  extractedBlocks: extractParagraphBlocksFromPage(
+                    data.blocks,
+                    cleanAra,
+                    "ara",
+                    Math.max(1, Math.round(orig.crop.cropW * orig.crop.stripScale) + orig.crop.padX * 2),
+                    Math.max(1, Math.round((orig.crop.y1 - orig.crop.y0) * orig.crop.stripScale) + orig.crop.padY * 2)
+                  ),
+                  usedPrepared: orig.usedPrepared,
+                };
+              }
+            }
+          } finally {
+            araRelease();
+          }
+        }
+      }
+
       const lineTexts: string[] = [];
       const lineBlocks: OcrParagraphBlock[] = [];
       const wordConfs: number[] = [];
       let confSum = 0;
-      try {
-        try {
-          await slot.worker.setParameters({
-            preserve_interword_spaces: "1",
-            user_defined_dpi: "300",
-            tessedit_pageseg_mode: PSM.SINGLE_LINE,
-          });
-        } catch {
-          // Ignore optional param tuning error
-        }
-        for (const crop of lineCrops) {
-          assertNotAborted();
-          const { data } = await Promise.race([
-            withTimeout(
-              slot.worker.recognize(crop.dataUrl, undefined, { text: true, blocks: true }),
-              12_000,
-              `Tesseract per-line (${bundle})`
-            ),
-            jobPromiseGuard,
-          ]);
-          const rawLine = (data.text || "").trim();
-          const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
-          const cleanedLine = cleanTesseractOcrText(rawLine, bundle).join(" ").trim();
-          if (!cleanedLine) continue;
-          confSum += lineConf;
-          lineTexts.push(cleanedLine);
 
-          const extractedLineBlocks = extractParagraphBlocksFromPage(
-            data.blocks,
-            cleanedLine,
-            bundle,
-            Math.max(1, Math.round(crop.cropW * crop.stripScale) + crop.padX * 2),
-            Math.max(1, Math.round((crop.y1 - crop.y0) * crop.stripScale) + crop.padY * 2)
-          );
-          const cropWords = extractedLineBlocks.flatMap((b) => b.words);
-          const lineBox = mapProcessedBboxToNormalizedPage(
-            { x0: crop.cropX0, y0: crop.y0, x1: crop.cropX0 + crop.cropW, y1: crop.y1 },
-            prepared.width,
-            prepared.height,
-            prepared.coordTransform
-          );
+      for (const resItem of cropResults) {
+        if (!resItem || !resItem.text) continue;
+        const { crop, text: cleanedLine, conf: lineConf, extractedBlocks, usedPrepared } = resItem;
+        confSum += lineConf;
+        lineTexts.push(cleanedLine);
 
-          const mappedWords: OcrWordBox[] =
-            cropWords.length > 0
-              ? cropWords.map((w) => {
-                  wordConfs.push(w.confidence);
-                  const stripW = Math.max(1, crop.cropW * crop.stripScale + crop.padX * 2);
-                  const stripH = Math.max(1, (crop.y1 - crop.y0) * crop.stripScale + crop.padY * 2);
-                  const pageX0 = Math.max(
-                    crop.cropX0,
-                    crop.cropX0 + (w.bbox.x0 * stripW - crop.padX) / crop.stripScale
-                  );
-                  const pageX1 = Math.min(
-                    crop.cropX0 + crop.cropW,
-                    Math.max(pageX0 + 2, crop.cropX0 + (w.bbox.x1 * stripW - crop.padX) / crop.stripScale)
-                  );
-                  const pageY0 = Math.max(crop.y0, crop.y0 + (w.bbox.y0 * stripH - crop.padY) / crop.stripScale);
-                  const pageY1 = Math.min(
-                    crop.y1,
-                    Math.max(pageY0 + 2, crop.y0 + (w.bbox.y1 * stripH - crop.padY) / crop.stripScale)
-                  );
+        const cropWords = extractedBlocks.flatMap((b) => b.words);
+        const lineBox = mapProcessedBboxToNormalizedPage(
+          { x0: crop.cropX0, y0: crop.y0, x1: crop.cropX0 + crop.cropW, y1: crop.y1 },
+          usedPrepared.width,
+          usedPrepared.height,
+          usedPrepared.coordTransform
+        );
+
+        const mappedWords: OcrWordBox[] =
+          cropWords.length > 0
+            ? cropWords.map((w) => {
+                wordConfs.push(w.confidence);
+                const stripW = Math.max(1, crop.cropW * crop.stripScale + crop.padX * 2);
+                const stripH = Math.max(1, (crop.y1 - crop.y0) * crop.stripScale + crop.padY * 2);
+                const pageX0 = Math.max(
+                  crop.cropX0,
+                  crop.cropX0 + (w.bbox.x0 * stripW - crop.padX) / crop.stripScale
+                );
+                const pageX1 = Math.min(
+                  crop.cropX0 + crop.cropW,
+                  Math.max(pageX0 + 2, crop.cropX0 + (w.bbox.x1 * stripW - crop.padX) / crop.stripScale)
+                );
+                const pageY0 = Math.max(crop.y0, crop.y0 + (w.bbox.y0 * stripH - crop.padY) / crop.stripScale);
+                const pageY1 = Math.min(
+                  crop.y1,
+                  Math.max(pageY0 + 2, crop.y0 + (w.bbox.y1 * stripH - crop.padY) / crop.stripScale)
+                );
+                return {
+                  text: w.text,
+                  confidence: w.confidence,
+                  bbox: mapProcessedBboxToNormalizedPage(
+                    { x0: pageX0, y0: pageY0, x1: pageX1, y1: pageY1 },
+                    usedPrepared.width,
+                    usedPrepared.height,
+                    usedPrepared.coordTransform
+                  ),
+                };
+              })
+            : cleanedLine
+                .split(/\s+/)
+                .filter(Boolean)
+                .map((w, wIdx, arr) => {
+                  wordConfs.push(lineConf);
                   return {
-                    text: w.text,
-                    confidence: w.confidence,
-                    bbox: mapProcessedBboxToNormalizedPage(
-                      { x0: pageX0, y0: pageY0, x1: pageX1, y1: pageY1 },
-                      prepared.width,
-                      prepared.height,
-                      prepared.coordTransform
-                    ),
+                    text: w,
+                    confidence: lineConf,
+                    bbox: {
+                      x0: lineBox.x0 + (wIdx / Math.max(1, arr.length)) * (lineBox.x1 - lineBox.x0),
+                      y0: lineBox.y0,
+                      x1: lineBox.x0 + ((wIdx + 1) / Math.max(1, arr.length)) * (lineBox.x1 - lineBox.x0),
+                      y1: lineBox.y1,
+                    },
                   };
-                })
-              : cleanedLine
-                  .split(/\s+/)
-                  .filter(Boolean)
-                  .map((w, wIdx, arr) => {
-                    wordConfs.push(lineConf);
-                    return {
-                      text: w,
-                      confidence: lineConf,
-                      bbox: {
-                        x0: lineBox.x0 + (wIdx / Math.max(1, arr.length)) * (lineBox.x1 - lineBox.x0),
-                        y0: lineBox.y0,
-                        x1: lineBox.x0 + ((wIdx + 1) / Math.max(1, arr.length)) * (lineBox.x1 - lineBox.x0),
-                        y1: lineBox.y1,
-                      },
-                    };
-                  });
+                });
 
-          lineBlocks.push({
-            text: cleanedLine,
-            confidence: lineConf,
-            bbox: lineBox,
-            words: mappedWords,
-            lines: [
-              {
-                text: cleanedLine,
-                confidence: lineConf,
-                bbox: lineBox,
-                words: mappedWords,
-              },
-            ],
-          });
-        }
-      } finally {
-        release();
+        lineBlocks.push({
+          text: cleanedLine,
+          confidence: lineConf,
+          bbox: lineBox,
+          words: mappedWords,
+          lines: [
+            {
+              text: cleanedLine,
+              confidence: lineConf,
+              bbox: lineBox,
+              words: mappedWords,
+            },
+          ],
+        });
       }
 
       const perLineJoined = lineTexts.join("\n");
@@ -1311,8 +1537,18 @@ export async function runOnDeviceTesseractOcr(
 
         if (shouldCheckSecondPass) {
           try {
-            const secondBundle: TesseractLangBundle =
-              pass1.metrics.likelyFontStyle === "naskh" && !hasStrictUrdu
+            const urdLikelyWrongScript =
+              !pass1.quality.passed &&
+              pass1.quality.dictionaryMatchRatio < 0.08 &&
+              (pixelAnalysis.latinScriptScore >= 32 ||
+                pass1.quality.failureReasons.includes("noisy_symbols_and_digits") ||
+                pass1.quality.failureReasons.includes("very_low_ocr_confidence"));
+
+            const secondBundle: TesseractLangBundle = urdLikelyWrongScript
+              ? pixelAnalysis.latinScriptScore >= pixelAnalysis.arabicScriptScore
+                ? "eng"
+                : "urd+eng"
+              : pass1.metrics.likelyFontStyle === "naskh" && !hasStrictUrdu
                 ? "ara"
                 : !hasStrictUrdu && pass1.quality.passed
                   ? "ara"
@@ -1325,7 +1561,7 @@ export async function runOnDeviceTesseractOcr(
                 : PSM.AUTO;
             pass2 = await runPass(
               secondBundle,
-              secondBundle === "ara" ? "naskh" : "nastaliq",
+              secondBundle === "ara" || secondBundle === "eng" ? "naskh" : "nastaliq",
               secondPsm,
               undefined,
               "soft_contrast"
@@ -1344,6 +1580,45 @@ export async function runOnDeviceTesseractOcr(
               );
               if (araCandidate.quality.qualityScore > pass2.quality.qualityScore) {
                 pass2 = araCandidate;
+              }
+            }
+            if (
+              Math.max(pass1.quality.qualityScore, pass2?.quality.qualityScore ?? 0) < 62 ||
+              (!pass1.quality.passed && (!pass2 || !pass2.quality.passed))
+            ) {
+              const singleBlockPass = await runPass(
+                primaryBundle,
+                primaryProfile,
+                PSM.SINGLE_BLOCK,
+                undefined,
+                "soft_contrast"
+              );
+              if (
+                !pass2 ||
+                singleBlockPass.quality.qualityScore > pass2.quality.qualityScore
+              ) {
+                pass2 = singleBlockPass;
+              }
+            }
+            // If primary Urdu pass saw noisy mixed Urdu+English (e.g. screenshot with English heading & Urdu body), try urd+eng too
+            if (
+              !pass1.quality.passed &&
+              (!pass2 || !pass2.quality.passed) &&
+              secondBundle !== "urd+eng" &&
+              pixelAnalysis.latinScriptScore >= 22
+            ) {
+              const mixedCandidate = await runPass(
+                "urd+eng",
+                "nastaliq",
+                PSM.AUTO,
+                undefined,
+                "soft_contrast"
+              );
+              if (
+                !pass2 ||
+                mixedCandidate.quality.qualityScore > pass2.quality.qualityScore
+              ) {
+                pass2 = mixedCandidate;
               }
             }
           } catch (err) {
@@ -1430,32 +1705,41 @@ export async function runOnDeviceTesseractOcr(
 
     const isLowQualityRtl =
       requestedEngine !== "tesseract-per-line" &&
+      isPureRtlBundle(currentBestPreCov.bundle) &&
       pixelAnalysis.lineBands.length >= 3 &&
-      pixelAnalysis.lineBands.length <= 42 &&
-      (!currentBestPreCov.quality.passed || currentBestPreCov.confidence < 68);
+      pixelAnalysis.lineBands.length <= 36 &&
+      (!currentBestPreCov.quality.passed || currentBestPreCov.confidence < 62);
 
     if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed || isLowQualityRtl) {
       // 1. Selective or full per-line rescue using padded upscaled strips + PSM.SINGLE_LINE
-      if (pixelAnalysis.lineBands.length >= 2) {
+      const rescueSourcePrepared =
+        currentBestPreCov.metricProfile === primaryProfile
+          ? initialPrepared
+          : await getPrepared(currentBestPreCov.metricProfile, "soft_contrast");
+      const sourceBands =
+        currentBestPreCov.metricProfile === primaryProfile
+          ? pixelAnalysis.lineBands
+          : rescueSourcePrepared.analysis.lineBands;
+      if (sourceBands.length >= 2) {
         try {
-          let targetBands = pixelAnalysis.lineBands;
+          let targetBands = sourceBands;
           if (
             !isLowQualityRtl &&
             preCoverage.possiblyIncomplete &&
             preCoverage.missingRegions.length > 0
           ) {
-            const missed = pixelAnalysis.lineBands.filter((b) => {
-              const y0Pct = (b.y0 / Math.max(1, initialPrepared.height)) * 100;
-              const y1Pct = (b.y1 / Math.max(1, initialPrepared.height)) * 100;
+            const missed = sourceBands.filter((b) => {
+              const y0Pct = (b.y0 / Math.max(1, rescueSourcePrepared.height)) * 100;
+              const y1Pct = (b.y1 / Math.max(1, rescueSourcePrepared.height)) * 100;
               return preCoverage.missingRegions.some(
                 (r) => Math.min(y1Pct + 1.5, r.y1Pct) > Math.max(y0Pct - 1.5, r.y0Pct)
               );
             });
-            if (missed.length > 0 && missed.length <= pixelAnalysis.lineBands.length) {
+            if (missed.length > 0 && missed.length <= sourceBands.length) {
               targetBands = missed;
             }
           }
-          if (targetBands.length <= 42) {
+          if (targetBands.length <= 36) {
             const perLineRes = await runPerLineCandidate(
               currentBestPreCov.bundle,
               currentBestPreCov.metricProfile,
@@ -1463,31 +1747,105 @@ export async function runOnDeviceTesseractOcr(
               `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-line-rescue`
             );
             if (perLineRes && perLineRes.paragraphs.length > 0) {
-              if (!pass2) {
+              const perLineClean =
+                !perLineRes.quality.failureReasons.includes("excessive_short_fragments") &&
+                !perLineRes.quality.failureReasons.includes("line_noise_explosion");
+              const isFullBandRun = targetBands.length >= Math.max(1, sourceBands.length - 1);
+
+              if (
+                isFullBandRun &&
+                perLineClean &&
+                ((!currentBestPreCov.quality.passed && perLineRes.quality.passed) ||
+                  perLineRes.quality.qualityScore > currentBestPreCov.quality.qualityScore + 2 ||
+                  (perLineRes.quality.qualityScore >= currentBestPreCov.quality.qualityScore &&
+                    perLineRes.blocks.length >= currentBestPreCov.blocks.length))
+              ) {
                 pass2 = perLineRes;
-              } else if (targetBands.length < pixelAnalysis.lineBands.length) {
+              } else {
                 const nonOverlappingRescued = perLineRes.blocks.filter(
                   (rb) =>
-                    !pass2!.blocks.some(
+                    !currentBestPreCov.blocks.some(
                       (pb) =>
                         Math.max(0, Math.min(pb.bbox.y1, rb.bbox.y1) - Math.max(pb.bbox.y0, rb.bbox.y0)) /
                           Math.max(1e-4, Math.min(pb.bbox.y1 - pb.bbox.y0, rb.bbox.y1 - rb.bbox.y0)) >=
                         0.4
                     )
                 );
-                if (nonOverlappingRescued.length > 0) {
-                  const combinedBlocks = [...pass2.blocks, ...nonOverlappingRescued].sort(
+                const betterOverlappingReplacements = perLineRes.blocks
+                  .map((rb) => {
+                    const rbMidY = (rb.bbox.y0 + rb.bbox.y1) * 0.5;
+                    const overlappingCur = currentBestPreCov.blocks.filter(
+                      (pb) =>
+                        Math.max(0, Math.min(pb.bbox.y1, rb.bbox.y1) - Math.max(pb.bbox.y0, rb.bbox.y0)) /
+                          Math.max(1e-4, Math.min(pb.bbox.y1 - pb.bbox.y0, rb.bbox.y1 - rb.bbox.y0)) >=
+                        0.45
+                    );
+                    if (overlappingCur.length !== 1) return null;
+                    const curBlock = overlappingCur[0];
+                    const curScore = scoreTesseractCandidate([curBlock.text], curBlock.confidence);
+                    const rbScore = scoreTesseractCandidate([rb.text], rb.confidence);
+                    const curDictRes = scoreOcrQuality({
+                      text: curBlock.text,
+                      pageConfidence: curBlock.confidence,
+                      expectedImageScript: pixelAnalysis.detectedImageScript,
+                    });
+                    const rbDictRes = scoreOcrQuality({
+                      text: rb.text,
+                      pageConfidence: rb.confidence,
+                      expectedImageScript: pixelAnalysis.detectedImageScript,
+                    });
+                    if (
+                      rb.confidence >= curBlock.confidence + 14 &&
+                      rbScore >= curScore + 4 &&
+                      rbDictRes.dictionaryMatchRatio >= curDictRes.dictionaryMatchRatio
+                    ) {
+                      return {
+                        y0Norm: Math.min(curBlock.bbox.y0, rbMidY - 0.01),
+                        y1Norm: Math.max(curBlock.bbox.y1, rbMidY + 0.01),
+                        candidate: {
+                          ...perLineRes,
+                          blocks: [rb],
+                          paragraphs: [rb.text],
+                          rawText: rb.text,
+                        } as TwoPassCandidate,
+                      };
+                    }
+                    return null;
+                  })
+                  .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+                if (nonOverlappingRescued.length > 0 || betterOverlappingReplacements.length > 0) {
+                  let baseCandidate: TwoPassCandidate = currentBestPreCov;
+                  if (betterOverlappingReplacements.length > 0) {
+                    baseCandidate = spliceRegionBlocksIntoCandidate(
+                      baseCandidate,
+                      betterOverlappingReplacements
+                    );
+                  }
+                  const combinedBlocks = [...baseCandidate.blocks, ...nonOverlappingRescued].sort(
                     (a, b) => (a.bbox.y0 + a.bbox.y1) * 0.5 - (b.bbox.y0 + b.bbox.y1) * 0.5
                   );
-                  pass2 = {
-                    ...pass2,
-                    blocks: combinedBlocks,
-                    paragraphs: combinedBlocks.map((b) => b.text).filter(Boolean),
-                    rawText: combinedBlocks.map((b) => b.text).filter(Boolean).join("\n\n"),
-                  };
+                  const splicedParagraphs = combinedBlocks.map((b) => b.text).filter(Boolean);
+                  const splicedJoined = splicedParagraphs.join("\n\n");
+                  const splicedQuality = scoreOcrQuality({
+                    text: splicedJoined,
+                    wordConfidences: combinedBlocks.flatMap((b) => b.words.map((w) => w.confidence)),
+                    pageConfidence: baseCandidate.confidence,
+                    expectedImageScript: pixelAnalysis.detectedImageScript,
+                    languageHint:
+                      languageHint && languageHint !== "auto" ? languageHint : undefined,
+                  });
+                  if (splicedQuality.qualityScore >= currentBestPreCov.quality.qualityScore) {
+                    pass2 = {
+                      ...currentBestPreCov,
+                      blocks: combinedBlocks,
+                      paragraphs: splicedParagraphs,
+                      rawText: splicedJoined,
+                      unfilteredRawText: splicedJoined,
+                      quality: splicedQuality,
+                    };
+                  }
                 }
-              } else if (perLineRes.quality.qualityScore >= pass2.quality.qualityScore - 2) {
-                pass2 = perLineRes;
               }
             }
           }
@@ -1764,22 +2122,33 @@ export async function runOnDeviceTesseractOcr(
     }
 
     // 2. Mixed Urdu Nastaliq + Arabic Quran/Hadith region routing (e.g. dense vocalized Naskh ayat inside Urdu prose)
-    const pass1IsSevereNoise =
-      !pass1.quality.passed &&
-      (pass1.quality.meanConfidence < 0.3 ||
-        pass1.quality.failureReasons.includes("line_noise_explosion") ||
-        pass1.quality.failureReasons.includes("excessive_short_fragments"));
+    const arabicTargetWinner =
+      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+        ? pass2
+        : pass1;
+    const targetIsSevereNoise =
+      !arabicTargetWinner.quality.passed &&
+      (arabicTargetWinner.quality.meanConfidence < 0.28 ||
+        arabicTargetWinner.quality.failureReasons.includes("line_noise_explosion") ||
+        arabicTargetWinner.quality.failureReasons.includes("excessive_short_fragments"));
     if (
       requestedEngine === "auto" &&
       layoutMode !== "two_column" &&
-      !pass1IsSevereNoise &&
-      (pass1.bundle === "urd" || pass1.bundle === "urd+eng")
+      !targetIsSevereNoise &&
+      (arabicTargetWinner.bundle === "urd" || arabicTargetWinner.bundle === "urd+eng")
     ) {
       try {
         // Detect contiguous regions of Arabic Naskh text either via per-line OCR harakat/script cues or pixel Naskh bands
-        const baseLines = pass1.blocks
-          .flatMap((b) => b.lines && b.lines.length > 0 ? b.lines : [{ text: b.text, confidence: b.confidence, bbox: b.bbox, words: b.words }])
+        const baseLines = arabicTargetWinner.blocks
+          .flatMap((b) =>
+            b.lines && b.lines.length > 0
+              ? b.lines
+              : [{ text: b.text, confidence: b.confidence, bbox: b.bbox, words: b.words }]
+          )
           .sort((a, b) => a.bbox.y0 - b.bbox.y0);
+
+        const ARABIC_FORMULA_RE =
+          /(?:الحمد\s*ل[لہ]ه|لا\s*[اإأ]ل[ہه]\s*[اإ]لا\s*الل[ہه]|رسول\s*الل[ہه]|وعل[ىی]\s*[آا]ل[ہه]|يوم\s*الدين|[أا]ما\s*بعد|لقد\s*كان|أش[ہه]د\s*[أا]ن|عبده\s*ورسول[ہه]|الرحم[نٰ]\s*الرحيم|صل[ىی]\s*الل[ہه]|المبعوث|رحم[ةہ]\s*للعالمین|رسول\s*الہد[ىی]|طریق\s*النجا[ةہ]|وعل[ىی]\s*[آا]ل[ہه]\s*وصحب[ہه]|کنتم\s*خیر|ت[أا]مرون\s*بالمعروف|تومنون\s*بالل[ہه])/;
 
         const rawRegions: Array<{ y0Norm: number; y1Norm: number }> = [];
         let runStartIdx = -1;
@@ -1788,13 +2157,20 @@ export async function runOnDeviceTesseractOcr(
           const strictUrdu = (lineTxt.match(STRICT_URDU_GLYPH_RE) || []).length;
           const harakat = (lineTxt.match(/[\u064B-\u0652\u0670]/g) || []).length;
           const pureAr = (lineTxt.match(PURE_ARABIC_GLYPH_RE) || []).length;
-          const ltrMidY = (baseLines[i].bbox.y0 + baseLines[i].bbox.y1) * 0.5 * initialPrepared.height;
+          const ltrMidY =
+            (baseLines[i].bbox.y0 + baseLines[i].bbox.y1) * 0.5 * initialPrepared.height;
           const matchingBand = pixelAnalysis.lineBands.find(
             (b) => ltrMidY >= b.y0 - 8 && ltrMidY <= b.y1 + 8
           );
+          const hasArabicFormula = ARABIC_FORMULA_RE.test(lineTxt);
           const isArabicCue =
-            (strictUrdu === 0 && (harakat >= 3 || (pureAr >= 2 && lineTxt.length >= 16))) ||
-            (matchingBand?.likelyFontStyle === "naskh" && strictUrdu === 0 && lineTxt.length >= 12);
+            (strictUrdu <= 2 &&
+              (harakat >= 2 ||
+                hasArabicFormula ||
+                (pureAr >= 1 && lineTxt.length >= 14))) ||
+            (matchingBand?.likelyFontStyle === "naskh" &&
+              strictUrdu <= 2 &&
+              lineTxt.length >= 10);
 
           if (isArabicCue) {
             if (runStartIdx === -1) runStartIdx = i;
@@ -1815,37 +2191,43 @@ export async function runOnDeviceTesseractOcr(
           });
         }
 
-        // Fallback check on contiguous pixel bands classified as Naskh when urd misread destroyed cues
-        if (rawRegions.length === 0) {
-          const naskhBands = pixelAnalysis.lineBands.filter((b) => b.likelyFontStyle === "naskh");
-          if (naskhBands.length >= 3 && naskhBands.length < pixelAnalysis.lineBands.length * 0.85) {
-            let startBand = -1;
-            for (let i = 0; i < pixelAnalysis.lineBands.length; i++) {
-              if (pixelAnalysis.lineBands[i].likelyFontStyle === "naskh") {
-                if (startBand === -1) startBand = i;
-              } else if (startBand !== -1) {
-                if (i - startBand >= 3) {
-                  rawRegions.push({
-                    y0Norm: pixelAnalysis.lineBands[startBand].y0 / Math.max(1, initialPrepared.height),
-                    y1Norm: pixelAnalysis.lineBands[i - 1].y1 / Math.max(1, initialPrepared.height),
-                  });
-                }
-                startBand = -1;
-              }
+        // Also detect contiguous pixel Naskh bands (e.g. 2+ line Quranic ayat at bottom or uncaptured middle Khutbah)
+        const naskhBands = pixelAnalysis.lineBands.filter((b) => b.likelyFontStyle === "naskh");
+        if (
+          naskhBands.length >= 2 &&
+          naskhBands.length < pixelAnalysis.lineBands.length * 0.88
+        ) {
+          let startBand = -1;
+          const pushPixelSpan = (fromIdx: number, toIdx: number) => {
+            if (toIdx - fromIdx + 1 < 2) return;
+            const py0 = pixelAnalysis.lineBands[fromIdx].y0 / Math.max(1, initialPrepared.height);
+            const py1 = pixelAnalysis.lineBands[toIdx].y1 / Math.max(1, initialPrepared.height);
+            const overlapsExisting = rawRegions.some(
+              (r) => Math.min(r.y1Norm, py1) > Math.max(r.y0Norm, py0)
+            );
+            if (!overlapsExisting) {
+              rawRegions.push({ y0Norm: py0, y1Norm: py1 });
             }
-            if (startBand !== -1 && pixelAnalysis.lineBands.length - startBand >= 3) {
-              rawRegions.push({
-                y0Norm: pixelAnalysis.lineBands[startBand].y0 / Math.max(1, initialPrepared.height),
-                y1Norm: pixelAnalysis.lineBands[pixelAnalysis.lineBands.length - 1].y1 / Math.max(1, initialPrepared.height),
-              });
+          };
+          for (let i = 0; i < pixelAnalysis.lineBands.length; i++) {
+            if (pixelAnalysis.lineBands[i].likelyFontStyle === "naskh") {
+              if (startBand === -1) startBand = i;
+            } else if (startBand !== -1) {
+              pushPixelSpan(startBand, i - 1);
+              startBand = -1;
             }
+          }
+          if (startBand !== -1) {
+            pushPixelSpan(startBand, pixelAnalysis.lineBands.length - 1);
           }
         }
 
-        // Merge closely adjacent Arabic regions and process up to 3 blocks
+        rawRegions.sort((a, b) => a.y0Norm - b.y0Norm);
+
+        // Merge closely adjacent Arabic regions and process up to 4 blocks
         const mergedRegions: Array<{ y0Norm: number; y1Norm: number }> = [];
         for (const reg of rawRegions) {
-          if (reg.y1Norm - reg.y0Norm < 0.045) continue;
+          if (reg.y1Norm - reg.y0Norm < 0.038) continue;
           const prev = mergedRegions[mergedRegions.length - 1];
           if (prev && reg.y0Norm - prev.y1Norm <= 0.025) {
             prev.y1Norm = Math.max(prev.y1Norm, reg.y1Norm);
@@ -1856,13 +2238,24 @@ export async function runOnDeviceTesseractOcr(
 
         if (mergedRegions.length > 0) {
           const naskhPrepared = await getPrepared("naskh", "soft_contrast");
-          const uncroppedH = initialPrepared.coordTransform.uncroppedH || initialPrepared.height;
-          const replacements: Array<{ y0Norm: number; y1Norm: number; candidate: TwoPassCandidate }> = [];
+          const uncroppedH =
+            initialPrepared.coordTransform.uncroppedH || initialPrepared.height;
+          const replacements: Array<{
+            y0Norm: number;
+            y1Norm: number;
+            candidate: TwoPassCandidate;
+          }> = [];
 
-          for (const reg of mergedRegions.slice(0, 3)) {
-            const cropY0 = Math.max(0, Math.round(reg.y0Norm * uncroppedH - naskhPrepared.coordTransform.offsetY) - 10);
-            const cropY1 = Math.min(naskhPrepared.height, Math.round(reg.y1Norm * uncroppedH - naskhPrepared.coordTransform.offsetY) + 10);
-            const araRes = await runRegionOcrPass(
+          for (const reg of mergedRegions.slice(0, 4)) {
+            const cropY0 = Math.max(
+              0,
+              Math.round(reg.y0Norm * uncroppedH - naskhPrepared.coordTransform.offsetY) - 10
+            );
+            const cropY1 = Math.min(
+              naskhPrepared.height,
+              Math.round(reg.y1Norm * uncroppedH - naskhPrepared.coordTransform.offsetY) + 10
+            );
+            let araRes = await runRegionOcrPass(
               naskhPrepared,
               { x0: 0, y0: cropY0, x1: naskhPrepared.width, y1: cropY1 },
               "ara",
@@ -1870,6 +2263,35 @@ export async function runOnDeviceTesseractOcr(
               PSM.SINGLE_BLOCK,
               "tesseract-arabic-region"
             );
+            if (!araRes || araRes.paragraphs.length === 0 || araRes.confidence < 35) {
+              const naskhBinPrepared = await getPrepared("naskh", "adaptive_binary");
+              const binY0 = Math.max(
+                0,
+                Math.round(reg.y0Norm * uncroppedH - naskhBinPrepared.coordTransform.offsetY) - 10
+              );
+              const binY1 = Math.min(
+                naskhBinPrepared.height,
+                Math.round(reg.y1Norm * uncroppedH - naskhBinPrepared.coordTransform.offsetY) + 10
+              );
+              const araBinRes = await runRegionOcrPass(
+                naskhBinPrepared,
+                { x0: 0, y0: binY0, x1: naskhBinPrepared.width, y1: binY1 },
+                "ara",
+                "naskh",
+                PSM.SINGLE_BLOCK,
+                "tesseract-arabic-region-bin"
+              );
+              if (
+                araBinRes &&
+                araBinRes.paragraphs.length > 0 &&
+                (!araRes ||
+                  araRes.paragraphs.length === 0 ||
+                  scoreTesseractCandidate(araBinRes.paragraphs, araBinRes.confidence) >
+                    scoreTesseractCandidate(araRes.paragraphs, araRes.confidence))
+              ) {
+                araRes = araBinRes;
+              }
+            }
             if (!araRes || araRes.paragraphs.length === 0) continue;
 
             const origRegionText = baseLines
@@ -1878,36 +2300,71 @@ export async function runOnDeviceTesseractOcr(
                 return mid >= reg.y0Norm - 0.006 && mid <= reg.y1Norm + 0.006;
               })
               .map((l) => l.text);
-            const origCandScore = scoreTesseractCandidate(origRegionText, pass1.confidence);
-            const araCandScore = scoreTesseractCandidate(araRes.paragraphs, araRes.confidence);
-            const araHasRichArabic =
-              (araRes.rawText.match(/[\u064B-\u0652]/g) || []).length >=
-              (origRegionText.join(" ").match(/[\u064B-\u0652]/g) || []).length;
+            const origJoined = origRegionText.join(" ");
+            const araJoined = araRes.paragraphs.join(" ");
+            // Skip replacing if region actually contains strongly Urdu-specific syntax ("میں", "ہیں", "کے", "نے", "ہے")
+            const urdFuncHits = (
+              origJoined.match(/(?:^|\s)(?:میں|ہیں|ہے|کے|کی|کا|کو|نے|سے|پر|اور|تھا|تھی|تھے)(?=\s|$)/g) ||
+              []
+            ).length;
+            if (urdFuncHits >= 3) continue;
 
-            if (araCandScore > origCandScore + 2 || (araHasRichArabic && araRes.quality.qualityScore >= pass1.quality.qualityScore - 4)) {
-              replacements.push({ y0Norm: reg.y0Norm, y1Norm: reg.y1Norm, candidate: araRes });
+            const origCandScore = scoreTesseractCandidate(
+              origRegionText,
+              arabicTargetWinner.confidence
+            );
+            const araCandScore = scoreTesseractCandidate(
+              araRes.paragraphs,
+              araRes.confidence
+            );
+            const araHarakatCount = (araJoined.match(/[\u064B-\u0652]/g) || []).length;
+            const origHarakatCount = (origJoined.match(/[\u064B-\u0652]/g) || []).length;
+            const araHasRichArabic =
+              araHarakatCount > origHarakatCount ||
+              (araJoined.match(/[\u0623\u0625\u0629\u0649]/g) || []).length >
+                (origJoined.match(/[\u0623\u0625\u0629\u0649]/g) || []).length;
+
+            if (
+              araCandScore >= origCandScore - 1 ||
+              (araHasRichArabic && araRes.quality.qualityScore >= arabicTargetWinner.quality.qualityScore - 6)
+            ) {
+              replacements.push({
+                y0Norm: reg.y0Norm,
+                y1Norm: reg.y1Norm,
+                candidate: araRes,
+              });
             }
           }
 
           if (replacements.length > 0) {
-            const spliced = spliceRegionBlocksIntoCandidate(pass1, replacements);
+            const spliced = spliceRegionBlocksIntoCandidate(
+              arabicTargetWinner,
+              replacements
+            );
             const splicedQuality = scoreOcrQuality({
               text: spliced.paragraphs.join("\n\n"),
-              wordConfidences: spliced.blocks.flatMap((b) => b.words.map((w) => w.confidence)),
+              wordConfidences: spliced.blocks.flatMap((b) =>
+                b.words.map((w) => w.confidence)
+              ),
               pageConfidence: spliced.confidence,
               expectedImageScript: pixelAnalysis.detectedImageScript,
               languageHint:
                 languageHint && languageHint !== "auto" ? languageHint : undefined,
             });
-            pass1 = {
-              ...pass1,
+            const updatedArabicWinner = {
+              ...arabicTargetWinner,
               ...spliced,
               quality: splicedQuality,
-              skippedLines: pass1.skippedLines,
+              skippedLines: arabicTargetWinner.skippedLines,
               unfilteredRawText: spliced.rawText,
-              psmUsed: pass1.psmUsed,
-              enhanceMode: pass1.enhanceMode,
+              psmUsed: arabicTargetWinner.psmUsed,
+              enhanceMode: arabicTargetWinner.enhanceMode,
             };
+            if (arabicTargetWinner === pass2 && pass2) {
+              pass2 = updatedArabicWinner;
+            } else {
+              pass1 = updatedArabicWinner;
+            }
             arabicRegionCount = replacements.length;
             layoutMode = "mixed_script_regions";
           }
@@ -2349,7 +2806,11 @@ export async function fileToPreviewDataUrl(
           ctx.fillStyle = "#FFFFFF";
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL("image/jpeg", 0.9));
+          const isPngLike =
+            file.type === "image/png" ||
+            file.name.toLowerCase().endsWith(".png") ||
+            w * h <= 4_500_000;
+          resolve(isPngLike ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", 0.95));
         } finally {
           canvas.width = 0;
           canvas.height = 0;
@@ -2589,7 +3050,7 @@ export async function renderPdfPageToDataUrl(
       `PDF render (page ${page.pageNumber})`
     );
 
-    return canvas.toDataURL("image/jpeg", 0.88);
+    return canvas.toDataURL("image/png");
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -2873,7 +3334,7 @@ export async function extractImageBookFromDataUrl(
       ocrNotes: ocr.notes,
       ocrConfidence: ocr.confidence,
       ocrEngine: ocr.engine,
-      ocrVersion: 6,
+      ocrVersion: 7,
       ocrDiagnostics: ocr.diagnostics,
       ocrWordBoxes: ocr.wordBoxes,
     };
@@ -3154,7 +3615,7 @@ export async function extractBookFromFile(
       ocrStatus: "done",
     });
   } else if (isImageFile) {
-    const previewUrl = await fileToPreviewDataUrl(file, 1800);
+    const previewUrl = await fileToPreviewDataUrl(file, 2200);
     return await extractImageBookFromDataUrl(
       baseTitle,
       previewUrl,
@@ -3650,7 +4111,7 @@ export async function createInstantBookFromFile(
   } else if (isImage) {
     sourceType = "image";
     backgroundStatus = "idle";
-    const imgUrl = await fileToPreviewDataUrl(file, 1500);
+    const imgUrl = await fileToPreviewDataUrl(file, 2200);
     await putPersistedPageImageDataUrl(bookId, 1, imgUrl, "orig").catch(() => false);
     coverDataUrl = imgUrl;
     pages = [

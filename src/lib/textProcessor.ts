@@ -1700,8 +1700,21 @@ export function isLikelyOcrGibberish(text: string): boolean {
     const fragmentOrNoiseCount = tokens.filter((t) => {
       const bare = t.replace(/[^\p{L}\p{N}]/gu, "");
       if (!bare) return true;
-      if (/^[\d\u0660-\u0669\u06F0-\u06F9]+$/.test(bare)) return true;
-      return bare.length <= 2;
+      // Valid numbers (e.g. TOC page numbers, years) are not character gibberish
+      if (/^[\d\u0660-\u0669\u06F0-\u06F9]+$/.test(bare)) return false;
+      if (bare.length <= 1) return bare !== "و" && !/^[aAiI]$/.test(bare);
+      if (bare.length === 2) {
+        const urNorm = normalizeArabicUrduVariants(bare, "ur");
+        const isKnown2Char =
+          /^(?:کا|کی|کے|کو|نے|سے|پر|تو|جو|وہ|یہ|اس|ان|اب|تب|جب|سب|ہر|ہم|تم|ہو|نا|نہ|یا|دو|سو|بن|فی|من|عن|ان|لا|ما|قد|ثم|او|ام|بل|لو|اذ|هو|ہی|هم|کم|به|دی|لی|ہی|ہیں|گے)$/i.test(
+            urNorm
+          ) ||
+          /^(?:in|of|to|is|it|on|by|or|an|as|at|be|do|go|he|if|me|my|no|so|up|us|we|mr|dr|ms)$/i.test(
+            bare
+          );
+        return !isKnown2Char;
+      }
+      return false;
     }).length;
     const fragmentRatio = fragmentOrNoiseCount / tokens.length;
     const longRealWords = tokens.filter((t) => {
@@ -1711,9 +1724,9 @@ export function isLikelyOcrGibberish(text: string): boolean {
 
     if (
       fragmentRatio >= 0.64 &&
-      longRealWords / tokens.length < 0.2 &&
+      longRealWords / tokens.length < 0.18 &&
       !hasRealEnglishWord &&
-      totalRtlLexCount <= Math.max(2, Math.floor(tokens.length * 0.12))
+      totalRtlLexCount <= Math.max(2, Math.floor(tokens.length * 0.1))
     ) {
       return true;
     }
@@ -1935,6 +1948,41 @@ export function applySafeRtlOcrPostCorrections(
         return rebuilt.join(" ");
       })
       .join("\n");
+    // 3b. Remove isolated 1-2 digit ASCII hallucinations strictly sandwiched between real multi-char Urdu words
+    //     while preserving all dates, page numbers, citations (5/130), and numeric labels ("8 سال", "صفحہ 12")
+    const NUMERIC_CONTEXT_WORD_RE =
+      /^(?:صفحہ|صفحات|ص|نمبر|جلد|ج|آیت|آیات|باب|فصل|سن|سنہ|ہجری|عیسوی|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر|جنوری|فروری|مارچ|اپریل|روپے|سال|برس|دن|ماہ|مہینے|مہینہ|بجے|فیصد|دفعہ|حصہ|سطر|بار|کل|سو|ہزار|لاکھ|کروڑ|پانچ|ایک|دو|تین|چار|چھ|سات|آٹھ|نو|دس|روڈ|ٹیلیفون|فیکس|قیمت)$/;
+    out = out
+      .split("\n")
+      .map((line) => {
+        const toks = line.split(/\s+/).filter(Boolean);
+        if (toks.length < 3) return line;
+        const kept: string[] = [];
+        for (let i = 0; i < toks.length; i++) {
+          const cur = toks[i];
+          if (/^[0-9]{1,2}$/.test(cur) && i > 0 && i < toks.length - 1) {
+            const prevTok = toks[i - 1];
+            const nextTok = toks[i + 1];
+            const prevClean = prevTok.replace(/[^\u0600-\u06FF]/g, "");
+            const nextClean = nextTok.replace(/[^\u0600-\u06FF]/g, "");
+            const bothCleanRtlWords =
+              prevClean.length >= 1 &&
+              nextClean.length >= 1 &&
+              prevClean.length + nextClean.length >= 3 &&
+              !/[A-Za-z0-9/\\:\-()۔،؛؟!]/.test(prevTok) &&
+              !/[A-Za-z0-9/\\:\-()]/.test(nextTok) &&
+              !NUMERIC_CONTEXT_WORD_RE.test(prevClean) &&
+              !NUMERIC_CONTEXT_WORD_RE.test(nextClean);
+            if (bothCleanRtlWords) {
+              correctionsCount++;
+              continue;
+            }
+          }
+          kept.push(cur);
+        }
+        return kept.join(" ");
+      })
+      .join("\n");
   }
 
   // 4. Remove stray spaces before combining harakat marks & normalize Arabic/Urdu punctuation spacing
@@ -2057,23 +2105,40 @@ export function decodeTextFileBytes(
     };
   }
 
-  // 2. BOM-less UTF-16LE / UTF-16BE heuristic on sample prefix
+  // 2. BOM-less UTF-16LE / UTF-16BE heuristic on sample prefix (handles both ASCII 0x00 high byte AND Arabic 0x06 high byte!)
   const sampleLen = Math.min(bytes.length, 512);
-  if (sampleLen >= 8 && sampleLen % 2 === 0) {
+  if (sampleLen >= 8 && bytes.length % 2 === 0) {
     let evenZeros = 0;
     let oddZeros = 0;
+    let evenArabicHigh = 0;
+    let oddArabicHigh = 0;
     const pairs = Math.floor(sampleLen / 2);
     for (let i = 0; i < pairs * 2; i += 2) {
-      if (bytes[i] === 0) evenZeros++;
-      if (bytes[i + 1] === 0) oddZeros++;
+      const b0 = bytes[i];
+      const b1 = bytes[i + 1];
+      if (b0 === 0) evenZeros++;
+      if (b1 === 0) oddZeros++;
+      if (b0 === 0x06) evenArabicHigh++;
+      if (b1 === 0x06) oddArabicHigh++;
     }
-    if (oddZeros >= pairs * 0.28 && evenZeros < pairs * 0.08) {
+    const leStrongZero = oddZeros >= pairs * 0.28 && evenZeros < pairs * 0.08;
+    const beStrongZero = evenZeros >= pairs * 0.28 && oddZeros < pairs * 0.08;
+    const lePureArabic =
+      oddArabicHigh >= pairs * 0.35 &&
+      oddArabicHigh + oddZeros >= pairs * 0.72 &&
+      evenArabicHigh + evenZeros < pairs * 0.16;
+    const bePureArabic =
+      evenArabicHigh >= pairs * 0.35 &&
+      evenArabicHigh + evenZeros >= pairs * 0.72 &&
+      oddArabicHigh + oddZeros < pairs * 0.16;
+
+    if (leStrongZero || lePureArabic) {
       return {
         text: new TextDecoder("utf-16le").decode(bytes).replace(/^\uFEFF/, ""),
         encoding: "utf-16le",
       };
     }
-    if (evenZeros >= pairs * 0.28 && oddZeros < pairs * 0.08) {
+    if (beStrongZero || bePureArabic) {
       return {
         text: decodeUtf16BeSafe(bytes).replace(/^\uFEFF/, ""),
         encoding: "utf-16be",

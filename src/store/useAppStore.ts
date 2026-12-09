@@ -1710,7 +1710,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       if (isImageFile(file) && !password) {
         try {
-          const previewDataUrl = await fileToPreviewDataUrl(file, 1500);
+          const previewDataUrl = await fileToPreviewDataUrl(file, 2200);
           const baseTitle =
             file.name
               .replace(/\.[^.]+$/, "")
@@ -2984,7 +2984,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               ocrNotes: res.notes,
               ocrConfidence: res.confidence,
               ocrEngine: res.engine || page.ocrEngine,
-              ocrVersion: Math.max(6, (page.ocrVersion || 5) + 1),
+              ocrVersion: Math.max(7, (page.ocrVersion || 6) + 1),
               ocrDiagnostics: res.diagnostics,
               ocrWordBoxes: res.wordBoxes,
               userEdited: false,

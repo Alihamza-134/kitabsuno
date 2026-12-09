@@ -131,26 +131,26 @@ const RAW_URDU_WORDS = `
 ہے ہیں ہو ہوں تھا تھی تھے ہوگا ہوگی ہوںگے ہوا ہوئی ہوئے ہوتا ہوتی ہوتے رہا رہی رہے چکا چکی چکے دیا دی دیے لیا لی لیے گیا گئی گئے
 کر کرنا کرتی کرتے کرتا کیا کیے کرکی کے لیے لئے بغیر ساتھ پاس درمیان پہلے بعد اندر باہر اوپر نیچے سامنے پیچھے قریب دور علاوہ مطابق ذریعے سبب وجہ
 نہ نہیں مت بھی ہی تو تک اگر مگر لیکن کیونکہ چنانچہ لہٰذا بلکہ یعنی گویا حالانکہ جب جبکہ جہاں وہاں یہاں اب تب پھر کبھی ہمیشہ اکثر عموماً
-سب ہر کچھ کوئی کسی ایک دو تین چار پانچ چھ سات آٹھ نو دس سو ہزار لاکھ کروڑ پہلا دوسرا تیسرا چوتھا پانچواں چھٹا آخری مزید دیگر تمام کل
-کتاب کتب کتابیں صفحہ صفحات جلد جلدیں باب ابواب فصل مضمون مضامین مقالہ مقالات دیباچہ مقدمہ تعارف خلاصہ فہرست حاشیہ ضمیمہ ایڈیشن اشاعت طبع ناشر مصنف مؤلف مترجم قاری قارئین
-علم علوم عالم علما علماء تحقیق محقق محققین مطالعہ تعلیم تربیت تدریس درس مدرسہ جامعہ کالج یونیورسٹی اسکول لائبریری مکتبہ دارالاشاعت مجلس ادارہ
-اردو عربی فارسی انگریزی زبان لفظ الفاظ معنی معانی عبارت متن تحریر تقریر بیان گفتگو بحث سوال جواب مسئلہ مسائل تفصیل مختصر واضح بیان
-اللہ خدا رسول نبی پیغمبر قرآن حدیث سنت فقہ شریعت اسلام اسلامی مسلمان ایمان دین دنیا آخرت جنت دوزخ نماز روزہ حج زکوۃ دعا ذکر
-تعالی سبحانہ عز وجل صلی علیہ وسلم رضى رحمہ عزت مآب محترم جناب صاحب ڈاکٹر پروفیسر مولانا علامہ مفتی شیخ حافظ قاری سید میر
-سوم اول دوم چہارم پنجم ششم ہفتم ہشتم نہم دہم سنہ سال ماہ مہینہ دن رات صبح شام وقت زمانہ دور صدی تاریخ تاریخی واقعہ واقعات
+سب ہر کچھ کوئی کسی ایک دو تین چار پانچ چھ سات آٹھ نو دس گیارہ بارہ تیرہ چودہ پندرہ سولہ سترہ اٹھارہ انیس بیس پچیس تیس چالیس پچاس سو ہزار لاکھ کروڑ پہلا دوسرا تیسرا چوتھا پانچواں چھٹا آخری مزید دیگر تمام کل
+کتاب کتب کتابیں صفحہ صفحات جلد جلدیں باب ابواب فصل مضمون مضامین مقالہ مقالات دیباچہ مقدمہ تعارف خلاصہ فہرست حاشیہ ضمیمہ ایڈیشن اشاعت طبع ناشر مصنف مؤلف مترجم قاری قارئین مطبع
+علم علوم عالم علما علماء تحقیق محقق محققین مطالعہ تعلیم تربیت تدریس درس مدرسہ جامعہ کالج یونیورسٹی اسکول لائبریری مکتبہ دارالاشاعت مجلس ادارہ تالیف
+اردو عربی فارسی انگریزی زبان لفظ الفاظ معنی معانی عبارت متن تحریر تقریر بیان گفتگو بحث سوال جواب مسئلہ مسائل تفصیل مختصر واضح وضاحت
+اللہ خدا رسول نبی پیغمبر قرآن حدیث سنت فقہ شریعت اسلام اسلامی مسلمان ایمان دین دنیا آخرت جنت دوزخ نماز روزہ حج زکوۃ دعا ذکر تسبیح تلاوت
+تعالی سبحانہ عز وجل صلی علیہ وسلم رضى رحمہ عزت مآب محترم جناب صاحب ڈاکٹر پروفیسر مولانا علامہ مفتی شیخ حافظ قاری سید میر حضرت امام
+سوم اول دوم چہارم پنجم ششم ہفتم ہشتم نہم دہم سنہ سال ماہ مہینہ دن رات صبح شام وقت زمانہ دور صدی تاریخ تاریخی واقعہ واقعات ہجری عیسوی
 مکہ مدینہ یثرب ابواء قبا بدر احد خندق حدیبیہ طائف لاہور کراچی اسلام آباد دہلی لکھنؤ قاہرہ بغداد دمشق لندن واشنگٹن پیرس برلن پاکستان بھارت ہندوستان ملک ممالک دنیا عالم عالمی
 رابطہ سیکرٹری جنرل صدر وزیر اعظم حکومت ریاست قانون آئین عدل انصاف حق حقوق فرض فرائض اخلاق اخلاقیات معاشرت معاشرہ قوم قومی عوام عوامی
 فوج افواج عسکری دفاع دفاعی جنگ معیشت اقتصادی بجٹ سیاست سیاسی تجزیہ رپورٹ خبر اخبار جرائد رسالہ رسائل مضمون نگار فیلو ریسرچ ماہر ماہرین
 محنت کوشش کاوش خدمت مدد تعاون شکر شکریہ جزاکم السلام علیکم برکاتہ رحمت مغفرت ہدایت روشنی فکر نظر خیال رائے آرا انداز صورت حال
-بڑا بڑی بڑے چھوٹا چھوٹی چھوٹے نیا نئی نئے پرانا پرانی پرانے اچھا اچھی اچھے برا بری برے صحیح غلط سچ جھوٹ سچا آسان مشکل عام خاص اہم بنیادی
-زیادہ کم بہت نہایت انتہائی بے حد بالکل صرف فقط شاید ضرور یقیناً غالباً عموماً خصوصاً خاص طور پر دراصل فی الحقیقت
-بنام بن بنت ولد ابن ابو ام عبداللہ محمد احمد ابراہیم خالد طارق عائشہ صدیقہ عمر علی عثمان حسن حسین آمنہ عبدالمطلب حلیمہ خدیجہ فاطمہ
+بڑا بڑی بڑے چھوٹا چھوٹی چھوٹے نیا نئی نئے پرانا پرانی پرانے اچھا اچھی اچھے برا بری برے صحیح غلط سچ جھوٹ سچا آسان مشکل عام خاص اہم بنیادی عظیم بلند
+زیادہ کم بہت نہایت انتہائی بے حد بالکل صرف فقط شاید ضرور یقیناً غالباً عموماً خصوصاً خاص طور پر دراصل فی الحقیقت بلکہ
+بنام بن بنت ولد ابن ابو ام عبداللہ محمد احمد ابراہیم خالد طارق عائشہ صدیقہ عمر علی عثمان حسن حسین آمنہ عبدالمطلب حلیمہ خدیجہ فاطمہ سفیان حمزہ عباس بلال
 انھوں انہوں انھیں انہیں خود اپنا اپنی اپنے آپس ایک دوسرے ہرگز تمام تر بشمول سمیت مثلاً یعنی وغیرہ آن لائن ڈاؤن لوڈ مفت فراہم
 اجازت ممانعت خلاف ورزی قانونی شرعی تجارتی مادی مقاصد اشاعت نشر تقسیم رابطہ ای میل پتہ قیمت روپے نمبر ترتیب وار
-پنجاب سندھ سرحد بلوچستان کشمیر جنوبی ایشیا برصغیر مشرق وسطی مغرب یورپ امریکہ
-پڑھنا سننا بولنا لکھنا دیکھنا جاننا سمجھنا سوچنا ماننا بتانا پوچھنا ملنا آنا جانا رہنا رکھنا لینا دینا پانا کھونا بننا بنانا چلنا چلانا
-شروع آغاز ابتدا انتہا اختتام تکمیل جاری قائم موجود شامل حاصل پیش نشر شائع مرتب تحریر درج محفوظ
-ماں والدہ باپ دادا دادی نانا نانی بیٹا بیٹی پوتا پوتی بھائی بہن چچا خالہ خادمہ خاندان گھر اہل لوگ بچہ بچے بچپن یتیم اولاد صلبی
+پنجاب سندھ سرحد بلوچستان کشمیر جنوبی ایشیا برصغیر مشرق وسطی مغرب یورپ امریکہ عرب عجم
+پڑھنا سننا بولنا لکھنا دیکھنا جاننا سمجھنا سوچنا ماننا بتانا پوچھنا ملنا آنا جانا رہنا رکھنا لینا دینا پانا کھونا بننا بنانا چلنا چلانا اٹھنا بیٹھنا نکلنا ڈھلنا
+شروع آغاز ابتدا انتہا اختتام تکمیل جاری قائم موجود شامل حاصل پیش نشر شائع مرتب تحریر درج محفوظ مشتمل مبنی متفق
+ماں والدہ باپ دادا دادی نانا نانی بیٹا بیٹی پوتا پوتی بھائی بہن چچا خالہ خادمہ خاندان گھر اہل لوگ بچہ بچے بچپن یتیم اولاد صلبی کنبہ قبیلہ برادران اخوان اقرباء
 آغوش محبت سایہ شفقت دل زخم درد حسرت رحلت وفات قبر زیارت سفر قیام واپسی راستہ راہ منزل مقام میدان صحرا تنہائی
 تشریف فرمائے فرمایا کہنے لگے جھٹ پٹ دوڑے پہنچے دیکھا اترا اتار دیا چھوڑ دو بجا شان نرالی ہاتھ پیٹھ نقل حرکت خوش عزت عظمت احترام
 کعبہ خانہ کعبہ فرش بچھایا بیٹھتے بیٹھتا قریب ارد گرد سائے سرپرست معیت مسافت کلومیٹر پانچ سو ہزار میل بیماری شدت اختیار
@@ -162,38 +162,45 @@ const RAW_URDU_WORDS = `
 اکیاون باون ترپن چون پچپن چھپن ستاون اٹھاون انسٹھ ساٹھ اکسٹھ باسٹھ تریسٹھ
 ایڈیشن حقوق اشاعت ترجمہ نقل محفوظ قیمت مجلد سفید آفسیٹ پیپر روڈ ٹیلیفون فیکس لاہور پاکستان ہندوستان فرمانبرداری راہ کرو گے پاؤ گے جملہ مکتبہ سلفیہ مولوی
 دارالکتب شیش محل اہتمام مطبع پرنٹرز تقسیم کنندگان واحد شاکر زاہد بشیر صفر مئی مرتب علامہ
+مطہرہ تجدد پذیر عطیہ قیامت باقی رہنے والا توشہ عنوانات بعثت مقابلہ تنافس جاری عملی نمونہ واقعاتی پروگرام سانچہ رفتار گفتار کردار اطوار پروردگار تعلق ربط عین مطابق ارشاد
+دوستی انسان ذہن روشن غور لفظوں پیچھے چھپا مفہوم جدید ٹیکنالوجی آڈیو مطالعے
+قیادت مقام بلند عملی تصویر بھلائی برائی روکتے برپا ایمان نصیف مکرمہ ارشاد
 `;
 
 // High-frequency Arabic & Quranic/Islamic lexicon
 const RAW_ARABIC_WORDS = `
 بسم الله الرحمن الرحيم الحمد رب العالمين الملك يوم الدين اياك نعبد نستعين اهدنا الصراط المستقيم
 الذي التي الذين اللاتي بنعمته تتم الصالحات اشهد ان لا اله الا وحده شريك له محمدا عبده رسوله
-صلى عليه وسلم وصفيه خليله ادى الرسالة بلغ الامانة نصح الامة وكشف الغمة فصلى تسليما كثيرا
-تبارك تعالى سبحانه عز وجل اللهم امين رضى عنه عنها عنهم اجمعين رحمه غفر وبارك
+صلى عليه وسلم وصفيه خليله ادى الرسالة بلغ الامانة نصح الامة وكشف الغمة تركها المحجة البيضاء ليلها كنهارها اجمعين رضى عنه عنها عنهم اتباع تبع سنته وعمل بها معهم بعفوك رضاك يا ارحم الراحمين اما بعد فصلى تسليما كثيرا
+تبارك تعالى سبحانه عز وجل اللهم امين رحمه غفر وبارك لقد كان لكم اسوة حسنة لمن يرجو ذكر
 من في عن على الى حتى مع عند بين قبل بعد فوق تحت دون نحو حول خلال لدى منذ مذ ربما لعل ليت
 هذا هذه هؤلاء ذلك تلك اولئك هنا هناك ثم او ام بل لكن لو اذا اذ ان كان يكون كانت كانوا اصبح صار ليس
-قال قالوا يقول قلت قلنا حدثنا اخبرنا روى عن ذكر اضاف اشار اكد اوضح بين شرح
+قال قالوا يقول قلت قلنا حدثنا اخبرنا روى عن ذكر اضاف اشار اكد اوضح بين شرح قرأ كتب جمع
 كتاب كتب باب فصل حديث سورة اية القران السنة الشريعة الفقه العقيدة السيرة التاريخ الادب الفكر الثقافة
 مقدمة تمهيد خاتمة فهرس الطبعة الثالثة الاولى الثانية الرابعة دار النشر مكتبة جامعة معهد مركز حقوق محفوظة رقم هاتف فاكس
-يا ايها الناس امنوا اتقوا اعلموا وجد وجدوا علم علماء فقهاء مسلمون مؤمنون انسان مجتمع امة دولة شعب
+يا ايها الناس امنوا اتقوا اعلموا وجد وجدوا علم علماء فقهاء مسلمون مؤمنون انسان مجتمع امة دولة شعب تفلحوا تملكوا العرب العجم متم ملوكا الجنة
 سلام عليكم وبركاته خير شر حق باطل نور ظلمات هدى ضلال صبر شكر توكل اخلاص صدق عدل احسان رحمة حكمة
 ليست ليس ما لا لم لن قد سوف سن كل بعض جميع غير سوى مثل نفس عين ذات امر امور شأن سبب نتائج
 مكة المدينة رسول نبي صحابة التابعين صحيح مسلم البخاري الترمذي ابو داود النسائي ابن ماجه مسند احمد السيرة النبوية
 الدين الدنيا الاخرة الحياة الموت العمل القول القلب العقل الروح النفس العلم المعرفة القراءة الاستماع الفهم النظر البحث الدراسة التجربة
 منافقون المنافقون قلوبهم مرض وعد غرور طائفة يثرب مقام ارجعوا بيوتنا عورة فرارا اقطار الفتنة عاهدوا الادبار عهد مسؤولا الموت قليل قليلا اشحة احبط اعمالهم يسيرا احزاب الاحزاب انباء يبدو نصر يفرح ينصر عزيز رحيم
 تفسير مبحث مطلب جزء مجلد تحقيق دراسة نشر طبعة التوحيد العقيدة الايمان الاسلام الاحسان
+المبعوث رحمة للعالمين الهدى مرشد الانسانية طريق النجاة الفلاح وصحبه خير امة اخرجت للناس تامرون بالمعروف وتنهون المنكر وتؤمنون
 `;
 
 const RAW_ENGLISH_WORDS = `
 the be to of and a in that have i it for not on with he as you do at this but his by from they we say her she or an will my one all would there their what so up out if about who get which go me when make can like time no just him know take people into year your good some could them see other than then now look only come its over think also back after use two how our work first well way even new want because any these give day most us
 is are was were been being has had did does doing made said went came took saw got knew thought found gave told felt became left brought began kept held wrote stood heard let meant set met ran paid sat spoke lay led read grew lost fell sent built understood drew broke spent cut rose drove bought wore chose
-book books page pages chapter author edition volume press library print text scan image audio voice read reading listen
-urdu arabic english language translation script word words sentence paragraph note highlight bookmark search settings
+book books page pages chapter author edition volume press library print text scan image audio voice read reading listen speaker playback
+urdu arabic english language translation script word words sentence paragraph note highlight bookmark search settings font size theme
 islamic history defense defence military arms procurement buildup weekly research fellow studies war college king london washington pakistan india
 university professor doctor general secretary foundation institute report article newspaper journal review analysis international
 free download online copyright permission commercial purpose email address website registration number telephone fax price rights reserved published publication publisher street road city country
 should could would may might must shall very much many more such same each every own life world hand time state house place system part number group problem
 introduction preface prologue epilogue appendix foreword contents index society culture science religion philosophy literature document edition
+device setup permissions voices android browser recommended items attention allow required enable protected offline camera access output completion alert optional built automatically server enter deployed url connect storage prevent deleting saved cache low remind later done continue
+human mind thought hidden meaning today digital modern easy clear learn study school teacher student lesson question answer solution chapter section
+background ocr pdf apk txt app quality scan scanned sheet retry pause edit language voice reader speech audio download pages ready
 `;
 
 function buildDictSet(raw: string, rtl: boolean): Set<string> {
@@ -216,7 +223,7 @@ export const URDU_DICTIONARY = buildDictSet(RAW_URDU_WORDS, true);
 export const ARABIC_DICTIONARY = buildDictSet(RAW_ARABIC_WORDS, true);
 export const ENGLISH_DICTIONARY = buildDictSet(RAW_ENGLISH_WORDS, false);
 
-// Common Urdu prefixes & suffixes to recognize inflected forms cleanly (e.g. کتابوں, مصنفین, پڑھنے, پاکستان)
+// Common Urdu & Arabic suffixes and prefixes to recognize inflected forms cleanly
 const URDU_SUFFIX_RES = [
   /وں$/,
   /یں$/,
@@ -231,24 +238,44 @@ const URDU_SUFFIX_RES = [
   /تے$/,
   /ین$/,
   /ات$/,
+  /گی$/,
+  /گا$/,
+  /دار$/,
+  /کار$/,
 ];
 
-function isKnownRtlWord(rawToken: string): boolean {
+const ARABIC_SUFFIX_RES = [/ون$/, /ين$/, /ان$/, /ها$/, /هم$/, /هن$/, /كم$/, /نا$/, /تم$/, /وا$/, /ات$/];
+const URDU_PREFIX_RES = [/^(?:بے|نا|با|بد|غیر|ہم|خوش)/];
+
+export function isKnownRtlWord(rawToken: string): boolean {
   const norm = normalizeRtlDictToken(rawToken);
   if (norm.length < 2) return false;
   if (URDU_DICTIONARY.has(norm) || ARABIC_DICTIONARY.has(norm)) return true;
 
-  // Strip common Arabic definite article "ال"
-  if (norm.startsWith("ال") && norm.length >= 4) {
-    const stem = norm.slice(2);
-    if (URDU_DICTIONARY.has(stem) || ARABIC_DICTIONARY.has(stem)) return true;
+  // Strip common Arabic definite article "ال" or combined "وال/بال/لال/کال/فال/ول/فل"
+  if (/^(?:ال|وال|بال|لال|کال|فال)/.test(norm) && norm.length >= 4) {
+    const stem = norm.replace(/^(?:وال|بال|لال|کال|فال|ال)/, "");
+    if (stem.length >= 2 && (URDU_DICTIONARY.has(stem) || ARABIC_DICTIONARY.has(stem))) return true;
   }
-  // Strip single-char Arabic prepositions (و, ب, ل, ف, ك)
-  if (/^[وبلفک]/.test(norm) && norm.length >= 4) {
-    const stem = norm.slice(1);
-    if (URDU_DICTIONARY.has(stem) || ARABIC_DICTIONARY.has(stem)) return true;
+  // Strip 1-2 char Arabic prepositions/conjunctions (و, ب, ل, ف, ك, س, ی, ت, ن, وب, لل, فل, ول)
+  if (/^(?:وب|لل|فل|ول|[وبلفکسيتن])/.test(norm) && norm.length >= 4) {
+    const stem1 = norm.slice(1);
+    if (URDU_DICTIONARY.has(stem1) || ARABIC_DICTIONARY.has(stem1)) return true;
+    const stem2 = norm.slice(2);
+    if (norm.length >= 5 && (URDU_DICTIONARY.has(stem2) || ARABIC_DICTIONARY.has(stem2))) return true;
+    if (stem1.startsWith("ال") && stem1.length >= 4) {
+      const s = stem1.slice(2);
+      if (URDU_DICTIONARY.has(s) || ARABIC_DICTIONARY.has(s)) return true;
+    }
   }
-  // Strip common Urdu plural / verb suffixes
+  // Strip common Urdu prefixes
+  for (const pre of URDU_PREFIX_RES) {
+    if (pre.test(norm) && norm.length >= 5) {
+      const stem = norm.replace(pre, "");
+      if (stem.length >= 2 && (URDU_DICTIONARY.has(stem) || ARABIC_DICTIONARY.has(stem))) return true;
+    }
+  }
+  // Strip common Urdu / Arabic suffixes
   for (const re of URDU_SUFFIX_RES) {
     if (re.test(norm) && norm.length >= 4) {
       const stem = norm.replace(re, "");
@@ -257,23 +284,63 @@ function isKnownRtlWord(rawToken: string): boolean {
       }
     }
   }
+  for (const re of ARABIC_SUFFIX_RES) {
+    if (re.test(norm) && norm.length >= 4) {
+      const stem = norm.replace(re, "");
+      if (stem.length >= 2 && (ARABIC_DICTIONARY.has(stem) || URDU_DICTIONARY.has(stem))) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
-function isKnownEnglishWord(rawToken: string): boolean {
+export function isKnownEnglishWord(rawToken: string): boolean {
   const clean = rawToken.toLowerCase().replace(/[^a-z]/g, "");
   if (!clean) return false;
   if (ENGLISH_DICTIONARY.has(clean)) return true;
   if (clean.length >= 4 && clean.endsWith("s") && ENGLISH_DICTIONARY.has(clean.slice(0, -1))) {
     return true;
   }
+  if (clean.length >= 5 && clean.endsWith("es") && ENGLISH_DICTIONARY.has(clean.slice(0, -2))) {
+    return true;
+  }
   if (clean.length >= 5 && clean.endsWith("ed") && ENGLISH_DICTIONARY.has(clean.slice(0, -2))) {
+    return true;
+  }
+  if (clean.length >= 5 && clean.endsWith("ly") && ENGLISH_DICTIONARY.has(clean.slice(0, -2))) {
+    return true;
+  }
+  if (clean.length >= 5 && clean.endsWith("er") && ENGLISH_DICTIONARY.has(clean.slice(0, -2))) {
     return true;
   }
   if (clean.length >= 5 && clean.endsWith("ing") && ENGLISH_DICTIONARY.has(clean.slice(0, -3))) {
     return true;
   }
+  if (
+    clean.length >= 6 &&
+    /(?:tion|ment|ness|able|ful|less)$/.test(clean) &&
+    ENGLISH_DICTIONARY.has(clean.replace(/(?:tion|ment|ness|able|ful|less)$/, ""))
+  ) {
+    return true;
+  }
   return false;
+}
+
+export function shouldUnderlineLowConfidenceWord(
+  rawText: string,
+  confidence: number | undefined
+): boolean {
+  const conf = typeof confidence === "number" ? confidence : 0;
+  if (conf >= 30) return false;
+  const trimmed = (rawText || "").trim();
+  if (!trimmed) return false;
+  if (conf >= 12 && !/[0-9\u0660-\u0669\u06F0-\u06F9]/.test(trimmed)) {
+    if (isKnownRtlWord(trimmed) || isKnownEnglishWord(trimmed)) {
+      return false;
+    }
+  }
+  return conf < 26 || conf < 12;
 }
 
 function isPlausibleEnglishWord(cleanAlpha: string): boolean {
@@ -409,6 +476,7 @@ export function scoreOcrQuality(
   let plausibleTokens = 0;
   let singleCharFragments = 0;
   let twoCharTokens = 0;
+  let unverifiedTwoCharTokens = 0;
   let impossibleInitialRtlCount = 0;
   let mixedDigitLetterCount = 0;
 
@@ -450,6 +518,8 @@ export function scoreOcrQuality(
       if (known) {
         matchedTokenCount++;
         if (rtlAlpha.length >= 3) longMatchedCount++;
+      } else if (pureLen === 2) {
+        unverifiedTwoCharTokens++;
       }
       // Unknown 2-char RTL tokens ("اش", "ہک", "نف", "تس") or impossible initials are Nastaliq OCR fragments;
       // require dictionary confirmation for 2-char RTL words and >=3 chars without weird mixing otherwise.
@@ -465,6 +535,8 @@ export function scoreOcrQuality(
       if (knownEn) {
         matchedTokenCount++;
         if (latinAlpha.length >= 3) longMatchedCount++;
+      } else if (pureLen === 2) {
+        unverifiedTwoCharTokens++;
       }
       if (isPlausibleEnglishWord(latinAlpha)) {
         plausibleTokens++;
@@ -475,6 +547,7 @@ export function scoreOcrQuality(
   const dictionaryMatchRatio = matchedTokenCount / tokenCount;
   const longDictRatio = longMatchedCount / tokenCount;
   const shortOneTwoRatio = (singleCharFragments + twoCharTokens) / tokenCount;
+  const unverifiedShortRatio = (singleCharFragments + unverifiedTwoCharTokens) / tokenCount;
   const nonAlphaShare = (rawTokens.length - alphaTokens.length) / Math.max(1, rawTokens.length);
   const mixedDigitLetterRatio = mixedDigitLetterCount / tokenCount;
   const impossibleInitialRatio = impossibleInitialRtlCount / tokenCount;
@@ -536,10 +609,10 @@ export function scoreOcrQuality(
     arabicChars >= 12 &&
     latinAlphaTokens.length >= 3 &&
     (input.expectedImageScript === "arabic_script"
-      ? latinScriptShare >= 0.1 && latinDictHitRatio < 0.45
-      : input.languageHint !== "mixed"
-        ? latinScriptShare >= 0.14 && latinDictHitRatio < 0.55
-        : latinScriptShare >= 0.14 && latinDictHitRatio < 0.25);
+      ? latinScriptShare >= 0.12 && latinDictHitRatio < 0.45
+      : input.languageHint !== "mixed" && input.expectedImageScript !== "mixed"
+        ? latinScriptShare >= 0.14 && latinDictHitRatio < 0.45
+        : latinScriptShare >= 0.18 && latinDictHitRatio < 0.25);
 
   if (expectArabicScript) {
     scriptConsistency = arabicScriptShare;
@@ -594,10 +667,18 @@ export function scoreOcrQuality(
     failureReasons.push("line_noise_explosion");
   }
 
+  const strongDictBacked =
+    matchedTokenCount >= 6 &&
+    dictionaryMatchRatio >= 0.22 &&
+    longMatchedCount >= 3;
+
   if (
     tokenCount >= 12 &&
-    shortOneTwoRatio >= 0.63 &&
-    longDictRatio < 0.06 &&
+    !strongDictBacked &&
+    unverifiedShortRatio >= 0.54 &&
+    shortOneTwoRatio >= 0.62 &&
+    longDictRatio < 0.08 &&
+    dictionaryMatchRatio < 0.22 &&
     effectiveConfidence < 0.54
   ) {
     rawScore = Math.min(rawScore, 28);
@@ -606,8 +687,10 @@ export function scoreOcrQuality(
 
   if (
     rawTokens.length >= 12 &&
-    nonAlphaShare >= 0.22 &&
-    (mixedDigitLetterRatio >= 0.06 || shortOneTwoRatio >= 0.58) &&
+    !strongDictBacked &&
+    dictionaryMatchRatio < 0.22 &&
+    nonAlphaShare >= 0.24 &&
+    (mixedDigitLetterRatio >= 0.08 || unverifiedShortRatio >= 0.52) &&
     effectiveConfidence < 0.54
   ) {
     rawScore = Math.min(rawScore, 26);
@@ -615,16 +698,16 @@ export function scoreOcrQuality(
   }
 
   const isReadablePureRtl =
-    arabicScriptShare >= 0.88 &&
-    tokenCount >= 24 &&
-    matchedTokenCount >= 10 &&
-    longMatchedCount >= 5 &&
+    arabicScriptShare >= 0.86 &&
+    tokenCount >= 14 &&
+    matchedTokenCount >= 6 &&
+    longMatchedCount >= 3 &&
     dictionaryMatchRatio >= 0.16 &&
-    charPlausibility >= 0.65 &&
-    effectiveConfidence >= 0.28 &&
+    charPlausibility >= 0.58 &&
+    effectiveConfidence >= 0.27 &&
     fragmentRatio < 0.45 &&
-    shortOneTwoRatio < 0.6 &&
-    impossibleInitialRatio < 0.08 &&
+    unverifiedShortRatio < 0.54 &&
+    impossibleInitialRatio < 0.09 &&
     !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
@@ -633,12 +716,12 @@ export function scoreOcrQuality(
     matchedTokenCount >= 3 &&
     longMatchedCount >= 2 &&
     dictionaryMatchRatio >= 0.14 &&
-    charPlausibility >= 0.58 &&
-    effectiveConfidence >= 0.34 &&
+    charPlausibility >= 0.54 &&
+    effectiveConfidence >= 0.29 &&
     fragmentRatio < 0.45 &&
-    shortOneTwoRatio < 0.58 &&
-    impossibleInitialRatio < 0.08 &&
-    rawScore >= 46 &&
+    unverifiedShortRatio < 0.52 &&
+    impossibleInitialRatio < 0.09 &&
+    rawScore >= 42 &&
     !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
@@ -648,30 +731,30 @@ export function scoreOcrQuality(
       matchedTokenCount >= 3 &&
       longMatchedCount >= 2 &&
       dictionaryMatchRatio >= 0.14 &&
-      charPlausibility >= 0.62 &&
-      effectiveConfidence >= 0.36 &&
+      charPlausibility >= 0.58 &&
+      effectiveConfidence >= 0.32 &&
       latinDictHitRatio >= 0.14 &&
-      rawScore >= 44) ||
+      rawScore >= 42) ||
       (tokenCount >= 3 &&
         matchedTokenCount >= 2 &&
-        charPlausibility >= 0.62 &&
-        effectiveConfidence >= 0.36 &&
-        latinDictHitRatio >= 0.3 &&
-        rawScore >= 46)) &&
+        charPlausibility >= 0.58 &&
+        effectiveConfidence >= 0.32 &&
+        latinDictHitRatio >= 0.28 &&
+        rawScore >= 44)) &&
     !hasLineNoiseExplosion;
 
   const isDictionaryBackedShortOrTitle =
     tokenCount >= 3 &&
     matchedTokenCount >= 3 &&
-    dictionaryMatchRatio >= 0.34 &&
-    rawScore >= 46 &&
+    dictionaryMatchRatio >= 0.28 &&
+    rawScore >= 40 &&
     impossibleInitialRatio < 0.12 &&
     !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
   if (
-    ((effectiveConfidence < 0.34 && dictionaryMatchRatio < 0.22) ||
-      (effectiveConfidence < 0.3 && (longDictRatio < 0.05 || shortOneTwoRatio >= 0.6))) &&
+    ((effectiveConfidence < 0.32 && dictionaryMatchRatio < 0.2) ||
+      (effectiveConfidence < 0.28 && (longDictRatio < 0.05 || unverifiedShortRatio >= 0.56))) &&
     !isReadablePureRtl &&
     !isReadableShortOrMixed &&
     !isReadableEnglish &&

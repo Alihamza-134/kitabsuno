@@ -421,8 +421,8 @@ export function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
 
     const isPreV4UneditedScanned =
       p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 4;
-    const isPreV6UneditedScanned =
-      p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 6;
+    const isPreV7UneditedScanned =
+      p.isScanned && !p.userEdited && (p.ocrVersion || 0) < 7;
     const canReOcr = Boolean(
       baseBook.sourceUri ||
         baseBook.hasFolderOriginal ||
@@ -434,29 +434,41 @@ export function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
       canReOcr &&
       Array.isArray(p.ocrWordBoxes) &&
       p.ocrWordBoxes.length > 0;
-    const isPreV6RetryableLowQuality =
-      isPreV6UneditedScanned &&
+    const isPreV7RetryableLowQuality =
+      isPreV7UneditedScanned &&
       canReOcr &&
       p.ocrStatus === "low_quality";
-    const isFalseIncompleteCoverageOnly =
-      isPreV6UneditedScanned &&
+    const evalConfidence =
+      p.ocrConfidence !== undefined
+        ? p.ocrConfidence <= 1
+          ? p.ocrConfidence * 100
+          : p.ocrConfidence
+        : 54;
+    const evalLangHint =
+      baseBook.primaryLanguage === "ur" ||
+      baseBook.primaryLanguage === "ar" ||
+      baseBook.primaryLanguage === "en"
+        ? baseBook.primaryLanguage
+        : undefined;
+    const isPreV7RecoverableWithoutSource =
+      isPreV7UneditedScanned &&
       !canReOcr &&
       p.ocrStatus === "low_quality" &&
-      p.ocrDiagnostics?.failureReason === "possibly_incomplete_coverage" &&
       Boolean(cleaned) &&
-      !isLikelyOcrGibberish(cleaned);
+      !isLikelyOcrGibberish(cleaned) &&
+      (p.ocrDiagnostics?.failureReason === "possibly_incomplete_coverage" ||
+        scoreOcrQuality({
+          text: cleaned,
+          pageConfidence: evalConfidence,
+          languageHint: evalLangHint,
+        }).passed);
     const hasEmbeddedRtlNoise =
       isPreV4UneditedScanned &&
       Boolean(cleaned) &&
       (() => {
         const q = scoreOcrQuality({
           text: cleaned,
-          pageConfidence:
-            p.ocrConfidence !== undefined
-              ? p.ocrConfidence <= 1
-                ? p.ocrConfidence * 100
-                : p.ocrConfidence
-              : 52,
+          pageConfidence: evalConfidence,
           languageHint:
             baseBook.primaryLanguage === "ur" || baseBook.primaryLanguage === "ar"
               ? baseBook.primaryLanguage
@@ -471,15 +483,21 @@ export function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
         );
       })();
 
-    if (isFalseIncompleteCoverageOnly) {
+    if (isPreV7RecoverableWithoutSource) {
       changed = true;
       return {
         ...p,
         text: cleaned,
         ocrStatus: "done" as const,
+        ocrVersion: 7,
         ocrNotes: undefined,
         ocrDiagnostics: p.ocrDiagnostics
-          ? { ...p.ocrDiagnostics, failureReason: undefined }
+          ? {
+              ...p.ocrDiagnostics,
+              passedGate: true,
+              possiblyIncomplete: false,
+              failureReason: undefined,
+            }
           : undefined,
       };
     }
@@ -487,7 +505,7 @@ export function repairBookOnLoad(book: Book): { book: Book; changed: boolean } {
     if (
       p.isScanned &&
       !p.userEdited &&
-      (isPreV6RetryableLowQuality ||
+      (isPreV7RetryableLowQuality ||
         hasOutdatedWordBoxes ||
         ((p.ocrStatus === "done" || isPreV4UneditedScanned) &&
           cleaned &&

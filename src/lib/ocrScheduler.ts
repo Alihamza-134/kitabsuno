@@ -336,10 +336,10 @@ export class PdfOcrScheduler {
       try {
         const maxWidth =
           this.speedMode === "accurate"
-            ? 2350
+            ? 2500
             : this.speedMode === "balanced"
-              ? 2100
-              : 1850;
+              ? 2200
+              : 1950;
         return await renderPdfPageToDataUrl(pdfPage, maxWidth);
       } finally {
         pdfPage.cleanup();
@@ -566,10 +566,10 @@ export class PdfOcrScheduler {
               try {
                 const maxWidth =
                   this.speedMode === "accurate"
-                    ? 2350
+                    ? 2500
                     : this.speedMode === "balanced"
-                      ? 2100
-                      : 1850;
+                      ? 2200
+                      : 1950;
                 renderedUrl = await renderPdfPageToDataUrl(pdfPage, maxWidth);
               } finally {
                 pdfPage.cleanup();
@@ -647,7 +647,7 @@ export class PdfOcrScheduler {
             ocrNotes,
             ocrConfidence: result.confidence,
             ocrEngine: result.engine || "tesseract-wasm-v7",
-            ocrVersion: 6,
+            ocrVersion: 7,
             ocrDiagnostics: result.diagnostics,
             ocrWordBoxes: result.wordBoxes,
             userEdited: false,

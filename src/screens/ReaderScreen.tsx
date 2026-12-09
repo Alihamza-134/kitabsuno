@@ -50,6 +50,7 @@ import { renderPdfPageToDataUrl } from "../lib/documentExtractor";
 import { parseDocumentText, preprocessSentencesForTts } from "../lib/textProcessor";
 import { exportBookDocument, exportPageAsTxt } from "../lib/storage";
 import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
+import { shouldUnderlineLowConfidenceWord } from "../lib/ocrQualityGate";
 import { isRtlLanguage, triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
 
@@ -249,7 +250,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const lowConfidenceWordSet = useMemo(() => {
     const set = new Set<string>();
     for (const box of currentPage?.ocrWordBoxes || []) {
-      if (box.lowConfidence && box.text) {
+      if (
+        box.lowConfidence &&
+        box.text &&
+        shouldUnderlineLowConfidenceWord(box.text, box.confidence)
+      ) {
         set.add(box.text.trim().toLowerCase());
       }
     }

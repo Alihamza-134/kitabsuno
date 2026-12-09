@@ -38,15 +38,17 @@ function suppressThinStraightRules(
 
   let footnoteDividerYPx: number | undefined;
 
-  // 1. Horizontal straight rules spanning >= 26% width with <= 6px thickness
-  const minHorizRun = Math.max(80, Math.round(width * 0.26));
+  // 1. Horizontal straight rules spanning >= 26% width with <= 6px thickness (including top/bottom outer border edges)
+  const minHorizRun = Math.max(72, Math.round(width * 0.25));
   const horizRows: number[] = [];
-  for (let y = 2; y < height - 2; y++) {
+  for (let y = 0; y < height; y++) {
     const off = y * width;
+    const isOuterRow = y <= 14 || y >= height - 15;
+    const rowDarkThresh = isOuterRow ? 196 : 168;
     let run = 0;
     let maxRun = 0;
     for (let x = 0; x < width; x++) {
-      if (gray[off + x] < 165) {
+      if (gray[off + x] < rowDarkThresh) {
         run++;
         if (run > maxRun) maxRun = run;
       } else {
@@ -67,7 +69,11 @@ function suppressThinStraightRules(
     const y0 = horizRows[i];
     const y1 = horizRows[j];
     const thickness = y1 - y0 + 1;
-    if (thickness <= Math.max(6, Math.round(height * 0.0055))) {
+    const isOuterEdgeBand = y0 <= 14 || y1 >= height - 15;
+    const maxAllowedThick = isOuterEdgeBand
+      ? Math.max(8, Math.round(height * 0.008))
+      : Math.max(6, Math.round(height * 0.0055));
+    if (thickness <= maxAllowedThick) {
       // Detect lower-page footnote separator rule before erasing it
       if (y0 >= height * 0.56 && y1 <= height * 0.935) {
         let inkBelow = 0;
@@ -87,15 +93,16 @@ function suppressThinStraightRules(
         }
       }
 
+      const clearThresh = isOuterEdgeBand ? 204 : 185;
       for (let y = Math.max(0, y0 - 1); y <= Math.min(height - 1, y1 + 1); y++) {
         const off = y * width;
         let runStart = -1;
         for (let x = 0; x <= width; x++) {
-          const isInk = x < width && gray[off + x] < 185;
+          const isInk = x < width && gray[off + x] < clearThresh;
           if (isInk && runStart === -1) {
             runStart = x;
           } else if (!isInk && runStart !== -1) {
-            if (x - runStart >= minHorizRun * 0.75) {
+            if (x - runStart >= minHorizRun * 0.72) {
               gray.fill(255, off + runStart, off + x);
             }
             runStart = -1;
@@ -178,19 +185,22 @@ function suppressThinStraightRules(
     }
   }
 
-  // 2. Thin straight vertical box borders (tall unbroken vertical run; scales safely with 3-4x upscaling)
-  const minVertRun = Math.max(48, Math.round(height * 0.045));
-  const halfW = Math.max(4, Math.min(12, Math.round(width * 0.0045)));
-  for (let x = halfW + 1; x < width - (halfW + 1); x++) {
+  // 2. Thin straight vertical box & outer viewer frame borders (scans full 0..width-1 safely excluding tall Alif/Lam ascenders)
+  const minVertRun = Math.max(90, Math.round(height * 0.14));
+  const halfW = Math.max(5, Math.min(12, Math.round(width * 0.005)));
+  for (let x = 0; x < width; x++) {
+    const isOuterCol = x <= 14 || x >= width - 15;
+    const colDarkThresh = isOuterCol ? 202 : 172;
+    const reqRun = isOuterCol ? Math.max(60, Math.round(height * 0.22)) : minVertRun;
     let run = 0;
     let runStart = -1;
     for (let y = 0; y <= height; y++) {
-      const isInk = y < height && gray[y * width + x] < 165;
+      const isInk = y < height && gray[y * width + x] < colDarkThresh;
       if (isInk) {
         if (runStart === -1) runStart = y;
         run++;
       } else if (runStart !== -1) {
-        if (run >= minVertRun) {
+        if (run >= reqRun) {
           // Confirm it is an isolated thin line (white gap on at least one horizontal side beyond halfW)
           let leftEmpty = 0;
           let rightEmpty = 0;
@@ -198,16 +208,17 @@ function suppressThinStraightRules(
           let checked = 0;
           for (let sy = runStart; sy < y; sy += step) {
             checked++;
-            if (gray[sy * width + x - halfW] >= 205) leftEmpty++;
-            if (gray[sy * width + x + halfW] >= 205) rightEmpty++;
+            if (x - halfW < 0 || gray[sy * width + x - halfW] >= 204) leftEmpty++;
+            if (x + halfW >= width || gray[sy * width + x + halfW] >= 204) rightEmpty++;
           }
-          if (checked > 0 && (leftEmpty >= checked * 0.78 || rightEmpty >= checked * 0.78)) {
+          if (checked >= 10 && (leftEmpty >= checked * 0.8 || rightEmpty >= checked * 0.8)) {
+            const clearT = isOuterCol ? 208 : 195;
             for (let sy = runStart; sy < y; sy++) {
               const rowOff = sy * width;
               let lx = x;
-              while (lx > x - halfW && gray[rowOff + lx - 1] < 195) lx--;
+              while (lx > Math.max(0, x - halfW) && gray[rowOff + lx - 1] < clearT) lx--;
               let rx = x;
-              while (rx < x + halfW && gray[rowOff + rx + 1] < 195) rx++;
+              while (rx < Math.min(width - 1, x + halfW) && gray[rowOff + rx + 1] < clearT) rx++;
               if (rx - lx <= halfW * 2) {
                 for (let px = lx; px <= rx; px++) {
                   gray[rowOff + px] = 255;
@@ -229,10 +240,10 @@ function applyUnsharpAndSoftContrast(
   src: Uint8Array,
   width: number,
   height: number,
-  amount = 0.38
+  amount = 0.48
 ): Uint8Array {
   const out = new Uint8Array(width * height);
-  // Estimate 5th percentile ink floor and 85th percentile paper ceiling using a fast histogram
+  // Estimate 4th percentile ink floor and 88th percentile paper ceiling using a fast histogram
   const hist = new Uint32Array(256);
   const step = Math.max(1, Math.floor((width * height) / 40000));
   let totalSamples = 0;
@@ -257,34 +268,45 @@ function applyUnsharpAndSoftContrast(
       break;
     }
   }
-  const blackFloor = Math.max(12, Math.min(72, p04));
-  const whiteCeil = Math.max(blackFloor + 90, Math.min(242, p88 - 8));
+  const blackFloor = Math.max(14, Math.min(76, p04));
+  const whiteCeil = Math.max(blackFloor + 90, Math.min(244, p88 - 2));
   const span = Math.max(40, whiteCeil - blackFloor);
 
+  // Keep unsharp radius <= 2 so upscaled low-DPI Nastaliq/Naskh strokes never split via white halos
+  const radius = width >= 1500 ? 2 : 1;
+  const stride = width + 1;
+  const intg = new Int32Array(stride * (height + 1));
+  for (let y = 1; y <= height; y++) {
+    let rowSum = 0;
+    const srcOff = (y - 1) * width;
+    const dstOff = y * stride;
+    const prevOff = (y - 1) * stride;
+    for (let x = 1; x <= width; x++) {
+      rowSum += src[srcOff + x - 1];
+      intg[dstOff + x] = intg[prevOff + x] + rowSum;
+    }
+  }
+
   for (let y = 0; y < height; y++) {
-    const y0 = Math.max(0, y - 1);
-    const y1 = Math.min(height - 1, y + 1);
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height - 1, y + radius);
+    const r0 = y0 * stride;
+    const r1 = (y1 + 1) * stride;
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
-      const x0 = Math.max(0, x - 1);
-      const x1 = Math.min(width - 1, x + 1);
-      const c = src[rowOff + x];
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width - 1, x + radius);
+      const area = (y1 - y0 + 1) * (x1 - x0 + 1);
       const blur =
-        (src[y0 * width + x] +
-          src[y1 * width + x] +
-          src[rowOff + x0] +
-          src[rowOff + x1] +
-          2 * c) /
-        6;
-      // Gentle unsharp preserves 1-2px Nastaliq nuqta dots without white ringing halos
+        (intg[r1 + x1 + 1] - intg[r0 + x1 + 1] - intg[r1 + x0] + intg[r0 + x0]) / area;
+      const c = src[rowOff + x];
       const sharpened = Math.max(0, Math.min(255, c + amount * (c - blur)));
       if (sharpened >= whiteCeil) {
         out[rowOff + x] = 255;
       } else {
         const linear = Math.max(0, Math.min(1, (sharpened - blackFloor) / span));
-        // Gentle gamma keeps thin strokes & nuqta dots dark and legible for LSTM
-        const curved = Math.round(Math.pow(linear, 1.15) * 255);
-        out[rowOff + x] = curved >= 246 ? 255 : curved;
+        const curved = Math.round(Math.pow(linear, 1.08) * 255);
+        out[rowOff + x] = curved >= 244 ? 255 : curved;
       }
     }
   }
@@ -322,13 +344,27 @@ export function preprocessRgbaForOcr(
   const pixelCount = safeW * safeH;
   const lums = new Uint8Array(pixelCount);
 
-  // 1. Grayscale conversion (+ dark background inversion if detected)
+  // 1. Grayscale conversion (+ dark background inversion if detected, + light chromatic highlight wash removal)
   for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
-    let lum = Math.round(
-      0.299 * inputRgba[i] + 0.587 * inputRgba[i + 1] + 0.114 * inputRgba[i + 2]
-    );
+    const r = inputRgba[i];
+    const g = inputRgba[i + 1];
+    const b = inputRgba[i + 2];
+    let lum: number;
     if (preAnalysis.isDarkBackgroundInverted) {
-      lum = 255 - lum;
+      lum = 255 - Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    } else {
+      const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const chroma = maxC - minC;
+      // Lift light pastel text highlight washes (mint/yellow/cyan/pink) cleanly to paper white
+      // while scaling anti-aliased stroke edges smoothly instead of hard-clipping thin strokes
+      if (minC >= 182 && chroma >= 14) {
+        lum = 255;
+      } else if (minC >= 105 && maxC >= 140 && chroma >= 14) {
+        lum = Math.min(255, Math.round((minC / 182) * 235));
+      } else {
+        lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+      }
     }
     lums[p] = lum;
   }
@@ -346,6 +382,32 @@ export function preprocessRgbaForOcr(
         lums.fill(255, y * safeW, (y + 1) * safeW);
       }
     }
+  } else if (!preAnalysis.isDarkBackgroundInverted) {
+    // Even with watermark removal off, strip strictly clipped chromatic slivers (<=1.8% height right at outer edge)
+    // so truncated half-pixel colored URL banner fragments never turn into bogus digits like "31108010"
+    const edgeLimit = Math.min(safeH, Math.round(safeH * 0.018));
+    for (let y = 0; y < edgeLimit; y++) {
+      let chrom = 0;
+      let dark = 0;
+      for (let x = 0; x < safeW; x++) {
+        const o = (y * safeW + x) * 4;
+        const r = inputRgba[o];
+        const g = inputRgba[o + 1];
+        const b = inputRgba[o + 2];
+        const max = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+        if (max - min >= 20 && max < 245) chrom++;
+        if (lums[y * safeW + x] < 225) dark++;
+      }
+      if (dark > 0 && chrom >= Math.max(3, dark * 0.3)) {
+        lums.fill(255, y * safeW, (y + 1) * safeW);
+      }
+    }
+  }
+
+  // Strip thin outer viewer/page frame rules BEFORE background normalization & sharpening so borders never pollute histograms
+  if (suppressRules) {
+    suppressThinStraightRules(lums, safeW, safeH);
   }
 
   // 2. Shadow / uneven illumination removal via coarse background field + division
@@ -449,7 +511,7 @@ export function preprocessRgbaForOcr(
       14,
       Math.round(Math.min(safeW, safeH) * (metricProfile === "nastaliq" ? 0.022 : 0.019))
     );
-    const sauvolaK = metricProfile === "nastaliq" ? 0.21 : 0.24;
+    const sauvolaK = metricProfile === "nastaliq" ? 0.18 : 0.22;
     const sauvolaR = 128;
 
     for (let y = 0; y < safeH; y++) {
@@ -477,9 +539,9 @@ export function preprocessRgbaForOcr(
         const stdDev = Math.sqrt(localVar);
         const sauvolaThresh = localMean * (1 + sauvolaK * (stdDev / sauvolaR - 1));
         const px = normalized[rowOff + x];
-        const contrastDropReq = Math.max(12, localMean * 0.08);
-        if (px < Math.min(208, sauvolaThresh) && px < localMean - contrastDropReq) {
-          processed[rowOff + x] = Math.min(68, Math.round(px * 0.35));
+        const contrastDropReq = Math.max(10, localMean * 0.065);
+        if (px < Math.min(212, sauvolaThresh) && px < localMean - contrastDropReq) {
+          processed[rowOff + x] = Math.min(64, Math.round(px * 0.34));
         } else {
           processed[rowOff + x] = 255;
         }
@@ -490,7 +552,7 @@ export function preprocessRgbaForOcr(
       normalized,
       safeW,
       safeH,
-      metricProfile === "nastaliq" ? 0.38 : 0.30
+      metricProfile === "nastaliq" ? 0.30 : 0.26
     );
   }
 

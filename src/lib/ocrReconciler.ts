@@ -10,6 +10,10 @@ import {
   sanitizeRtlOcrText,
 } from "./textProcessor";
 
+function isLowConfidenceWordBox(text: string, confidence: number): boolean {
+  return Boolean((text || "").trim()) && confidence < 30;
+}
+
 export type TesseractLangBundle =
   | "urd"
   | "ara"
@@ -606,7 +610,7 @@ export function extractWordBoxesFromBlocks(
         widthPct: Number(Math.max(0.4, (w.bbox.x1 - w.bbox.x0) * 100).toFixed(2)),
         heightPct: Number(Math.max(0.8, (w.bbox.y1 - w.bbox.y0) * 100).toFixed(2)),
         confidence: Math.round(w.confidence),
-        lowConfidence: w.confidence < 45,
+        lowConfidence: isLowConfidenceWordBox(w.text, w.confidence),
       });
       if (boxes.length >= 4000) return boxes;
     }
@@ -1126,7 +1130,7 @@ export function reconcileTwoPassParagraphs(
         widthPct: Number(Math.max(0.4, (w.bbox.x1 - w.bbox.x0) * 100).toFixed(2)),
         heightPct: Number(Math.max(0.8, (w.bbox.y1 - w.bbox.y0) * 100).toFixed(2)),
         confidence: Math.round(w.confidence),
-        lowConfidence: w.confidence < 45,
+        lowConfidence: isLowConfidenceWordBox(w.text, w.confidence),
       });
       if (allMergedBoxes.length >= 4000) break;
     }

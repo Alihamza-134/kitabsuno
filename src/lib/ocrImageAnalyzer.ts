@@ -167,19 +167,49 @@ function classifyRegionScriptMetrics(
   for (let i = 0; i < bands.length; i += step) {
     const b = bands[i];
     const bandH = Math.max(10, b.y1 - b.y0 + 1);
-    const localRef = Math.min(refH * 1.4, Math.max(refH * 0.7, bandH));
     const comps = extractComponentsInRegion(bin, width, height, b.y0, b.y1, b.x0, b.x1);
+    const filtered: ComponentStat[] = [];
+    const bandHeights: number[] = [];
 
     for (const c of comps) {
       const cw = c.x1 - c.x0 + 1;
       const ch = c.y1 - c.y0 + 1;
-      // Skip tiny 1-2px scanner dust or full-width horizontal divider rules
-      if (c.area <= 2 || (cw > width * 0.45 && ch <= Math.max(4, localRef * 0.14))) {
+      const fillRatio = c.area / Math.max(1, cw * ch);
+      // Skip tiny 1-2px scanner dust, full-width divider rules, or giant UI button/card fills
+      if (
+        c.area <= 2 ||
+        (cw > width * 0.45 && ch <= Math.max(4, refH * 0.14)) ||
+        (cw >= Math.max(24, refH * 3.0) && ch >= Math.max(16, refH * 0.85) && fillRatio >= 0.48) ||
+        (cw > width * 0.5 && ch > bandH * 0.7 && fillRatio < 0.28)
+      ) {
         continue;
       }
+      filtered.push(c);
+      if (
+        ch >= Math.max(5, Math.min(8, Math.round(bandH * 0.25))) &&
+        ch <= bandH * 0.96 &&
+        cw < width * 0.35
+      ) {
+        bandHeights.push(ch);
+      }
+    }
+
+    bandHeights.sort((x, y) => x - y);
+    const bandBodyH =
+      bandHeights.length >= 4
+        ? bandHeights[Math.min(bandHeights.length - 1, Math.floor(bandHeights.length * 0.65))]
+        : bandH;
+    const localRef = Math.max(
+      7,
+      Math.min(refH * 1.35, Math.max(Math.min(refH * 0.7, bandBodyH * 1.15), bandBodyH))
+    );
+
+    for (const c of filtered) {
+      const cw = c.x1 - c.x0 + 1;
+      const ch = c.y1 - c.y0 + 1;
       totalComps++;
 
-      // Detached dot / nuqta / harakat mark (small component noticeably smaller than x-height)
+      // Detached dot / nuqta / harakat mark (small component noticeably smaller than local body glyph height)
       const isDotLike =
         cw <= localRef * 0.34 &&
         ch <= localRef * 0.34 &&
@@ -190,14 +220,14 @@ function classifyRegionScriptMetrics(
       } else {
         nonDotComps++;
         const aspect = cw / Math.max(1, ch);
-        if (cw >= localRef * 0.85 || (aspect >= 1.55 && cw >= localRef * 0.65)) {
+        if (cw >= localRef * 0.92 || (aspect >= 1.65 && cw >= localRef * 0.68)) {
           wideLigatures++;
         } else if (
-          ch >= localRef * 0.38 &&
-          ch <= localRef * 1.15 &&
-          aspect >= 0.3 &&
+          ch >= localRef * 0.36 &&
+          ch <= localRef * 1.25 &&
+          aspect >= 0.25 &&
           aspect <= 1.25 &&
-          cw <= localRef * 0.78
+          cw <= localRef * 0.85
         ) {
           narrowStems++;
         }
@@ -676,7 +706,34 @@ export function analyzeImagePixelsForOcr(
     }
   }
   splitBodyBands.length = 0;
-  splitBodyBands.push(...refinedBodyBands);
+  // Re-merge tiny adjacent vertical sub-slices (e.g. tall Nastaliq ascenders separated by a 2-4px valley from baseline)
+  const sortedRefined = [...refinedBodyBands].sort((a, b) => a.y0 - b.y0);
+  for (const rb of sortedRefined) {
+    const prev = splitBodyBands[splitBodyBands.length - 1];
+    if (prev) {
+      const gap = rb.y0 - prev.y1 - 1;
+      const prevH = prev.y1 - prev.y0 + 1;
+      const currH = rb.y1 - rb.y0 + 1;
+      const combinedH = rb.y1 - prev.y0 + 1;
+      const xOv = Math.max(0, Math.min(prev.x1, rb.x1) - Math.max(prev.x0, rb.x0) + 1);
+      const minW = Math.max(1, Math.min(prev.x1 - prev.x0 + 1, rb.x1 - rb.x0 + 1));
+      if (
+        gap >= 0 &&
+        gap <= Math.max(3, Math.round(typicalLineH * 0.16)) &&
+        (prevH < typicalLineH * 0.68 || currH < typicalLineH * 0.68) &&
+        combinedH <= Math.round(typicalLineH * 1.4) &&
+        xOv / minW >= 0.5
+      ) {
+        prev.y1 = Math.max(prev.y1, rb.y1);
+        prev.x0 = Math.min(prev.x0, rb.x0);
+        prev.x1 = Math.max(prev.x1, rb.x1);
+        prev.inkPixels += rb.inkPixels;
+        prev.coloredBgPixels += rb.coloredBgPixels;
+        continue;
+      }
+    }
+    splitBodyBands.push({ ...rb });
+  }
 
   // Recompute refined median line height after sub-splitting, then classify script on body bands
   const splitHeights = splitBodyBands
@@ -694,13 +751,39 @@ export function analyzeImagePixelsForOcr(
 
   let detectedImageScript: DetectedImageScript = "unknown";
   if (metrics.componentCount >= 6) {
-    if (metrics.arabicScore >= metrics.latinScore + 12) {
-      detectedImageScript = "arabic_script";
-    } else if (metrics.latinScore >= metrics.arabicScore + 16 && metrics.dotShare < 0.16) {
+    const hasCursiveWideShare = metrics.wideLigatureShare >= 0.08;
+    const isStemDominatedLatin =
+      (metrics.dotShare < 0.16 &&
+        metrics.narrowStemShare >= Math.max(0.42, metrics.wideLigatureShare * 2.4)) ||
+      (metrics.dotShare < 0.18 &&
+        metrics.narrowStemShare >= Math.max(0.58, metrics.wideLigatureShare * 2.5));
+    if (
+      isStemDominatedLatin ||
+      (!hasCursiveWideShare && metrics.narrowStemShare >= 0.35 && metrics.latinScore >= 32)
+    ) {
       detectedImageScript = "latin";
-    } else if (metrics.arabicScore >= 28 && metrics.latinScore >= 28) {
+    } else if (
+      metrics.arabicScore >= metrics.latinScore + 12 &&
+      metrics.dotShare >= 0.15 &&
+      hasCursiveWideShare
+    ) {
+      detectedImageScript = "arabic_script";
+    } else if (
+      metrics.latinScore >= metrics.arabicScore + 14 &&
+      metrics.dotShare < 0.18
+    ) {
+      detectedImageScript = "latin";
+    } else if (
+      metrics.latinScore >= 42 &&
+      (metrics.dotShare < 0.11 || (metrics.arabicScore < 35 && metrics.dotShare < 0.22)) &&
+      metrics.wideLigatureShare < 0.18
+    ) {
+      detectedImageScript = "latin";
+    } else if (metrics.arabicScore >= 34 && metrics.latinScore >= 34 && metrics.dotShare >= 0.16) {
       detectedImageScript = "mixed";
-    } else if (metrics.dotShare >= 0.18 || metrics.wideLigatureShare >= 0.14) {
+    } else if (metrics.dotShare >= 0.18 && hasCursiveWideShare) {
+      detectedImageScript = "arabic_script";
+    } else if (metrics.wideLigatureShare >= 0.14) {
       detectedImageScript = "arabic_script";
     } else {
       detectedImageScript = "latin";
@@ -787,9 +870,11 @@ export function analyzeImagePixelsForOcr(
 
   // Estimate per-band dot density and font style for mixed Nastaliq + Naskh pages
   const invScale = 1 / analysisScale;
+  const bandMeta: Array<{ compactRatio: number }> = [];
   const lineBands: LineBandBox[] = splitBodyBands.map((b) => {
     let dotDensity: number | undefined;
     let likelyFontStyle: LineBandBox["likelyFontStyle"] = "unknown";
+    let compactRatio = 0;
     const bh = b.y1 - b.y0 + 1;
     if (bh >= 8 && bh <= Math.round(ah * 0.11) && b.x1 - b.x0 + 1 >= 24) {
       const comps = extractComponentsInRegion(bin, aw, ah, b.y0, b.y1, b.x0, b.x1);
@@ -804,16 +889,17 @@ export function analyzeImagePixelsForOcr(
         valid++;
         if (cw <= localRef * 0.34 && ch <= localRef * 0.34 && c.area <= localRef * localRef * 0.14) {
           dots++;
-        } else if (cw <= localRef * 0.95 && ch <= localRef * 0.82) {
+        } else if (cw <= localRef * 0.95 && ch <= localRef * 0.84) {
           compactGlyphs++;
         }
       }
       if (valid >= 8) {
         dotDensity = Number((dots / valid).toFixed(3));
-        const compactRatio = compactGlyphs / Math.max(1, valid - dots);
-        likelyFontStyle = dotDensity >= 0.56 && compactRatio >= 0.65 ? "naskh" : "nastaliq";
+        compactRatio = compactGlyphs / Math.max(1, valid - dots);
+        likelyFontStyle = dotDensity >= 0.59 && compactRatio >= 0.56 ? "naskh" : "nastaliq";
       }
     }
+    bandMeta.push({ compactRatio });
     return {
       y0: Math.max(0, Math.floor(b.y0 * invScale)),
       y1: Math.min(safeH - 1, Math.ceil((b.y1 + 1) * invScale) - 1),
@@ -824,6 +910,19 @@ export function analyzeImagePixelsForOcr(
       dotDensity,
     };
   });
+
+  // Smooth single-band Nastaliq dip flanked closely by Naskh bands on both sides
+  for (let i = 1; i < lineBands.length - 1; i++) {
+    if (
+      lineBands[i].likelyFontStyle === "nastaliq" &&
+      lineBands[i - 1].likelyFontStyle === "naskh" &&
+      lineBands[i + 1].likelyFontStyle === "naskh" &&
+      (lineBands[i].dotDensity || 0) >= 0.5 &&
+      bandMeta[i].compactRatio >= 0.5
+    ) {
+      lineBands[i].likelyFontStyle = "naskh";
+    }
+  }
 
   return {
     detectedImageScript,
