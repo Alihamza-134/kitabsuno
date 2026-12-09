@@ -164,14 +164,18 @@ const activeOcrJobs = new Map<
 export function abortOcrJob(jobId: string): boolean {
   const entry = activeOcrJobs.get(jobId);
   if (!entry) return false;
-  entry.abort();
+  activeOcrJobs.delete(jobId);
+  try {
+    entry.abort();
+  } catch {
+    // Preemption abort callback must never throw synchronously to callers (e.g. prioritizePage)
+  }
   if (entry.slot) {
     const slot = entry.slot;
     const idx = workerPool.indexOf(slot);
     if (idx !== -1) workerPool.splice(idx, 1);
     void slot.worker.terminate().catch(() => {});
   }
-  activeOcrJobs.delete(jobId);
   return true;
 }
 
@@ -220,11 +224,15 @@ async function createTesseractWorkerInstance(langBundle: TesseractLangBundle) {
  */
 async function acquireOnDeviceTesseractWorker(
   langBundle: TesseractLangBundle,
-  jobId?: string
+  jobId?: string,
+  shouldAbort?: () => boolean
 ): Promise<{
   slot: PooledTesseractWorker;
   release: () => void;
 }> {
+  if (shouldAbort?.()) {
+    throw new OcrAbortedError("OCR job preempted");
+  }
   const maxPool = Math.max(2, getOcrWorkerPoolSize() + 1);
   // 1. Prefer idle slot already initialized for this bundle
   let slot = workerPool.find((w) => !w.busyJobId && w.bundle === langBundle);
@@ -242,7 +250,14 @@ async function acquireOnDeviceTesseractWorker(
         await victim.worker.terminate().catch(() => {});
       }
     }
+    if (shouldAbort?.()) {
+      throw new OcrAbortedError("OCR job preempted");
+    }
     const worker = await createTesseractWorkerInstance(langBundle);
+    if (shouldAbort?.()) {
+      void worker.terminate().catch(() => {});
+      throw new OcrAbortedError("OCR job preempted");
+    }
     slot = {
       id: `tw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       bundle: langBundle,
@@ -713,24 +728,43 @@ export async function runOnDeviceTesseractOcr(
   const jobPromiseGuard = new Promise<never>((_, reject) => {
     abortReject = reject;
   });
+  // Attach no-op handler so preemption outside a Promise.race never emits an unhandledrejection
+  void jobPromiseGuard.catch(() => {});
+
+  const triggerAbort = () => {
+    aborted = true;
+    const fn = abortReject;
+    abortReject = null;
+    if (fn) {
+      fn(new OcrAbortedError("OCR job preempted"));
+    }
+  };
+
   activeOcrJobs.set(jobId, {
-    abort: () => {
-      aborted = true;
-      abortReject?.(new OcrAbortedError("OCR job preempted"));
-    },
+    abort: triggerAbort,
   });
-  const onExternalAbort = () => abortOcrJob(jobId);
+  const onExternalAbort = () => {
+    if (!abortOcrJob(jobId)) {
+      triggerAbort();
+    }
+  };
   options?.signal?.addEventListener("abort", onExternalAbort, { once: true });
 
+  const isJobAborted = () => aborted || Boolean(options?.signal?.aborted);
   const assertNotAborted = () => {
-    if (aborted || options?.signal?.aborted) {
+    if (isJobAborted()) {
       throw new OcrAbortedError("OCR job preempted");
     }
+  };
+  const raceWithAbort = <T>(promise: Promise<T>): Promise<T> => {
+    assertNotAborted();
+    void promise.catch(() => {});
+    return Promise.race([promise, jobPromiseGuard]);
   };
 
   try {
     assertNotAborted();
-    const { PSM } = await import("tesseract.js");
+    const { PSM } = await raceWithAbort(import("tesseract.js"));
     assertNotAborted();
     // OFF by default per Fix Pack G: never white-fill unless explicitly opted in
     const skipWatermarks = Boolean(options?.skipWatermarksAndUrls);
@@ -760,11 +794,13 @@ export async function runOnDeviceTesseractOcr(
       const key = `${profile}_${enhanceMode}`;
       const cached = preprocessedCache.get(key);
       if (cached) return cached;
-      const built = await preprocessDataUrlForTesseract(
-        imageDataUrl,
-        profile,
-        skipWatermarks,
-        enhanceMode
+      const built = await raceWithAbort(
+        preprocessDataUrlForTesseract(
+          imageDataUrl,
+          profile,
+          skipWatermarks,
+          enhanceMode
+        )
       );
       assertNotAborted();
       const entry = { ...built, enhanceMode };
@@ -842,20 +878,25 @@ export async function runOnDeviceTesseractOcr(
     > => {
       assertNotAborted();
       const prepared = await getPrepared(metricProfile, enhanceMode);
-      const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+      const { slot, release } = await raceWithAbort(
+        acquireOnDeviceTesseractWorker(bundle, jobId, isJobAborted)
+      );
       let data: import("tesseract.js").Page;
       try {
         assertNotAborted();
         try {
-          await slot.worker.setParameters({
-            preserve_interword_spaces: "1",
-            user_defined_dpi: "300",
-            tessedit_pageseg_mode: psmMode,
-          });
-        } catch {
+          await raceWithAbort(
+            slot.worker.setParameters({
+              preserve_interword_spaces: "1",
+              user_defined_dpi: "300",
+              tessedit_pageseg_mode: psmMode,
+            })
+          );
+        } catch (err) {
+          if (err instanceof OcrAbortedError) throw err;
           // Ignore optional parameter tuning error
         }
-        const recognizeRes = await Promise.race([
+        const recognizeRes = await raceWithAbort(
           withTimeout(
             slot.worker.recognize(prepared.dataUrl, undefined, {
               text: true,
@@ -863,9 +904,8 @@ export async function runOnDeviceTesseractOcr(
             }),
             35_000,
             `Tesseract (${bundle})`
-          ),
-          jobPromiseGuard,
-        ]);
+          )
+        );
         data = recognizeRes.data;
       } finally {
         release();
@@ -967,12 +1007,14 @@ export async function runOnDeviceTesseractOcr(
     ): Promise<PassResult | null> => {
       if (targetBands.length === 0) return null;
       const prepared = await getPrepared(metricProfile, "soft_contrast");
-      const lineCrops = await cropLineImagesFromDataUrl(
-        prepared.dataUrl,
-        targetBands,
-        prepared.width,
-        prepared.height,
-        prepared.analysis.lineBands
+      const lineCrops = await raceWithAbort(
+        cropLineImagesFromDataUrl(
+          prepared.dataUrl,
+          targetBands,
+          prepared.width,
+          prepared.height,
+          prepared.analysis.lineBands
+        )
       );
       if (lineCrops.length === 0) return null;
 
@@ -988,28 +1030,32 @@ export async function runOnDeviceTesseractOcr(
 
       // Step 1: Recognize every line strip once with primary bundle, then release slot before any secondary worker acquire
       {
-        const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+        const { slot, release } = await raceWithAbort(
+          acquireOnDeviceTesseractWorker(bundle, jobId, isJobAborted)
+        );
         try {
           try {
-            await slot.worker.setParameters({
-              preserve_interword_spaces: "1",
-              user_defined_dpi: "300",
-              tessedit_pageseg_mode: PSM.SINGLE_LINE,
-            });
-          } catch {
+            await raceWithAbort(
+              slot.worker.setParameters({
+                preserve_interword_spaces: "1",
+                user_defined_dpi: "300",
+                tessedit_pageseg_mode: PSM.SINGLE_LINE,
+              })
+            );
+          } catch (err) {
+            if (err instanceof OcrAbortedError) throw err;
             // Ignore optional param tuning error
           }
           for (let i = 0; i < lineCrops.length; i++) {
             const crop = lineCrops[i];
             assertNotAborted();
-            const { data } = await Promise.race([
+            const { data } = await raceWithAbort(
               withTimeout(
                 slot.worker.recognize(crop.dataUrl, undefined, { text: true, blocks: true }),
                 12_000,
                 `Tesseract per-line (${bundle})`
-              ),
-              jobPromiseGuard,
-            ]);
+              )
+            );
             const rawLine = (data.text || "").trim();
             const lineConf = Number.isFinite(data.confidence) ? data.confidence : 0;
             const cleanedLine = cleanTesseractOcrText(rawLine, bundle).join(" ").trim();
@@ -1035,8 +1081,8 @@ export async function runOnDeviceTesseractOcr(
         }
       }
 
-      // Step 2: Adaptive-binary rescue for blank or severely low-confidence RTL strips
-      if (isPureRtlBundle(bundle)) {
+      // Step 2: Adaptive-binary rescue for blank or severely low-confidence line strips (Urdu, Arabic, English, Mixed)
+      {
         const binaryRetryIndices: number[] = [];
         for (let i = 0; i < cropResults.length; i++) {
           const r = cropResults[i];
@@ -1065,23 +1111,30 @@ export async function runOnDeviceTesseractOcr(
               likelyFontStyle: c.likelyFontStyle,
             };
           });
-          const binCrops = await cropLineImagesFromDataUrl(
-            binPrepared.dataUrl,
-            binBandsToCrop,
-            binPrepared.width,
-            binPrepared.height,
-            binPrepared.analysis.lineBands
+          const binCrops = await raceWithAbort(
+            cropLineImagesFromDataUrl(
+              binPrepared.dataUrl,
+              binBandsToCrop,
+              binPrepared.width,
+              binPrepared.height,
+              binPrepared.analysis.lineBands
+            )
           );
           if (binCrops.length === binaryRetryIndices.length) {
-            const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+            const { slot, release } = await raceWithAbort(
+              acquireOnDeviceTesseractWorker(bundle, jobId, isJobAborted)
+            );
             try {
               try {
-                await slot.worker.setParameters({
-                  preserve_interword_spaces: "1",
-                  user_defined_dpi: "300",
-                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
-                });
-              } catch {
+                await raceWithAbort(
+                  slot.worker.setParameters({
+                    preserve_interword_spaces: "1",
+                    user_defined_dpi: "300",
+                    tessedit_pageseg_mode: PSM.SINGLE_LINE,
+                  })
+                );
+              } catch (err) {
+                if (err instanceof OcrAbortedError) throw err;
                 // Ignore optional param tuning error
               }
               for (let k = 0; k < binaryRetryIndices.length; k++) {
@@ -1089,14 +1142,13 @@ export async function runOnDeviceTesseractOcr(
                 const bCrop = binCrops[k];
                 const orig = cropResults[targetIdx];
                 assertNotAborted();
-                const { data } = await Promise.race([
+                const { data } = await raceWithAbort(
                   withTimeout(
                     slot.worker.recognize(bCrop.dataUrl, undefined, { text: true, blocks: true }),
                     12_000,
                     `Tesseract per-line bin (${bundle})`
-                  ),
-                  jobPromiseGuard,
-                ]);
+                  )
+                );
                 const rawBin = (data.text || "").trim();
                 const binConf = Number.isFinite(data.confidence) ? data.confidence : 0;
                 const cleanBin = cleanTesseractOcrText(rawBin, bundle).join(" ").trim();
@@ -1153,28 +1205,32 @@ export async function runOnDeviceTesseractOcr(
           }
         }
         if (araIndices.length > 0) {
-          const { slot: araSlot, release: araRelease } = await acquireOnDeviceTesseractWorker("ara", jobId);
+          const { slot: araSlot, release: araRelease } = await raceWithAbort(
+            acquireOnDeviceTesseractWorker("ara", jobId, isJobAborted)
+          );
           try {
             try {
-              await araSlot.worker.setParameters({
-                preserve_interword_spaces: "1",
-                user_defined_dpi: "300",
-                tessedit_pageseg_mode: PSM.SINGLE_LINE,
-              });
-            } catch {
+              await raceWithAbort(
+                araSlot.worker.setParameters({
+                  preserve_interword_spaces: "1",
+                  user_defined_dpi: "300",
+                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
+                })
+              );
+            } catch (err) {
+              if (err instanceof OcrAbortedError) throw err;
               // Ignore optional param tuning error
             }
             for (const targetIdx of araIndices) {
               const orig = cropResults[targetIdx];
               assertNotAborted();
-              const { data } = await Promise.race([
+              const { data } = await raceWithAbort(
                 withTimeout(
                   araSlot.worker.recognize(orig.crop.dataUrl, undefined, { text: true, blocks: true }),
                   12_000,
                   "Tesseract per-line (ara)"
-                ),
-                jobPromiseGuard,
-              ]);
+                )
+              );
               const rawAra = (data.text || "").trim();
               const araConf = Number.isFinite(data.confidence) ? data.confidence : 0;
               const cleanAra = cleanTesseractOcrText(rawAra, "ara").join(" ").trim();
@@ -1351,22 +1407,29 @@ export async function runOnDeviceTesseractOcr(
       psmMode = PSM.SINGLE_BLOCK,
       engineTag?: string
     ): Promise<PassResult | null> => {
-      const cropped = await cropRectFromPreparedDataUrl(prepared.dataUrl, rect, 22);
+      const cropped = await raceWithAbort(
+        cropRectFromPreparedDataUrl(prepared.dataUrl, rect, 22)
+      );
       if (!cropped) return null;
-      const { slot, release } = await acquireOnDeviceTesseractWorker(bundle, jobId);
+      const { slot, release } = await raceWithAbort(
+        acquireOnDeviceTesseractWorker(bundle, jobId, isJobAborted)
+      );
       let data: import("tesseract.js").Page;
       try {
         assertNotAborted();
         try {
-          await slot.worker.setParameters({
-            preserve_interword_spaces: "1",
-            user_defined_dpi: "300",
-            tessedit_pageseg_mode: psmMode,
-          });
-        } catch {
+          await raceWithAbort(
+            slot.worker.setParameters({
+              preserve_interword_spaces: "1",
+              user_defined_dpi: "300",
+              tessedit_pageseg_mode: psmMode,
+            })
+          );
+        } catch (err) {
+          if (err instanceof OcrAbortedError) throw err;
           // Ignore optional tuning error
         }
-        const recognizeRes = await Promise.race([
+        const recognizeRes = await raceWithAbort(
           withTimeout(
             slot.worker.recognize(cropped.dataUrl, undefined, {
               text: true,
@@ -1374,9 +1437,8 @@ export async function runOnDeviceTesseractOcr(
             }),
             24_000,
             `Tesseract region (${bundle})`
-          ),
-          jobPromiseGuard,
-        ]);
+          )
+        );
         data = recognizeRes.data;
       } finally {
         release();
@@ -1703,14 +1765,13 @@ export async function runOnDeviceTesseractOcr(
       text: currentBestPreCov.paragraphs.join("\n"),
     });
 
-    const isLowQualityRtl =
+    const isLowQualityAnyScript =
       requestedEngine !== "tesseract-per-line" &&
-      isPureRtlBundle(currentBestPreCov.bundle) &&
-      pixelAnalysis.lineBands.length >= 3 &&
-      pixelAnalysis.lineBands.length <= 36 &&
+      pixelAnalysis.lineBands.length >= 2 &&
+      pixelAnalysis.lineBands.length <= 48 &&
       (!currentBestPreCov.quality.passed || currentBestPreCov.confidence < 62);
 
-    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed || isLowQualityRtl) {
+    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed || isLowQualityAnyScript) {
       // 1. Selective or full per-line rescue using padded upscaled strips + PSM.SINGLE_LINE
       const rescueSourcePrepared =
         currentBestPreCov.metricProfile === primaryProfile
@@ -1724,7 +1785,7 @@ export async function runOnDeviceTesseractOcr(
         try {
           let targetBands = sourceBands;
           if (
-            !isLowQualityRtl &&
+            !isLowQualityAnyScript &&
             preCoverage.possiblyIncomplete &&
             preCoverage.missingRegions.length > 0
           ) {
@@ -1739,7 +1800,7 @@ export async function runOnDeviceTesseractOcr(
               targetBands = missed;
             }
           }
-          if (targetBands.length <= 36) {
+          if (targetBands.length <= 48) {
             const perLineRes = await runPerLineCandidate(
               currentBestPreCov.bundle,
               currentBestPreCov.metricProfile,
@@ -2519,18 +2580,34 @@ export async function runOnDeviceTesseractOcr(
           ).y0
         : undefined;
 
+    const preferExplicitPerLine =
+      requestedEngine === "tesseract-per-line" &&
+      Boolean(pass2 && pass2.paragraphs.length > 0) &&
+      (pass2!.quality.passed ||
+        pass2!.quality.qualityScore >= pass1.quality.qualityScore - 4);
+
     const winnerFirst =
-      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+      preferExplicitPerLine && pass2
         ? pass2
-        : pass1;
+        : pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
+          ? pass2
+          : pass1;
     const loserCandidate =
       winnerFirst === pass1 ? pass2 : pass1;
+    const winnerIsSingleLineWinner =
+      winnerFirst.psmUsed === Number(PSM.SINGLE_LINE) &&
+      winnerFirst.blocks.length >= 2;
     const suppressNoisyLoser =
-      loserCandidate &&
-      !loserCandidate.quality.passed &&
-      (loserCandidate.quality.failureReasons.includes("line_noise_explosion") ||
-        loserCandidate.quality.failureReasons.includes("excessive_short_fragments") ||
-        winnerFirst.quality.qualityScore - loserCandidate.quality.qualityScore >= 14);
+      preferExplicitPerLine ||
+      Boolean(
+        loserCandidate &&
+          ((winnerIsSingleLineWinner &&
+            winnerFirst.quality.qualityScore >= loserCandidate.quality.qualityScore) ||
+            (!loserCandidate.quality.passed &&
+              (loserCandidate.quality.failureReasons.includes("line_noise_explosion") ||
+                loserCandidate.quality.failureReasons.includes("excessive_short_fragments") ||
+                winnerFirst.quality.qualityScore - loserCandidate.quality.qualityScore >= 14)))
+      );
 
     const {
       paragraphs: reconciledParagraphs,
@@ -2594,10 +2671,7 @@ export async function runOnDeviceTesseractOcr(
       .filter(Boolean);
 
     const finalJoinedText = learnedParagraphs.join("\n\n");
-    const winnerCandidate =
-      pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
-        ? pass2
-        : pass1;
+    const winnerCandidate = winnerFirst;
     bestWinningPsm = winnerCandidate.psmUsed;
     bestEnhanceMode = winnerCandidate.enhanceMode;
 

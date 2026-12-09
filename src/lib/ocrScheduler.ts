@@ -290,8 +290,12 @@ export class PdfOcrScheduler {
       if (Math.abs(runningPage - bounded) > 1) {
         preemptedAny = true;
         this.preemptedPages.add(runningPage);
-        abortOcrJob(jobInfo.jobId);
-        jobInfo.controller.abort();
+        try {
+          abortOcrJob(jobInfo.jobId);
+          jobInfo.controller.abort();
+        } catch {
+          // Preemption must never throw synchronously back to UI navigation handlers
+        }
         this.updatePageInMemory(runningPage, { ocrStatus: "pending" });
       }
     }
@@ -352,8 +356,12 @@ export class PdfOcrScheduler {
   private preemptAllActive(_reason: string): void {
     for (const [runningPage, jobInfo] of this.activeJobs.entries()) {
       this.preemptedPages.add(runningPage);
-      abortOcrJob(jobInfo.jobId);
-      jobInfo.controller.abort();
+      try {
+        abortOcrJob(jobInfo.jobId);
+        jobInfo.controller.abort();
+      } catch {
+        // Ignore synchronous abort errors during pause/cancel/dispose
+      }
       this.updatePageInMemory(runningPage, { ocrStatus: "pending" });
     }
   }
@@ -578,14 +586,17 @@ export class PdfOcrScheduler {
           }
 
           if (
-            controller.signal.aborted ||
-            this.preemptedPages.has(pageNum) ||
             this.paused ||
             this.cancelled ||
             this.disposed
           ) {
             this.updatePageInMemory(pageNum, { ocrStatus: "pending" });
             break;
+          }
+
+          if (controller.signal.aborted || this.preemptedPages.has(pageNum)) {
+            this.updatePageInMemory(pageNum, { ocrStatus: "pending" });
+            continue;
           }
 
           if (!renderedUrl) {
@@ -740,6 +751,13 @@ export class PdfOcrScheduler {
     } finally {
       this.activeWorkerCount = Math.max(0, this.activeWorkerCount - 1);
       this.emitStatus();
+      if (!this.paused && !this.cancelled && !this.disposed && this.priorityQueue.length > 0) {
+        queueMicrotask(() => {
+          if (!this.paused && !this.cancelled && !this.disposed) {
+            this.ensureWorkersRunning();
+          }
+        });
+      }
     }
   }
 

@@ -51,7 +51,11 @@ import {
   stripLargeBlobsFromBook,
 } from "../src/lib/storage";
 import { PdfOcrScheduler } from "../src/lib/ocrScheduler";
-import { OcrAbortedError } from "../src/lib/documentExtractor";
+import {
+  OcrAbortedError,
+  abortOcrJob,
+  runOnDeviceTesseractOcr,
+} from "../src/lib/documentExtractor";
 import { evaluateOcrCoverage, scoreOcrQuality } from "../src/lib/ocrQualityGate";
 import { reconcileTwoPassParagraphs } from "../src/lib/ocrReconciler";
 import {
@@ -1115,11 +1119,111 @@ async function testFolderDriverLargeBlobAndOcrRelinkRecovery() {
   console.log("[PASS] Blob-backed VFS slice streaming + missing-PDF OCR error notification & relink recovery verified.");
 }
 
+async function testOcrPreemptionZeroUnhandledRejection() {
+  const unhandledReasons: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandledReasons.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    // 1. Preempt immediately while runOnDeviceTesseractOcr is initializing / importing tesseract.js (outside Promise.race)
+    const controller = new AbortController();
+    const jobId = `preempt-reg-${Date.now()}`;
+    const ocrPromise = runOnDeviceTesseractOcr("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "ur", {
+      jobId,
+      signal: controller.signal,
+    });
+    // Simulate synchronous prioritizePage double-abort (abortOcrJob + controller.abort) before first await settles
+    const abortedFlag = abortOcrJob(jobId);
+    assert.equal(abortedFlag, true, "Active OCR job should be registered and cleanly aborted");
+    controller.abort();
+
+    let caughtErr: unknown = null;
+    try {
+      await ocrPromise;
+    } catch (err) {
+      caughtErr = err;
+    }
+    assert.ok(caughtErr instanceof OcrAbortedError, "Caller must receive OcrAbortedError cleanly");
+
+    // 2. Also simulate scheduler prioritizePage preemption while scheduler page job calls runOnDeviceTesseractOcr
+    const preemptBook = makeScannedBook("preempt-reg-book", 12);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out waiting for scheduler preemption check")), 5000);
+      let jumped = false;
+      let s: PdfOcrScheduler | null = null;
+      s = new PdfOcrScheduler(
+        preemptBook,
+        "balanced",
+        {
+          onPageUpdated: (pg) => {
+            if (pg.pageNumber === 10 && pg.ocrStatus === "done") {
+              clearTimeout(timer);
+              s?.dispose();
+              resolve();
+            }
+          },
+          onStatusChange: (st) => {
+            if (!jumped && st.processingPage === 1 && s) {
+              jumped = true;
+              // Synchronous call just like ReaderScreen onClick -> goToReaderPage -> prioritizePage
+              s.prioritizePage(10);
+            }
+          },
+        },
+        "ur",
+        true,
+        false,
+        {
+          workerCount: 1,
+          customRenderPage: async (pageNumber) => {
+            if (pageNumber === 1) {
+              await sleep(25);
+            }
+            return "data:image/png;base64,p";
+          },
+          customRunOcr: async (_img, _hint, opts) => {
+            if (opts.pageNumber === 1) {
+              await sleep(40);
+              if (opts.signal?.aborted) {
+                throw new OcrAbortedError("Aborted page 1");
+              }
+            }
+            const txt = `صفحہ ${opts.pageNumber} کا متن مکمل اور واضح ہے۔`;
+            return {
+              paragraphs: [{ text: txt, language: "ur" }],
+              detectedPrimaryLanguage: "ur",
+              confidence: 90,
+            };
+          },
+        }
+      );
+      queueMicrotask(() => {
+        if (!jumped && s) {
+          jumped = true;
+          s.prioritizePage(10);
+        }
+      });
+    });
+
+    await sleep(30);
+    assert.equal(
+      unhandledReasons.length,
+      0,
+      `Preempting OCR jobs must emit 0 unhandledRejection events, got ${unhandledReasons.length}: ${unhandledReasons.map((r) => (r instanceof Error ? r.stack || r.message : String(r))).join(" | ")}`
+    );
+    console.log("[PASS] OCR preemption triggers zero synchronous errors and zero unhandledRejection events.");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+}
+
 async function main() {
   try {
     await testBackButtonCascade();
     await testImageCacheAndZeroBlobs();
     await testPreemptiveOcrFollowAndBenchmarks();
+    await testOcrPreemptionZeroUnhandledRejection();
     await testOcrNoDropCoverageAndTtsNormalizer();
     await testOcrAndTtsQualityUpgrade();
     await testFolderDriverLargeBlobAndOcrRelinkRecovery();

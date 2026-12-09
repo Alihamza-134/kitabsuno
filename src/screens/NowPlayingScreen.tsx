@@ -149,7 +149,7 @@ export const NowPlayingScreen: React.FC = () => {
               </p>
               <p
                 dir={currLine.dir}
-                className={`font-semibold rounded-xl px-3 py-2 ${
+                className={`font-semibold rounded-xl px-4 py-3 ${
                   isUrduOrArabic
                     ? settings.urduFont === "nastaliq"
                       ? "font-urdu-nastaliq text-lg"

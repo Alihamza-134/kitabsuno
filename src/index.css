@@ -117,17 +117,32 @@
   line-height: 1.75;
 }
 
-/* Nastaliq always maintains >= 2.0 line height for clean ascender/descender spacing */
+/* Nastaliq always maintains >= 2.85 line height for clean ascender/descender & ligature stack clearance */
 .font-urdu-nastaliq {
   font-family: var(--font-urdu-reading);
-  line-height: 2.35;
-  word-spacing: 0.14em;
+  line-height: 2.85;
+  word-spacing: 0.16em;
+}
+
+.font-urdu-nastaliq-lineblock {
+  line-height: 3.1;
+  word-spacing: 0.18em;
 }
 
 .font-arabic-naskh {
   font-family: var(--font-arabic-reading);
-  line-height: 2.05;
+  line-height: 2.2;
   word-spacing: 0.08em;
+}
+
+.ks-sentence-span {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.font-urdu-nastaliq .ks-sentence-span,
+.font-urdu-nastaliq-lineblock .ks-sentence-span {
+  padding-block: 0;
 }
 
 .dyslexia-spacing {

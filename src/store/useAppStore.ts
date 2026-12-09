@@ -37,6 +37,7 @@ import {
   putPersistedPageImageDataUrl,
 } from "../lib/pageImageCache";
 import {
+  OcrAbortedError,
   createBookFromText,
   createInstantBookFromFile,
   createInstantBookFromNativeUri,
@@ -3020,6 +3021,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               }));
             }
           } catch (err) {
+            if (
+              err instanceof OcrAbortedError ||
+              (err instanceof Error && err.name === "OcrAbortedError")
+            ) {
+              const pendingPages = book.pages.map((p) =>
+                p.pageNumber === pageNumber
+                  ? { ...p, ocrStatus: "pending" as const }
+                  : p
+              );
+              await st.updateBook({ ...book, pages: pendingPages });
+              return;
+            }
             const msg = err instanceof Error ? err.message : "OCR failed on retry.";
             get().logImportError({
               bookId,

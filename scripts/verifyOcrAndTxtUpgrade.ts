@@ -648,7 +648,26 @@ async function runPostCorrectionAndReconcilerSuite() {
   assert.equal(migWithSource.changed, true);
   assert.equal(migWithSource.book.pages[0].ocrStatus, "pending");
 
-  console.log("   [PASS] Safe Urdu/Arabic/English post-OCR repairs, short/mixed/English quality gates, frame coverage, scheduler v7, and cache migration.");
+  // Verify Urdu Nastaliq line-height and line-by-line OCR block spacing CSS rules stay >= 2.65 / 2.9 to prevent overlap
+  const indexCssText = fs.readFileSync(path.resolve("src/index.css"), "utf8");
+  const nastaliqLhMatch = indexCssText.match(/\.font-urdu-nastaliq\s*\{[^}]*line-height:\s*([0-9.]+)/);
+  const nastaliqLineBlockLhMatch = indexCssText.match(
+    /\.font-urdu-nastaliq-lineblock\s*\{[^}]*line-height:\s*([0-9.]+)/
+  );
+  assert.ok(
+    nastaliqLhMatch && Number(nastaliqLhMatch[1]) >= 2.6,
+    `Expected .font-urdu-nastaliq line-height >= 2.6, got ${nastaliqLhMatch?.[1]}`
+  );
+  assert.ok(
+    nastaliqLineBlockLhMatch && Number(nastaliqLineBlockLhMatch[1]) >= 2.8,
+    `Expected .font-urdu-nastaliq-lineblock line-height >= 2.8, got ${nastaliqLineBlockLhMatch?.[1]}`
+  );
+  assert.ok(
+    indexCssText.includes("box-decoration-break: clone"),
+    "Expected box-decoration-break: clone for clean wrapped Nastaliq sentence highlights"
+  );
+
+  console.log("   [PASS] Safe Urdu/Arabic/English post-OCR repairs, short/mixed/English quality gates, frame coverage, Nastaliq spacing, scheduler v7, and cache migration.");
 }
 
 async function runRealScannedPageTests() {

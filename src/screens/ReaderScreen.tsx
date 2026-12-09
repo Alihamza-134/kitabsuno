@@ -276,12 +276,47 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
       ? activeSentence.words[activeWordIdx]
       : undefined;
 
-  const spacingClass =
-    settings.lineSpacing === "compact"
-      ? "space-y-3"
-      : settings.lineSpacing === "relaxed"
-        ? "space-y-7"
-        : "space-y-5";
+  const computedFontSize = Math.round(
+    (settings.fontSize || 20) * ((settings.fontScalePct || 100) / 100)
+  );
+  const lineSpacingMode = settings.lineSpacing || "comfortable";
+  const hasNastaliqParagraph =
+    settings.urduFont === "nastaliq" &&
+    parsedPage.paragraphs.some(
+      (p) => p.language === "ur" || p.language === "mixed"
+    );
+  const isLineByLineOcrPage = Boolean(
+    currentPage?.ocrEngine === "tesseract-per-line" ||
+      currentPage?.ocrDiagnostics?.chosenEngine?.includes("per-line") ||
+      currentPage?.ocrDiagnostics?.chosenEngine?.includes("line-rescue")
+  );
+  const isPerLineNastaliqMode =
+    hasNastaliqParagraph &&
+    (isLineByLineOcrPage ||
+      (parsedPage.paragraphs.length >= 4 &&
+        parsedPage.paragraphs.filter(
+          (p) =>
+            (p.language === "ur" || p.language === "mixed") &&
+            p.text.length <= 95
+        ).length >= Math.ceil(parsedPage.paragraphs.length * 0.55)));
+
+  const paragraphRowGapPx = isPerLineNastaliqMode
+    ? lineSpacingMode === "compact"
+      ? Math.max(20, Math.round(computedFontSize * 0.85))
+      : lineSpacingMode === "relaxed"
+        ? Math.max(40, Math.round(computedFontSize * 1.55))
+        : Math.max(30, Math.round(computedFontSize * 1.15))
+    : hasNastaliqParagraph
+      ? lineSpacingMode === "compact"
+        ? Math.max(16, Math.round(computedFontSize * 0.65))
+        : lineSpacingMode === "relaxed"
+          ? Math.max(32, Math.round(computedFontSize * 1.28))
+          : Math.max(24, Math.round(computedFontSize * 0.95))
+      : lineSpacingMode === "compact"
+        ? 12
+        : lineSpacingMode === "relaxed"
+          ? 28
+          : 20;
 
   const widthClass =
     settings.pageWidth === "narrow"
@@ -390,10 +425,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
       wordPressTimerRef.current = null;
     }
   };
-
-  const computedFontSize = Math.round(
-    (settings.fontSize || 20) * ((settings.fontScalePct || 100) / 100)
-  );
 
   const ocrProgressPct =
     ocrStatus && ocrStatus.totalPages > 0
@@ -993,7 +1024,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                   )}
                 </div>
               ) : (
-                <div className={`relative z-10 ${spacingClass}`}>
+                <div className="relative z-10 space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] text-[var(--ks-text-muted)]">
                       {t(uiLang, "readerTapSentenceHint")}
@@ -1010,118 +1041,172 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                         </button>
                       )}
                   </div>
-                  {parsedPage.paragraphs.map((para) => {
-                    const isRtlPara = para.dir === "rtl";
-                    const paraFontClass =
-                      para.language === "ur" || para.language === "mixed"
-                        ? settings.urduFont === "nastaliq"
-                          ? "font-urdu-nastaliq"
-                          : "font-arabic-naskh"
-                        : para.language === "ar"
-                          ? "font-arabic-naskh"
-                          : "font-prose-en";
+                  <div
+                    className="flex flex-col"
+                    style={{ rowGap: `${paragraphRowGapPx}px` }}
+                  >
+                    {parsedPage.paragraphs.map((para) => {
+                      const isRtlPara = para.dir === "rtl";
+                      const isNastaliqPara =
+                        (para.language === "ur" || para.language === "mixed") &&
+                        settings.urduFont === "nastaliq";
+                      const isNastaliqLineBlock =
+                        isNastaliqPara && isPerLineNastaliqMode;
+                      const paraFontClass =
+                        para.language === "ur" || para.language === "mixed"
+                          ? settings.urduFont === "nastaliq"
+                            ? isNastaliqLineBlock
+                              ? "font-urdu-nastaliq font-urdu-nastaliq-lineblock"
+                              : "font-urdu-nastaliq"
+                            : "font-arabic-naskh"
+                          : para.language === "ar"
+                            ? "font-arabic-naskh"
+                            : "font-prose-en";
 
-                    return (
-                      <div
-                        key={para.id}
-                        dir={para.dir}
-                        className={`${paraFontClass} ${
-                          settings.dyslexiaFriendly ? "dyslexia-spacing" : ""
-                        } ${isRtlPara ? "text-right" : "text-left"}`}
-                        style={{ fontSize: `${computedFontSize}px` }}
-                      >
-                        {para.sentences.map((sent) => {
-                          const isSentActive =
-                            sent.sentenceIndex === activeSentenceIdx;
-                          const savedHlColor = pageHighlights.get(
-                            sent.sentenceIndex
-                          );
-                          const savedHlClass = savedHlColor
-                            ? getHighlightSwatchColor(savedHlColor)
-                            : "";
+                      const paraLineHeight = isNastaliqPara
+                        ? lineSpacingMode === "compact"
+                          ? isNastaliqLineBlock
+                            ? 2.75
+                            : 2.6
+                          : lineSpacingMode === "relaxed"
+                            ? isNastaliqLineBlock
+                              ? 3.45
+                              : 3.25
+                            : isNastaliqLineBlock
+                              ? 3.1
+                              : 2.9
+                        : paraFontClass === "font-arabic-naskh"
+                          ? lineSpacingMode === "compact"
+                            ? 1.98
+                            : lineSpacingMode === "relaxed"
+                              ? 2.45
+                              : 2.18
+                          : lineSpacingMode === "compact"
+                            ? 1.6
+                            : lineSpacingMode === "relaxed"
+                              ? 2.05
+                              : 1.78;
 
-                          return (
-                            <span
-                              key={sent.id}
-                              ref={
-                                isSentActive
-                                  ? (node) => {
-                                      activeSentenceElRef.current = node as HTMLDivElement | null;
-                                    }
-                                  : undefined
-                              }
-                              onClick={() => {
-                                triggerHaptic("light");
-                                playSentenceAt(
-                                  book.id,
-                                  currentPageNumber,
-                                  sent.sentenceIndex,
-                                  0
-                                );
-                              }}
-                              style={
-                                isSentActive
-                                  ? {
-                                      backgroundColor:
-                                        "var(--ks-highlight-sentence)",
-                                      boxShadow:
-                                        "0 0 0 1px var(--ks-highlight-sentence-ring)",
-                                    }
-                                  : undefined
-                              }
-                              className={`inline rounded-lg px-1 py-0.5 cursor-pointer transition-colors ${savedHlClass}`}
-                            >
-                              {sent.words.map((w) => {
-                                const isWordActive =
-                                  isSentActive &&
-                                  activeWordIdx >= 0 &&
-                                  w.wordIndexInSentence === activeWordIdx;
-                                const isLowConf =
-                                  lowConfidenceWordSet.size > 0 &&
-                                  lowConfidenceWordSet.has(
-                                    (w.cleanText || w.text).toLowerCase()
+                      return (
+                        <div
+                          key={para.id}
+                          dir={para.dir}
+                          data-nastaliq-lineblock={isNastaliqLineBlock ? "1" : undefined}
+                          className={`${paraFontClass} ${
+                            settings.dyslexiaFriendly ? "dyslexia-spacing" : ""
+                          } ${isRtlPara ? "text-right" : "text-left"} isolate flow-root overflow-visible`}
+                          style={{
+                            fontSize: `${computedFontSize}px`,
+                            lineHeight: paraLineHeight,
+                            paddingBlock: isNastaliqPara
+                              ? isNastaliqLineBlock
+                                ? `${Math.max(8, Math.round(computedFontSize * 0.28))}px`
+                                : `${Math.max(5, Math.round(computedFontSize * 0.18))}px`
+                              : undefined,
+                          }}
+                        >
+                          {para.sentences.map((sent) => {
+                            const isSentActive =
+                              sent.sentenceIndex === activeSentenceIdx;
+                            const savedHlColor = pageHighlights.get(
+                              sent.sentenceIndex
+                            );
+                            const savedHlClass = savedHlColor
+                              ? getHighlightSwatchColor(savedHlColor)
+                              : "";
+
+                            return (
+                              <span
+                                key={sent.id}
+                                ref={
+                                  isSentActive
+                                    ? (node) => {
+                                        activeSentenceElRef.current = node as HTMLDivElement | null;
+                                      }
+                                    : undefined
+                                }
+                                onClick={() => {
+                                  triggerHaptic("light");
+                                  playSentenceAt(
+                                    book.id,
+                                    currentPageNumber,
+                                    sent.sentenceIndex,
+                                    0
                                   );
+                                }}
+                                style={
+                                  isSentActive
+                                    ? isNastaliqPara
+                                      ? {
+                                          backgroundColor:
+                                            "var(--ks-highlight-sentence)",
+                                        }
+                                      : {
+                                          backgroundColor:
+                                            "var(--ks-highlight-sentence)",
+                                          boxShadow:
+                                            "0 0 0 1px var(--ks-highlight-sentence-ring)",
+                                        }
+                                    : undefined
+                                }
+                                className={`inline ks-sentence-span rounded-lg cursor-pointer transition-colors ${
+                                  isNastaliqPara ? "px-1.5 py-0" : "px-1 py-0.5"
+                                } ${savedHlClass}`}
+                              >
+                                {sent.words.map((w) => {
+                                  const isWordActive =
+                                    isSentActive &&
+                                    activeWordIdx >= 0 &&
+                                    w.wordIndexInSentence === activeWordIdx;
+                                  const isLowConf =
+                                    lowConfidenceWordSet.size > 0 &&
+                                    lowConfidenceWordSet.has(
+                                      (w.cleanText || w.text).toLowerCase()
+                                    );
 
-                                return (
-                                  <React.Fragment key={w.id}>
-                                    <span
-                                      data-word-token="1"
-                                      onPointerDown={() =>
-                                        startWordLongPress(w, sent)
-                                      }
-                                      onPointerUp={cancelWordLongPress}
-                                      onPointerLeave={cancelWordLongPress}
-                                      onContextMenu={(e) => {
-                                        e.preventDefault();
-                                        setWordTarget({ word: w, sentence: sent });
-                                      }}
-                                      style={
-                                        isWordActive
-                                          ? {
-                                              backgroundColor:
-                                                "var(--ks-highlight-word)",
-                                              color:
-                                                "var(--ks-highlight-word-text)",
-                                            }
-                                          : undefined
-                                      }
-                                      className={`word-token px-0.5 select-text ${
-                                        isLowConf && !isWordActive
-                                          ? "border-b border-dotted border-amber-500/80"
-                                          : ""
-                                      }`}
-                                    >
-                                      {w.text}
-                                    </span>{" "}
-                                  </React.Fragment>
-                                );
-                              })}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    );
-                  })}
+                                  return (
+                                    <React.Fragment key={w.id}>
+                                      <span
+                                        data-word-token="1"
+                                        onPointerDown={() =>
+                                          startWordLongPress(w, sent)
+                                        }
+                                        onPointerUp={cancelWordLongPress}
+                                        onPointerLeave={cancelWordLongPress}
+                                        onContextMenu={(e) => {
+                                          e.preventDefault();
+                                          setWordTarget({ word: w, sentence: sent });
+                                        }}
+                                        style={
+                                          isWordActive
+                                            ? {
+                                                backgroundColor:
+                                                  "var(--ks-highlight-word)",
+                                                color:
+                                                  "var(--ks-highlight-word-text)",
+                                              }
+                                            : undefined
+                                        }
+                                        className={`word-token px-0.5 select-text ${
+                                          isLowConf && !isWordActive
+                                            ? isNastaliqPara
+                                              ? "underline decoration-dotted decoration-amber-500/80 underline-offset-[0.42em]"
+                                              : "border-b border-dotted border-amber-500/80"
+                                            : ""
+                                        }`}
+                                      >
+                                        {w.text}
+                                      </span>{" "}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
