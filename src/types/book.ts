@@ -64,6 +64,7 @@ export interface ParsedDocument {
 
 export type OcrEngineId =
   | "auto"
+  | "gemini-vision"
   | "tesseract-urdu-nastaliq"
   | "tesseract-arabic-naskh"
   | "tesseract-per-line"

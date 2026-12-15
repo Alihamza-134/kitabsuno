@@ -27,6 +27,7 @@ import {
   clearAllPageImageCache,
 } from "./pageImageCache";
 import { hasSessionFileBlob } from "./pdfConfig";
+import { isNativeCapacitorApp } from "./apiClient";
 
 const IDB_BLOB_PURGE_KEY = "kitabsuno_idb_blobs_purged_v27";
 
@@ -51,7 +52,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   dyslexiaFriendly: false,
   focusRuler: false,
   reduceMotion: false,
-  strictLocalPrivacy: true,
+  strictLocalPrivacy: isNativeCapacitorApp(),
   uiLanguage: "ur",
   urduFont: "nastaliq",
   playbackRate: 1.0,
@@ -118,7 +119,15 @@ export function clearImportErrorLogs(): void {
 }
 
 export function isStrictLocalPrivacyEnabled(): boolean {
-  return true;
+  if (isNativeCapacitorApp()) return true;
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return Boolean(DEFAULT_SETTINGS.strictLocalPrivacy);
+    const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
+    return Boolean(parsed.strictLocalPrivacy ?? DEFAULT_SETTINGS.strictLocalPrivacy);
+  } catch {
+    return Boolean(DEFAULT_SETTINGS.strictLocalPrivacy);
+  }
 }
 
 export function loadSettings(): ReaderSettings {
@@ -169,7 +178,9 @@ export function loadSettings(): ReaderSettings {
       volume,
       fontScalePct,
       voiceMode: "device",
-      strictLocalPrivacy: true,
+      strictLocalPrivacy: isNativeCapacitorApp()
+        ? true
+        : Boolean(parsed.strictLocalPrivacy ?? DEFAULT_SETTINGS.strictLocalPrivacy),
       uiLanguage: parsed.uiLanguage === "en" ? "en" : "ur",
       ocrLanguageOverride: parsed.ocrLanguageOverride || "auto",
       stripDiacriticsForSpeech: Boolean(parsed.stripDiacriticsForSpeech),
@@ -215,7 +226,9 @@ export function saveSettings(settings: ReaderSettings): void {
       JSON.stringify({
         ...settings,
         voiceMode: "device",
-        strictLocalPrivacy: true,
+        strictLocalPrivacy: isNativeCapacitorApp()
+          ? true
+          : Boolean(settings.strictLocalPrivacy),
       })
     );
   } catch {
@@ -1373,7 +1386,9 @@ export async function importLibraryBackupZip(
       ...loadSettings(),
       ...parsed.settings,
       voiceMode: "device",
-      strictLocalPrivacy: true,
+      strictLocalPrivacy: isNativeCapacitorApp()
+        ? true
+        : Boolean(parsed.settings.strictLocalPrivacy ?? DEFAULT_SETTINGS.strictLocalPrivacy),
     });
     restoredSettings = true;
   }

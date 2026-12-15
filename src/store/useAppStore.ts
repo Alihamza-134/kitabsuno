@@ -61,6 +61,7 @@ import {
   updateNativeMediaState,
   type TtsStateSnapshot,
 } from "../lib/ttsEngine";
+import { isNativeCapacitorApp } from "../lib/apiClient";
 import {
   detectLanguage,
   parseDocumentText,
@@ -684,7 +685,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ...currentSettings,
         ...res.restoredSettings,
         voiceMode: "device",
-        strictLocalPrivacy: true,
+        strictLocalPrivacy: isNativeCapacitorApp()
+          ? true
+          : Boolean(res.restoredSettings.strictLocalPrivacy ?? DEFAULT_SETTINGS.strictLocalPrivacy),
         onboardingCompleted: true,
       };
       saveSettings(mergedSettings);

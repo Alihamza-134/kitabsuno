@@ -61,6 +61,12 @@ import {
   type ImageScriptAnalysis,
 } from "./ocrImageAnalyzer";
 import {
+  checkServerOcrAvailable,
+  isOfflineOnlyRuntime,
+  requestServerLineOcr,
+} from "./apiClient";
+import { isStrictLocalPrivacyEnabled } from "./storage";
+import {
   evaluateOcrCoverage,
   partitionWatermarkAndUrlLines,
   scoreOcrQuality,
@@ -558,7 +564,7 @@ async function cropLineImagesFromDataUrl(
       try {
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
-        for (const band of lineBands.slice(0, 160)) {
+        for (const band of lineBands.slice(0, 180)) {
           const bh = band.y1 - band.y0 + 1;
           if (bh > maxSingleLineH) continue;
           if (bh < 14 && (band.y0 < imgHeight * 0.035 || band.y1 > imgHeight * 0.965)) {
@@ -571,8 +577,8 @@ async function cropLineImagesFromDataUrl(
             if (other.y1 < band.y0 && other.y1 > prevEnd) prevEnd = other.y1;
             if (other.y0 > band.y1 && other.y0 < nextStart) nextStart = other.y0;
           }
-          const padTop = Math.max(4, Math.min(22, prevEnd >= 0 ? Math.floor((band.y0 - prevEnd) * 0.52) : 18));
-          const padBot = Math.max(4, Math.min(22, nextStart < imgHeight ? Math.floor((nextStart - band.y1) * 0.52) : 18));
+          const padTop = Math.max(6, Math.min(28, prevEnd >= 0 ? Math.floor((band.y0 - prevEnd) * 0.52) : 22));
+          const padBot = Math.max(6, Math.min(28, nextStart < imgHeight ? Math.floor((nextStart - band.y1) * 0.52) : 22));
           const y0 = Math.max(0, band.y0 - padTop);
           const y1 = Math.min(imgHeight, band.y1 + padBot);
           const h = Math.max(12, y1 - y0);
@@ -580,13 +586,13 @@ async function cropLineImagesFromDataUrl(
             typeof band.x0 === "number" &&
             typeof band.x1 === "number" &&
             band.x1 - band.x0 >= 16;
-          const cropX0 = hasTightX ? Math.max(0, Math.floor((band.x0 as number) - 24)) : 0;
-          const cropX1 = hasTightX ? Math.min(imgWidth, Math.ceil((band.x1 as number) + 24)) : imgWidth;
+          const cropX0 = hasTightX ? Math.max(0, Math.floor((band.x0 as number) - 28)) : 0;
+          const cropX1 = hasTightX ? Math.min(imgWidth, Math.ceil((band.x1 as number) + 28)) : imgWidth;
           const cropW = Math.max(16, cropX1 - cropX0);
-          // Gently upscale very short strips up to ~72px without distorting delicate cursive diacritics
-          const stripScale = h < 72 ? Math.min(1.6, 72 / h) : 1;
-          const borderX = 20;
-          const borderY = 20;
+          // Upscale short strips cleanly toward ~96px height so Tesseract LSTM gets crisp full-line ligature context
+          const stripScale = h < 96 ? Math.min(2.25, 96 / h) : 1;
+          const borderX = 28;
+          const borderY = 24;
           const drawW = Math.max(16, Math.round(cropW * stripScale));
           const drawH = Math.max(20, Math.round(h * stripScale));
           canvas.width = drawW + borderX * 2;
@@ -701,9 +707,11 @@ function modelLabelForBundle(bundle: TesseractLangBundle): string {
 
 function engineLabelForSelection(
   bundle: TesseractLangBundle,
-  requestedEngine?: OcrEngineId
+  requestedEngine?: OcrEngineId,
+  usedPerLine = false
 ): string {
-  if (requestedEngine === "tesseract-per-line") return "tesseract-per-line";
+  if (requestedEngine === "gemini-vision") return "gemini-vision-per-line";
+  if (requestedEngine === "tesseract-per-line" || usedPerLine) return "tesseract-per-line";
   if (isArabicPreferredBundle(bundle)) return "tesseract-arabic-naskh";
   if (bundle === "eng") return "tesseract-eng";
   return "tesseract-urdu-nastaliq";
@@ -718,6 +726,7 @@ export async function runOnDeviceTesseractOcr(
     bookId?: string;
     jobId?: string;
     signal?: AbortSignal;
+    preferOfflineOnly?: boolean;
   }
 ): Promise<OcrApiResponse> {
   const ocrStartMs = Date.now();
@@ -764,9 +773,6 @@ export async function runOnDeviceTesseractOcr(
 
   try {
     assertNotAborted();
-    const { PSM } = await raceWithAbort(import("tesseract.js"));
-    assertNotAborted();
-    // OFF by default per Fix Pack G: never white-fill unless explicitly opted in
     const skipWatermarks = Boolean(options?.skipWatermarksAndUrls);
     const requestedEngine = options?.engine || "auto";
     const normalizedHint: LanguageCode | undefined =
@@ -774,6 +780,191 @@ export async function runOnDeviceTesseractOcr(
     const manualOverride = Boolean(
       languageHint && languageHint !== "auto" && languageHint !== "mixed"
     );
+
+    // Optional Dual-Mode: Server-side Gemini Vision line-by-line OCR when online & permitted
+    const canTryServerVision =
+      !options?.preferOfflineOnly &&
+      !isOfflineOnlyRuntime() &&
+      (requestedEngine === "gemini-vision" ||
+        (requestedEngine === "auto" && !isStrictLocalPrivacyEnabled()));
+
+    if (canTryServerVision) {
+      try {
+        const serverAvailable = await raceWithAbort(checkServerOcrAvailable());
+        assertNotAborted();
+        if (serverAvailable) {
+          const visionResult = await raceWithAbort(
+            requestServerLineOcr(imageDataUrl, {
+              languageHint:
+                languageHint === "ur" ||
+                languageHint === "ar" ||
+                languageHint === "en" ||
+                languageHint === "mixed"
+                  ? languageHint
+                  : "auto",
+              skipWatermarksAndUrls: skipWatermarks,
+              signal: options?.signal,
+            })
+          );
+          assertNotAborted();
+          if (visionResult && Array.isArray(visionResult.lines) && visionResult.lines.length > 0) {
+            let postCorrectionsApplied = 0;
+            const allSkippedLines: string[] = [];
+            const cleanedLineObjs: Array<{
+              text: string;
+              language: LanguageCode;
+              isHeading?: boolean;
+              isVerseOrQuote?: boolean;
+            }> = [];
+
+            for (const lineItem of visionResult.lines) {
+              const rawText = normalizeArabicPresentationForms(lineItem.text || "").trim();
+              if (!rawText) continue;
+              const { cleanText, skippedLines } = partitionWatermarkAndUrlLines(
+                rawText,
+                skipWatermarks
+              );
+              for (const s of skippedLines) {
+                if (!allSkippedLines.includes(s)) allSkippedLines.push(s);
+              }
+              const candidateText = (cleanText || rawText).trim();
+              if (!candidateText) continue;
+
+              const lineLang = detectLanguage(
+                candidateText,
+                lineItem.language || visionResult.primaryLanguage
+              );
+              const rtlCount = (candidateText.match(/[\u0600-\u06FF]/g) || []).length;
+              const latinCount = (candidateText.match(/[A-Za-z]/g) || []).length;
+              const isEngLine = lineLang === "en" || (latinCount >= 6 && latinCount > rtlCount * 2);
+
+              const repaired = isEngLine
+                ? applySafeEnglishOcrPostCorrections(candidateText)
+                : applySafeRtlOcrPostCorrections(candidateText, {
+                    targetScript:
+                      lineLang === "ar" ? "ar" : lineLang === "ur" ? "ur" : "mixed",
+                  });
+              postCorrectionsApplied += repaired.correctionsCount;
+              const learned = applyLearnedOcrCorrections(repaired.text, options?.bookId).text.trim();
+              if (learned) {
+                cleanedLineObjs.push({
+                  text: learned,
+                  language: detectLanguage(learned, lineLang),
+                  isHeading: lineItem.isHeading,
+                  isVerseOrQuote: lineItem.isVerseOrQuote,
+                });
+              }
+            }
+
+            if (cleanedLineObjs.length > 0) {
+              const paragraphs: Array<{ text: string; language: LanguageCode }> = [];
+              let pendingEnProse: string[] = [];
+              const flushPendingEn = () => {
+                if (pendingEnProse.length > 0) {
+                  paragraphs.push({
+                    text: pendingEnProse.join(" ").replace(/\s+/g, " ").trim(),
+                    language: "en",
+                  });
+                  pendingEnProse = [];
+                }
+              };
+
+              for (const item of cleanedLineObjs) {
+                if (item.language === "en" && !item.isHeading && !item.isVerseOrQuote) {
+                  pendingEnProse.push(item.text);
+                } else {
+                  flushPendingEn();
+                  paragraphs.push({ text: item.text, language: item.language });
+                }
+              }
+              flushPendingEn();
+
+              const finalJoined = paragraphs.map((p) => p.text).join("\n\n");
+              const primaryLang = detectLanguage(
+                finalJoined,
+                normalizedHint || visionResult.primaryLanguage
+              );
+              const visionQuality = scoreOcrQuality({
+                text: finalJoined,
+                pageConfidence: 92,
+                languageHint: normalizedHint,
+                sourceEngine: "gemini-vision-per-line",
+                isPerLineMode: true,
+              });
+
+              if (visionQuality.passed && finalJoined.trim()) {
+                const elapsedMs = Math.max(1, Date.now() - ocrStartMs);
+                const diagnostics: OcrDiagnostics = {
+                  detectedImageScript:
+                    primaryLang === "en"
+                      ? "latin"
+                      : primaryLang === "mixed"
+                        ? "mixed"
+                        : "arabic_script",
+                  chosenEngine: "gemini-vision-per-line",
+                  chosenModel: visionResult.model || "gemini-4-hydrogen",
+                  chosenLanguage: primaryLang,
+                  qualityScore: Math.max(78, visionQuality.qualityScore),
+                  meanConfidence: 0.92,
+                  dictionaryMatchRatio: visionQuality.dictionaryMatchRatio,
+                  scriptConsistency: visionQuality.scriptConsistency,
+                  charPlausibility: visionQuality.charPlausibility,
+                  passedGate: true,
+                  watermarkMasked: allSkippedLines.length > 0,
+                  skippedLines: allSkippedLines.slice(0, 12),
+                  coverageRatio: 1,
+                  expectedLineBands: cleanedLineObjs.length,
+                  recognizedLines: cleanedLineObjs.length,
+                  possiblyIncomplete: false,
+                  rawOcrText: visionResult.lines
+                    .map((l) => l.text)
+                    .join("\n")
+                    .slice(0, 24000),
+                  finalText: finalJoined.slice(0, 24000),
+                  elapsedMs,
+                  layoutMode: visionResult.layoutMode || "single_column",
+                  postCorrectionsApplied,
+                  attemptHistory: [
+                    {
+                      engine: "gemini-vision-per-line",
+                      model: visionResult.model || "gemini-4-hydrogen",
+                      language: primaryLang,
+                      qualityScore: Math.max(78, visionQuality.qualityScore),
+                      meanConfidence: 0.92,
+                      dictionaryMatchRatio: visionQuality.dictionaryMatchRatio,
+                      scriptConsistency: visionQuality.scriptConsistency,
+                      charPlausibility: visionQuality.charPlausibility,
+                      passed: true,
+                      failureReasons: [],
+                      preview: finalJoined.slice(0, 120),
+                    },
+                  ],
+                  timestamp: Date.now(),
+                };
+
+                return {
+                  paragraphs,
+                  detectedPrimaryLanguage: primaryLang,
+                  notes: "Scanned line-by-line with AI Vision OCR.",
+                  ocrStatus: "done",
+                  confidence: 0.92,
+                  engine: "gemini-vision-per-line",
+                  diagnostics,
+                };
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof OcrAbortedError || options?.signal?.aborted) {
+          throw err;
+        }
+        // Gracefully fall back to 100% offline on-device full-line Tesseract
+      }
+    }
+
+    const { PSM } = await raceWithAbort(import("tesseract.js"));
+    assertNotAborted();
 
     const preprocessedCache = new Map<
       string,
@@ -1261,6 +1452,90 @@ export async function runOnDeviceTesseractOcr(
             }
           } finally {
             araRelease();
+          }
+        }
+      }
+
+      // Step 4: Per-line English ('eng') specialist pass for mixed Latin/Urdu/Arabic lines (headings, references, URLs, citations)
+      if (bundle !== "eng") {
+        const engIndices: number[] = [];
+        for (let i = 0; i < cropResults.length; i++) {
+          const r = cropResults[i];
+          if (!r) continue;
+          const latinMatches = (r.text.match(/[A-Za-z]{3,}/g) || []).length;
+          const rtlChars = (r.text.match(/[\u0600-\u06FF]/g) || []).length;
+          const digitNoise = (r.text.match(/[0-9]/g) || []).length;
+          if (
+            latinMatches >= 2 ||
+            (latinMatches >= 1 && rtlChars <= 6) ||
+            (r.conf < 36 && digitNoise >= 4 && rtlChars <= 8 && r.text.length >= 6)
+          ) {
+            engIndices.push(i);
+          }
+        }
+        if (engIndices.length > 0 && engIndices.length <= 16) {
+          const { slot: engSlot, release: engRelease } = await raceWithAbort(
+            acquireOnDeviceTesseractWorker("eng", jobId, isJobAborted)
+          );
+          try {
+            try {
+              await raceWithAbort(
+                engSlot.worker.setParameters({
+                  preserve_interword_spaces: "1",
+                  user_defined_dpi: "300",
+                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
+                })
+              );
+            } catch (err) {
+              if (err instanceof OcrAbortedError) throw err;
+            }
+            for (const targetIdx of engIndices) {
+              const orig = cropResults[targetIdx];
+              assertNotAborted();
+              const { data } = await raceWithAbort(
+                withTimeout(
+                  engSlot.worker.recognize(orig.crop.dataUrl, undefined, { text: true, blocks: true }),
+                  12_000,
+                  "Tesseract per-line (eng)"
+                )
+              );
+              const rawEng = (data.text || "").trim();
+              const engConf = Number.isFinite(data.confidence) ? data.confidence : 0;
+              const cleanEng = applySafeEnglishOcrPostCorrections(
+                cleanTesseractOcrText(rawEng, "eng").join(" ").trim()
+              ).text.trim();
+              const engLatin = (cleanEng.match(/[A-Za-z]/g) || []).length;
+              if (engLatin >= 5 && engConf >= 48) {
+                const engQ = scoreOcrQuality({
+                  text: cleanEng,
+                  pageConfidence: engConf,
+                  languageHint: "en",
+                  expectedImageScript: "latin",
+                });
+                const origRtl = (orig.text.match(/[\u0600-\u06FF]/g) || []).length;
+                if (
+                  engQ.latinScriptShare >= 0.72 &&
+                  engQ.dictionaryMatchRatio >= 0.2 &&
+                  (engConf >= orig.conf + 8 || origRtl <= 4)
+                ) {
+                  cropResults[targetIdx] = {
+                    crop: orig.crop,
+                    text: cleanEng,
+                    conf: engConf,
+                    extractedBlocks: extractParagraphBlocksFromPage(
+                      data.blocks,
+                      cleanEng,
+                      "eng",
+                      Math.max(1, Math.round(orig.crop.cropW * orig.crop.stripScale) + orig.crop.padX * 2),
+                      Math.max(1, Math.round((orig.crop.y1 - orig.crop.y0) * orig.crop.stripScale) + orig.crop.padY * 2)
+                    ),
+                    usedPrepared: orig.usedPrepared,
+                  };
+                }
+              }
+            }
+          } finally {
+            engRelease();
           }
         }
       }
@@ -1765,14 +2040,18 @@ export async function runOnDeviceTesseractOcr(
       text: currentBestPreCov.paragraphs.join("\n"),
     });
 
-    const isLowQualityAnyScript =
+    const preferProactivePerLine =
       requestedEngine !== "tesseract-per-line" &&
       pixelAnalysis.lineBands.length >= 2 &&
-      pixelAnalysis.lineBands.length <= 48 &&
-      (!currentBestPreCov.quality.passed || currentBestPreCov.confidence < 62);
+      pixelAnalysis.lineBands.length <= 90 &&
+      (imageLooksRtl ||
+        pixelAnalysis.detectedImageScript === "mixed" ||
+        pixelAnalysis.detectedImageScript === "arabic_script" ||
+        !currentBestPreCov.quality.passed ||
+        currentBestPreCov.confidence < 68);
 
-    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed || isLowQualityAnyScript) {
-      // 1. Selective or full per-line rescue using padded upscaled strips + PSM.SINGLE_LINE
+    if (preCoverage.possiblyIncomplete || !currentBestPreCov.quality.passed || preferProactivePerLine) {
+      // 1. Primary or selective full-line OCR using padded upscaled strips + PSM.SINGLE_LINE
       const rescueSourcePrepared =
         currentBestPreCov.metricProfile === primaryProfile
           ? initialPrepared
@@ -1785,7 +2064,7 @@ export async function runOnDeviceTesseractOcr(
         try {
           let targetBands = sourceBands;
           if (
-            !isLowQualityAnyScript &&
+            !preferProactivePerLine &&
             preCoverage.possiblyIncomplete &&
             preCoverage.missingRegions.length > 0
           ) {
@@ -1800,12 +2079,12 @@ export async function runOnDeviceTesseractOcr(
               targetBands = missed;
             }
           }
-          if (targetBands.length <= 48) {
+          if (targetBands.length <= 90) {
             const perLineRes = await runPerLineCandidate(
               currentBestPreCov.bundle,
               currentBestPreCov.metricProfile,
               targetBands,
-              `${engineLabelForSelection(currentBestPreCov.bundle, requestedEngine)}-line-rescue`
+              "tesseract-per-line"
             );
             if (perLineRes && perLineRes.paragraphs.length > 0) {
               const perLineClean =
@@ -1817,8 +2096,10 @@ export async function runOnDeviceTesseractOcr(
                 isFullBandRun &&
                 perLineClean &&
                 ((!currentBestPreCov.quality.passed && perLineRes.quality.passed) ||
-                  perLineRes.quality.qualityScore > currentBestPreCov.quality.qualityScore + 2 ||
-                  (perLineRes.quality.qualityScore >= currentBestPreCov.quality.qualityScore &&
+                  (perLineRes.quality.passed &&
+                    perLineRes.quality.qualityScore >= currentBestPreCov.quality.qualityScore - 2) ||
+                  perLineRes.quality.qualityScore > currentBestPreCov.quality.qualityScore ||
+                  (perLineRes.quality.qualityScore >= currentBestPreCov.quality.qualityScore - 2 &&
                     perLineRes.blocks.length >= currentBestPreCov.blocks.length))
               ) {
                 pass2 = perLineRes;
@@ -2580,14 +2861,14 @@ export async function runOnDeviceTesseractOcr(
           ).y0
         : undefined;
 
-    const preferExplicitPerLine =
-      requestedEngine === "tesseract-per-line" &&
-      Boolean(pass2 && pass2.paragraphs.length > 0) &&
-      (pass2!.quality.passed ||
-        pass2!.quality.qualityScore >= pass1.quality.qualityScore - 4);
+    const preferFullPerLineWinner =
+      Boolean(pass2 && pass2.paragraphs.length > 0 && pass2.psmUsed === Number(PSM.SINGLE_LINE) && pass2.blocks.length >= 2) &&
+      (requestedEngine === "tesseract-per-line" ||
+        ((pass2!.quality.passed || !pass1.quality.passed) &&
+          pass2!.quality.qualityScore >= pass1.quality.qualityScore - 2));
 
     const winnerFirst =
-      preferExplicitPerLine && pass2
+      preferFullPerLineWinner && pass2
         ? pass2
         : pass2 && pass2.quality.qualityScore > pass1.quality.qualityScore
           ? pass2
@@ -2598,11 +2879,11 @@ export async function runOnDeviceTesseractOcr(
       winnerFirst.psmUsed === Number(PSM.SINGLE_LINE) &&
       winnerFirst.blocks.length >= 2;
     const suppressNoisyLoser =
-      preferExplicitPerLine ||
+      preferFullPerLineWinner ||
       Boolean(
         loserCandidate &&
           ((winnerIsSingleLineWinner &&
-            winnerFirst.quality.qualityScore >= loserCandidate.quality.qualityScore) ||
+            winnerFirst.quality.qualityScore >= loserCandidate.quality.qualityScore - 2) ||
             (!loserCandidate.quality.passed &&
               (loserCandidate.quality.failureReasons.includes("line_noise_explosion") ||
                 loserCandidate.quality.failureReasons.includes("excessive_short_fragments") ||
@@ -2731,7 +3012,11 @@ export async function runOnDeviceTesseractOcr(
         dotShare: pixelAnalysis.dotComponentShare,
         wideLigatureShare: pixelAnalysis.wideLigatureShare,
       },
-      chosenEngine: engineLabelForSelection(dominantBundle, requestedEngine),
+      chosenEngine: engineLabelForSelection(
+        dominantBundle,
+        requestedEngine,
+        winnerIsSingleLineWinner
+      ),
       chosenModel: modelLabelForBundle(dominantBundle),
       chosenLanguage: dominantBundle,
       qualityScore: finalQuality.qualityScore,

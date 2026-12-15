@@ -364,5 +364,9 @@
   "ocrLayoutMixedRegions": "مخلوط اردو و عربی حصے",
   "relinkFileBtn": "فائل دوبارہ منسلک کریں",
   "readerOcrPdfMissing": "اصل PDF فائل مقامی طور پر دستیاب نہیں — صفحات پڑھنے کے لیے فائل دوبارہ منسلک کریں۔",
-  "readerOcrPausedManual": "اس صفحے کے لیے خودکار OCR روکا ہوا ہے"
+  "readerOcrPausedManual": "اس صفحے کے لیے خودکار OCR روکا ہوا ہے",
+  "ocrEngineGeminiVision": "ویژن AI (سطر بہ سطر)",
+  "strictLocalPrivacyLabel": "صرف آف لائن OCR (کلاؤڈ ویژن OCR بند رکھیں)",
+  "strictLocalPrivacyHint": "اسکین شدہ صفحات کی شناخت صرف فون پر Tesseract کے ذریعے کریں۔",
+  "ocrLowQualityInlineNotice": "اس صفحے کے کچھ الفاظ کی تصویر کم واضح تھی — ضرورت ہو تو اصل صفحے سے ملا کر دیکھ لیں۔"
 }

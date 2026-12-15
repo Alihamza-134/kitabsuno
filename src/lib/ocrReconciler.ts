@@ -514,7 +514,17 @@ export function extractParagraphBlocksFromPage(
           safeH,
           coordTransform
         );
-        const rawLineTxt = lineWords.map((w) => w.text).join(" ") || line.text || "";
+        const normalizedFullLine = normalizeArabicPresentationForms(line.text || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        const wordsJoined = lineWords.map((w) => w.text).join(" ").trim();
+        const fullLineLetters = normalizedFullLine.replace(/[^\p{L}\p{N}]/gu, "").length;
+        const wordsLetters = wordsJoined.replace(/[^\p{L}\p{N}]/gu, "").length;
+        const rawLineTxt =
+          normalizedFullLine &&
+          (fullLineLetters >= Math.floor(wordsLetters * 0.72) || wordsLetters === 0)
+            ? normalizedFullLine
+            : wordsJoined || normalizedFullLine;
         const cleanedLine = cleanTesseractOcrText(rawLineTxt, bundle).join(" ").trim();
         const fallbackClean = normalizeArabicPresentationForms(rawLineTxt)
           .replace(/\s+/g, " ")
@@ -1075,48 +1085,59 @@ export function reconcileTwoPassParagraphs(
     wordLen <= 7 &&
     !/[.!?۔؟،؛:]$/.test(txt);
 
+  const baseIsPerLine =
+    base.blocks.length >= 2 &&
+    base.blocks.every((b) => (b.lines?.length ?? 1) === 1);
+
   const paragraphStrings: string[] = [];
-  let curLines: string[] = [];
-  for (let i = 0; i < fusedLines.length; i++) {
-    const fl = fusedLines[i];
-    const cleanTxt = fl.text.replace(/\s+/g, " ").trim();
-    if (!cleanTxt) continue;
-    const wordCount = cleanTxt.split(/\s+/).filter(Boolean).length;
-    if (i > 0 && curLines.length > 0) {
-      const prevFl = fusedLines[i - 1];
-      const gap = fl.y0 - prevFl.y1;
-      const prevTxt = curLines[curLines.length - 1];
-      const prevWordCount = prevTxt.split(/\s+/).filter(Boolean).length;
-      const prevEndedPara = /[۔.!?؟]$/.test(prevTxt);
-      const currIsHeading =
-        isHeadingCandidate(cleanTxt, wordCount) &&
-        gap > medianLineH * 0.35 &&
-        (prevEndedPara || prevTxt.length >= 36);
-      const prevWasStandaloneHeading =
-        curLines.length === 1 &&
-        isHeadingCandidate(prevTxt, prevWordCount) &&
-        cleanTxt.length >= 34;
-
-      const crossesFootnoteDivider =
-        typeof options?.footnoteDividerNormY === "number" &&
-        (prevFl.y0 + prevFl.y1) * 0.5 < options.footnoteDividerNormY &&
-        (fl.y0 + fl.y1) * 0.5 >= options.footnoteDividerNormY;
-
-      if (
-        crossesFootnoteDivider ||
-        gap > medianLineH * 0.85 ||
-        (prevEndedPara && gap > medianLineH * 0.42) ||
-        currIsHeading ||
-        prevWasStandaloneHeading
-      ) {
-        paragraphStrings.push(curLines.join(" ").replace(/\s+/g, " ").trim());
-        curLines = [];
-      }
+  if (baseIsPerLine) {
+    for (const fl of fusedLines) {
+      const cleanTxt = fl.text.replace(/\s+/g, " ").trim();
+      if (cleanTxt) paragraphStrings.push(cleanTxt);
     }
-    curLines.push(cleanTxt);
-  }
-  if (curLines.length > 0) {
-    paragraphStrings.push(curLines.join(" ").replace(/\s+/g, " ").trim());
+  } else {
+    let curLines: string[] = [];
+    for (let i = 0; i < fusedLines.length; i++) {
+      const fl = fusedLines[i];
+      const cleanTxt = fl.text.replace(/\s+/g, " ").trim();
+      if (!cleanTxt) continue;
+      const wordCount = cleanTxt.split(/\s+/).filter(Boolean).length;
+      if (i > 0 && curLines.length > 0) {
+        const prevFl = fusedLines[i - 1];
+        const gap = fl.y0 - prevFl.y1;
+        const prevTxt = curLines[curLines.length - 1];
+        const prevWordCount = prevTxt.split(/\s+/).filter(Boolean).length;
+        const prevEndedPara = /[۔.!?؟]$/.test(prevTxt);
+        const currIsHeading =
+          isHeadingCandidate(cleanTxt, wordCount) &&
+          gap > medianLineH * 0.35 &&
+          (prevEndedPara || prevTxt.length >= 36);
+        const prevWasStandaloneHeading =
+          curLines.length === 1 &&
+          isHeadingCandidate(prevTxt, prevWordCount) &&
+          cleanTxt.length >= 34;
+
+        const crossesFootnoteDivider =
+          typeof options?.footnoteDividerNormY === "number" &&
+          (prevFl.y0 + prevFl.y1) * 0.5 < options.footnoteDividerNormY &&
+          (fl.y0 + fl.y1) * 0.5 >= options.footnoteDividerNormY;
+
+        if (
+          crossesFootnoteDivider ||
+          gap > medianLineH * 0.85 ||
+          (prevEndedPara && gap > medianLineH * 0.42) ||
+          currIsHeading ||
+          prevWasStandaloneHeading
+        ) {
+          paragraphStrings.push(curLines.join(" ").replace(/\s+/g, " ").trim());
+          curLines = [];
+        }
+      }
+      curLines.push(cleanTxt);
+    }
+    if (curLines.length > 0) {
+      paragraphStrings.push(curLines.join(" ").replace(/\s+/g, " ").trim());
+    }
   }
 
   const allMergedBoxes: NonNullable<BookPage["ocrWordBoxes"]> = [];

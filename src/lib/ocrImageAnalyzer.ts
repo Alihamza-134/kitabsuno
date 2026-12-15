@@ -516,7 +516,7 @@ export function analyzeImagePixelsForOcr(
 
   // Sub-split merged multi-line bands (common in tightly spaced Nastaliq pages) at row-ink valleys
   const splitBodyBands: RawBand[] = [];
-  const valleyHeightTrigger = Math.max(13, Math.round(typicalLineH * 1.38));
+  const valleyHeightTrigger = Math.max(12, Math.round(typicalLineH * 1.32));
   for (const b of bodyBands) {
     const bh = b.y1 - b.y0 + 1;
     if (bh <= valleyHeightTrigger) {
@@ -719,10 +719,10 @@ export function analyzeImagePixelsForOcr(
       const minW = Math.max(1, Math.min(prev.x1 - prev.x0 + 1, rb.x1 - rb.x0 + 1));
       if (
         gap >= 0 &&
-        gap <= Math.max(3, Math.round(typicalLineH * 0.16)) &&
-        (prevH < typicalLineH * 0.68 || currH < typicalLineH * 0.68) &&
-        combinedH <= Math.round(typicalLineH * 1.4) &&
-        xOv / minW >= 0.5
+        gap <= Math.max(4, Math.round(typicalLineH * 0.18)) &&
+        (prevH < typicalLineH * 0.72 || currH < typicalLineH * 0.72) &&
+        combinedH <= Math.round(typicalLineH * 1.45) &&
+        xOv / minW >= 0.45
       ) {
         prev.y1 = Math.max(prev.y1, rb.y1);
         prev.x0 = Math.min(prev.x0, rb.x0);

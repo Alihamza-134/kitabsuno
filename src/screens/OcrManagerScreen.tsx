@@ -252,6 +252,7 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
         });
         const res = await runOnDeviceTesseractOcr(imgUrl, "auto", {
           skipWatermarksAndUrls: true,
+          preferOfflineOnly: true,
         });
         const recognized = res.paragraphs.map((p) => p.text).join(" ").trim();
         const { cerPct, werPct } = computeCerWer(item.text, recognized);

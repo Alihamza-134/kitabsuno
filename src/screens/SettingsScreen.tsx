@@ -33,6 +33,7 @@ import {
   refreshRuntimeAppInfo,
   subscribeRuntimeAppInfo,
 } from "../lib/appVersion";
+import { isNativeCapacitorApp } from "../lib/apiClient";
 import { t } from "../i18n";
 
 const OSS_LICENSES = [
@@ -413,6 +414,27 @@ export const SettingsScreen: React.FC = () => {
                 className="w-5 h-5 accent-[var(--ks-accent)]"
               />
             </label>
+
+            {!isNativeCapacitorApp() && (
+              <label className="min-h-[52px] flex items-start justify-between gap-3 cursor-pointer pt-1">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">
+                    {t(uiLang, "strictLocalPrivacyLabel")}
+                  </div>
+                  <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
+                    {t(uiLang, "strictLocalPrivacyHint")}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.strictLocalPrivacy)}
+                  onChange={(e) =>
+                    updateSettings({ strictLocalPrivacy: e.target.checked })
+                  }
+                  className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
+                />
+              </label>
+            )}
 
             <label className="min-h-[52px] flex items-start justify-between gap-3 cursor-pointer pt-1">
               <div className="min-w-0">

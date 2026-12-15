@@ -52,6 +52,7 @@ import { exportBookDocument, exportPageAsTxt } from "../lib/storage";
 import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
 import { shouldUnderlineLowConfidenceWord } from "../lib/ocrQualityGate";
 import { isRtlLanguage, triggerHaptic } from "../lib/rtl";
+import { checkServerOcrAvailable } from "../lib/apiClient";
 import { t } from "../i18n";
 
 interface ReaderScreenProps {
@@ -129,7 +130,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const [langPickerOpen, setLangPickerOpen] = useState(false);
   const [readerCropUrl, setReaderCropUrl] = useState<string | null>(null);
   const [preparingCrop, setPreparingCrop] = useState(false);
-  const [showRawLowQualityDraft, setShowRawLowQualityDraft] = useState(false);
+  const [serverOcrAvailable, setServerOcrAvailable] = useState(false);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [pinchScale, setPinchScale] = useState(1);
 
@@ -149,8 +150,14 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   }, [canShowOriginal, viewMode]);
 
   useEffect(() => {
-    setShowRawLowQualityDraft(false);
-  }, [bookId, currentPageNumber]);
+    let active = true;
+    void checkServerOcrAvailable().then((avail) => {
+      if (active) setServerOcrAvailable(avail);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Listen to native Android volume button navigation events when enabled
   useEffect(() => {
@@ -287,6 +294,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
     );
   const isLineByLineOcrPage = Boolean(
     currentPage?.ocrEngine === "tesseract-per-line" ||
+      currentPage?.ocrEngine?.includes("per-line") ||
       currentPage?.ocrDiagnostics?.chosenEngine?.includes("per-line") ||
       currentPage?.ocrDiagnostics?.chosenEngine?.includes("line-rescue")
   );
@@ -302,16 +310,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
 
   const paragraphRowGapPx = isPerLineNastaliqMode
     ? lineSpacingMode === "compact"
-      ? Math.max(20, Math.round(computedFontSize * 0.85))
+      ? Math.max(28, Math.round(computedFontSize * 1.1))
       : lineSpacingMode === "relaxed"
-        ? Math.max(40, Math.round(computedFontSize * 1.55))
-        : Math.max(30, Math.round(computedFontSize * 1.15))
+        ? Math.max(54, Math.round(computedFontSize * 1.95))
+        : Math.max(40, Math.round(computedFontSize * 1.5))
     : hasNastaliqParagraph
       ? lineSpacingMode === "compact"
-        ? Math.max(16, Math.round(computedFontSize * 0.65))
+        ? Math.max(20, Math.round(computedFontSize * 0.8))
         : lineSpacingMode === "relaxed"
-          ? Math.max(32, Math.round(computedFontSize * 1.28))
-          : Math.max(24, Math.round(computedFontSize * 0.95))
+          ? Math.max(42, Math.round(computedFontSize * 1.55))
+          : Math.max(30, Math.round(computedFontSize * 1.15))
       : lineSpacingMode === "compact"
         ? 12
         : lineSpacingMode === "relaxed"
@@ -851,6 +859,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--ks-border)]">
                   {(
                     [
+                      ...(serverOcrAvailable
+                        ? ([
+                            ["gemini-vision", "ocrEngineGeminiVision"],
+                          ] as Array<
+                            [OcrEngineId, "ocrEngineGeminiVision"]
+                          >)
+                        : []),
                       ["tesseract-urdu-nastaliq", "ocrEngineUrduNastaliq"],
                       ["tesseract-arabic-naskh", "ocrEngineArabicNaskh"],
                       ["tesseract-per-line", "ocrEnginePerLine"],
@@ -858,6 +873,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                     ] as Array<
                       [
                         OcrEngineId,
+                        | "ocrEngineGeminiVision"
                         | "ocrEngineUrduNastaliq"
                         | "ocrEngineArabicNaskh"
                         | "ocrEnginePerLine"
@@ -973,39 +989,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 />
               )}
 
-              {currentPage.ocrStatus === "low_quality" &&
-              !currentPage.userEdited &&
-              !showRawLowQualityDraft ? (
-                <div className="relative z-10 py-14 text-center space-y-4">
-                  <p className="text-sm text-[var(--ks-text-secondary)] max-w-md mx-auto leading-relaxed">
-                    {t(uiLang, "ocrLowQualityTextHidden")}
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {canShowOriginal && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewMode("original");
-                          updateSettings({ preferredViewMode: "original" });
-                        }}
-                        className="min-h-[44px] px-4 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
-                      >
-                        <Layers className="w-4 h-4" />
-                        <span>{t(uiLang, "readerModeOriginal")}</span>
-                      </button>
-                    )}
-                    {parsedPage.sentences.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowRawLowQualityDraft(true)}
-                        className="min-h-[44px] px-4 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold text-[var(--ks-text-secondary)]"
-                      >
-                        {t(uiLang, "ocrShowRawDraft")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : parsedPage.sentences.length === 0 ? (
+              {parsedPage.sentences.length === 0 ? (
                 <div className="relative z-10 py-14 text-center space-y-3">
                   <p className="text-sm text-[var(--ks-text-muted)]">
                     {t(uiLang, "readerNoPageText")}
@@ -1025,21 +1009,16 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 </div>
               ) : (
                 <div className="relative z-10 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-1.5">
+                    {currentPage.ocrStatus === "low_quality" &&
+                      !currentPage.userEdited && (
+                        <p className="text-[11px] font-medium text-[var(--ks-warning)] bg-[var(--ks-warning-soft)] border border-[var(--ks-warning)]/35 rounded-lg px-2.5 py-1.5">
+                          {t(uiLang, "ocrLowQualityInlineNotice")}
+                        </p>
+                      )}
                     <p className="text-[11px] text-[var(--ks-text-muted)]">
                       {t(uiLang, "readerTapSentenceHint")}
                     </p>
-                    {currentPage.ocrStatus === "low_quality" &&
-                      !currentPage.userEdited &&
-                      showRawLowQualityDraft && (
-                        <button
-                          type="button"
-                          onClick={() => setShowRawLowQualityDraft(false)}
-                          className="text-[11px] font-semibold underline text-[var(--ks-warning)]"
-                        >
-                          {t(uiLang, "ocrHideRawDraft")}
-                        </button>
-                      )}
                   </div>
                   <div
                     className="flex flex-col"
@@ -1066,15 +1045,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                       const paraLineHeight = isNastaliqPara
                         ? lineSpacingMode === "compact"
                           ? isNastaliqLineBlock
-                            ? 2.75
-                            : 2.6
+                            ? 3.15
+                            : 2.85
                           : lineSpacingMode === "relaxed"
                             ? isNastaliqLineBlock
-                              ? 3.45
-                              : 3.25
+                              ? 3.95
+                              : 3.6
                             : isNastaliqLineBlock
-                              ? 3.1
-                              : 2.9
+                              ? 3.55
+                              : 3.2
                         : paraFontClass === "font-arabic-naskh"
                           ? lineSpacingMode === "compact"
                             ? 1.98
@@ -1100,8 +1079,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                             lineHeight: paraLineHeight,
                             paddingBlock: isNastaliqPara
                               ? isNastaliqLineBlock
-                                ? `${Math.max(8, Math.round(computedFontSize * 0.28))}px`
-                                : `${Math.max(5, Math.round(computedFontSize * 0.18))}px`
+                                ? `${Math.max(12, Math.round(computedFontSize * 0.45))}px`
+                                : `${Math.max(8, Math.round(computedFontSize * 0.3))}px`
                               : undefined,
                           }}
                         >
@@ -1190,7 +1169,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                                         className={`word-token px-0.5 select-text ${
                                           isLowConf && !isWordActive
                                             ? isNastaliqPara
-                                              ? "underline decoration-dotted decoration-amber-500/80 underline-offset-[0.42em]"
+                                              ? "underline decoration-dotted decoration-amber-500/80 underline-offset-[0.75em] decoration-1"
                                               : "border-b border-dotted border-amber-500/80"
                                             : ""
                                         }`}

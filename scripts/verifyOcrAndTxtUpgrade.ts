@@ -38,6 +38,7 @@ import {
 import { PdfOcrScheduler } from "../src/lib/ocrScheduler";
 import {
   cleanTesseractOcrText,
+  extractParagraphBlocksFromPage,
   reconcileTwoPassParagraphs,
   spliceRegionBlocksIntoCandidate,
   type OcrPassMetrics,
@@ -284,8 +285,34 @@ async function runTxtSuite() {
     `Expected trilingual TXT chapters, got: ${JSON.stringify(parsedTri.chapters)}`
   );
 
+  // Windows-1256 Urdu extended letters (پ 0x81, چ 0x8D, ک 0x98, گ 0x90) + mixed script line joining
+  const cp1256UrduBytes = new Uint8Array([0x81, 0xc7, 0x98, 0xd3, 0xca, 0xc7, 0xe4]); // پاکستان
+  const d1256Ur = decodeTextFileBytes(cp1256UrduBytes);
+  assert.equal(d1256Ur.encoding, "windows-1256");
+  assert.ok(d1256Ur.text.includes("پاکستان"), `Expected cp1256 Urdu 'پاکستان', got: ${d1256Ur.text}`);
+
+  const wrappedMixedTxt = [
+    "اس ضخیم کتاب میں قدیم اسلامی تاریخ، تہذیب اور",
+    "Modern Science دونوں کے اہم اصول و مباحث تفصیل سے بیان کیے گئے ہیں۔",
+  ].join("\n");
+  const joinedMixedTxt = joinBrokenLines(wrappedMixedTxt);
+  assert.ok(!joinedMixedTxt.includes("\n"), `Expected mixed Urdu+English prose to join cleanly, got: ${joinedMixedTxt}`);
+
+  const triExtendedTxt = [
+    "آیت 12: سورۃ البقرہ",
+    "یہ آیت کریمہ علم کی فضیلت بیان کرتی ہے۔",
+    "Topic 4: Classical Rhetoric",
+    "This topic explores rhetorical structures across Arabic and Urdu prose.",
+  ].join("\n\n");
+  const parsedTriExt = parseTxtToStructuredPages(triExtendedTxt, { targetCharsPerPage: 2000 });
+  assert.ok(
+    parsedTriExt.chapters.some((c) => c.title.includes("آیت 12")) &&
+      parsedTriExt.chapters.some((c) => c.title.includes("Topic 4")),
+    `Expected آیت / Topic chapters, got: ${JSON.stringify(parsedTriExt.chapters)}`
+  );
+
   console.log(
-    `   [PASS] .txt decode (BOM/16LE/16BE/cp1256/cp1252), wrapped prose joining, trilingual chapters, pagination (${parsed.pages.length}p, ${parsed.chapters.length} chapters), export round-trip (${reimported.pages.length}p).`
+    `   [PASS] .txt decode (BOM/16LE/16BE/cp1256+Urdu/cp1252), wrapped/mixed prose joining, trilingual chapters, pagination (${parsed.pages.length}p, ${parsed.chapters.length} chapters), export round-trip (${reimported.pages.length}p).`
   );
 }
 
@@ -463,6 +490,89 @@ async function runPostCorrectionAndReconcilerSuite() {
     expectedImageScript: "mixed",
   });
   assert.equal(bilingualMixScore.passed, true, `Bilingual mixed prose must pass, got: ${bilingualMixScore.failureReasons.join(",")}`);
+
+  // Real scanned Nastaliq at low raw confidence (22%) and Vision per-line output must PASS
+  const lowConfValidUrdu = scoreOcrQuality({
+    text: "رسول اللہ ﷺ نے فرمایا کہ علم حاصل کرنا ہر مسلمان پر فرض ہے۔ کتابوں کا مطالعہ ذہن کو روشن کرتا ہے۔",
+    pageConfidence: 22,
+    languageHint: "ur",
+    expectedImageScript: "arabic_script",
+    isPerLineMode: true,
+  });
+  assert.equal(lowConfValidUrdu.passed, true, `Valid Urdu Nastaliq at 22% conf must pass, got: ${lowConfValidUrdu.failureReasons.join(",")}`);
+
+  const visionLineScore = scoreOcrQuality({
+    text: "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ\nالحمد للہ رب العالمین اور اس کے بعد کتاب کی تمہید شروع ہوتی ہے۔",
+    pageConfidence: 92,
+    languageHint: "mixed",
+    sourceEngine: "gemini-vision-per-line",
+    isPerLineMode: true,
+  });
+  assert.equal(visionLineScore.passed, true, `Gemini Vision per-line output must pass, got: ${visionLineScore.failureReasons.join(",")}`);
+
+  // Full-line extraction preservation: intact line.text wins over fragmented words, and per-line blocks stay split
+  const extractedFullLine = extractParagraphBlocksFromPage(
+    [
+      {
+        paragraphs: [
+          {
+            confidence: 82,
+            bbox: { x0: 10, y0: 20, x1: 400, y1: 60 },
+            lines: [
+              {
+                text: "یہ پوری سطر درست پڑھی گئی ہے۔",
+                confidence: 82,
+                bbox: { x0: 10, y0: 20, x1: 400, y1: 60 },
+                words: [
+                  { text: "یہ", confidence: 82, bbox: { x0: 350, y0: 20, x1: 395, y1: 58 } },
+                  { text: "پوری", confidence: 82, bbox: { x0: 280, y0: 20, x1: 340, y1: 58 } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    "یہ پوری",
+    "urd",
+    500,
+    800
+  );
+  assert.ok(
+    extractedFullLine[0]?.text.includes("یہ پوری سطر درست پڑھی گئی ہے۔"),
+    `Expected full line.text to be preserved over incomplete word tokens, got: ${JSON.stringify(extractedFullLine)}`
+  );
+
+  const perLineCand = makeMockCandidate("urd", [
+    { text: "پہلی سطر مکمل طور پر الگ ہے", y0: 0.1, y1: 0.16, conf: 82 },
+    { text: "دوسری سطر بھی اپنی جگہ الگ ہے", y0: 0.18, y1: 0.24, conf: 82 },
+  ]);
+  perLineCand.blocks = [
+    {
+      text: "پہلی سطر مکمل طور پر الگ ہے",
+      confidence: 82,
+      bbox: { x0: 0.1, y0: 0.1, x1: 0.9, y1: 0.16 },
+      words: perLineCand.blocks[0].lines![0].words,
+      lines: [perLineCand.blocks[0].lines![0]],
+    },
+    {
+      text: "دوسری سطر بھی اپنی جگہ الگ ہے",
+      confidence: 82,
+      bbox: { x0: 0.1, y0: 0.18, x1: 0.9, y1: 0.24 },
+      words: perLineCand.blocks[0].lines![1].words,
+      lines: [perLineCand.blocks[0].lines![1]],
+    },
+  ];
+  const altPerLineCand = makeMockCandidate("urd+ara", [
+    { text: "پہلی سطر مکمل طور پر الگ ہے", y0: 0.1, y1: 0.16, conf: 78 },
+    { text: "دوسری سطر بھی اپنی جگہ الگ ہے", y0: 0.18, y1: 0.24, conf: 78 },
+  ]);
+  const preservedPerLine = reconcileTwoPassParagraphs(perLineCand, altPerLineCand);
+  assert.equal(
+    preservedPerLine.paragraphs.length,
+    2,
+    `Expected per-line candidate to preserve 2 distinct line blocks, got ${preservedPerLine.paragraphs.length}`
+  );
 
   // True OCR gibberish must still FAIL quality gate
   const gibberishScore = scoreOcrQuality({
@@ -655,12 +765,16 @@ async function runPostCorrectionAndReconcilerSuite() {
     /\.font-urdu-nastaliq-lineblock\s*\{[^}]*line-height:\s*([0-9.]+)/
   );
   assert.ok(
-    nastaliqLhMatch && Number(nastaliqLhMatch[1]) >= 2.6,
-    `Expected .font-urdu-nastaliq line-height >= 2.6, got ${nastaliqLhMatch?.[1]}`
+    nastaliqLhMatch && Number(nastaliqLhMatch[1]) >= 3.0,
+    `Expected .font-urdu-nastaliq line-height >= 3.0, got ${nastaliqLhMatch?.[1]}`
   );
   assert.ok(
-    nastaliqLineBlockLhMatch && Number(nastaliqLineBlockLhMatch[1]) >= 2.8,
-    `Expected .font-urdu-nastaliq-lineblock line-height >= 2.8, got ${nastaliqLineBlockLhMatch?.[1]}`
+    nastaliqLineBlockLhMatch && Number(nastaliqLineBlockLhMatch[1]) >= 3.45,
+    `Expected .font-urdu-nastaliq-lineblock line-height >= 3.45, got ${nastaliqLineBlockLhMatch?.[1]}`
+  );
+  assert.ok(
+    indexCssText.includes('[data-nastaliq-lineblock="1"]'),
+    'Expected [data-nastaliq-lineblock="1"] containment/spacing rule in src/index.css'
   );
   assert.ok(
     indexCssText.includes("box-decoration-break: clone"),

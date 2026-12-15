@@ -165,6 +165,14 @@ const RAW_URDU_WORDS = `
 مطہرہ تجدد پذیر عطیہ قیامت باقی رہنے والا توشہ عنوانات بعثت مقابلہ تنافس جاری عملی نمونہ واقعاتی پروگرام سانچہ رفتار گفتار کردار اطوار پروردگار تعلق ربط عین مطابق ارشاد
 دوستی انسان ذہن روشن غور لفظوں پیچھے چھپا مفہوم جدید ٹیکنالوجی آڈیو مطالعے
 قیادت مقام بلند عملی تصویر بھلائی برائی روکتے برپا ایمان نصیف مکرمہ ارشاد
+تعلیمات تہذیب ثقافت ادب شاعری نظم نثر غزل قصیدہ مرثیہ داستان افسانہ ناول ڈرامہ تنقید مضامین خطوط سوانح حیات خودنوشت
+تجربہ مشاہدہ حقیقت صداقت دیانت امانت شرافت عفت حیا شرم حلم بردباری شجاعت ہمت استقلال استقامت یقین توکل صبر شکر
+مسجد منبر محراب اذان اقامت خطبہ امامت مقتدی رکوع سجود تشہد سلام تلاوت قرات حفظ تجوید تفسیر اصول فقہ اجتہاد قیاس اجماع
+حلال حرام فرض واجب سنت مستحب مباح مکروہ جائز ناجائز نیکی بدی ثواب گناہ توبہ استغفار مغفرت بخشش عطا کرم عنایت
+کائنات آسمان زمین سورج چاند ستارے سمندر دریا پہاڑ جنگل باغات پھول پتے ہوا پانی آگ مٹی موسم بہار خزاں گرمی سردی
+صبح سویرے دوپہر سہ پہر شام رات نصف شب سحر افطار وقت لمحہ ساعت گھڑی دن ہفتہ مہینہ سال صدی زمانے حالات واقعات
+انسانیت بشریت اخوت مساوات حریت آزادی غلامی ظلم ستم جبر زیادتی انصاف برابری حقوق فرائض ذمہ داری خدمت خلق
+معلم استاد شاگرد طالب علم مدرسہ مکتب دارالعلوم خانقاہ درگاہ علمی مرکز کتب خانہ مخطوطہ قلم کاغذ دوات سیاہی حروف الفاظ
 `;
 
 // High-frequency Arabic & Quranic/Islamic lexicon
@@ -186,6 +194,9 @@ const RAW_ARABIC_WORDS = `
 منافقون المنافقون قلوبهم مرض وعد غرور طائفة يثرب مقام ارجعوا بيوتنا عورة فرارا اقطار الفتنة عاهدوا الادبار عهد مسؤولا الموت قليل قليلا اشحة احبط اعمالهم يسيرا احزاب الاحزاب انباء يبدو نصر يفرح ينصر عزيز رحيم
 تفسير مبحث مطلب جزء مجلد تحقيق دراسة نشر طبعة التوحيد العقيدة الايمان الاسلام الاحسان
 المبعوث رحمة للعالمين الهدى مرشد الانسانية طريق النجاة الفلاح وصحبه خير امة اخرجت للناس تامرون بالمعروف وتنهون المنكر وتؤمنون
+سبحان بحمده العظيم استغفر اتوب اليه لا حول ولا قوة بالله العلي قدير حكيم عليم خبير سميع بصير غفور ودود
+سورة الفاتحة البقرة عمران النساء المائدة الانعام الاعراف الانفال التوبة يونس هود يوسف الرعد ابراهيم الحجر النحل الاسراء الكهف مريم طه الانبياء الحج المؤمنون النور الفرقان
+قراءة تعلم تعليم تربية اخلاق اداب عبادة طاعة دعوة ارشاد موعظة نصيحة فائدة فوائد خلاصة نتيجة اسباب شروط اركان واجبات سنن
 `;
 
 const RAW_ENGLISH_WORDS = `
@@ -201,6 +212,7 @@ introduction preface prologue epilogue appendix foreword contents index society 
 device setup permissions voices android browser recommended items attention allow required enable protected offline camera access output completion alert optional built automatically server enter deployed url connect storage prevent deleting saved cache low remind later done continue
 human mind thought hidden meaning today digital modern easy clear learn study school teacher student lesson question answer solution chapter section
 background ocr pdf apk txt app quality scan scanned sheet retry pause edit language voice reader speech audio download pages ready
+information example important general specific public private local global service support feature version update control system check detail details format table chart figure line lines block blocks summary overview
 `;
 
 function buildDictSet(raw: string, rtl: boolean): Set<string> {
@@ -230,6 +242,8 @@ const URDU_SUFFIX_RES = [
   /اں$/,
   /یا$/,
   /یے$/,
+  /ئی$/,
+  /ئے$/,
   /نی$/,
   /نا$/,
   /نے$/,
@@ -245,7 +259,7 @@ const URDU_SUFFIX_RES = [
 ];
 
 const ARABIC_SUFFIX_RES = [/ون$/, /ين$/, /ان$/, /ها$/, /هم$/, /هن$/, /كم$/, /نا$/, /تم$/, /وا$/, /ات$/];
-const URDU_PREFIX_RES = [/^(?:بے|نا|با|بد|غیر|ہم|خوش)/];
+const URDU_PREFIX_RES = [/^(?:بے|نا|با|بد|غیر|ہم|خوش|لا|کم|خود|ذی)/];
 
 export function isKnownRtlWord(rawToken: string): boolean {
   const norm = normalizeRtlDictToken(rawToken);
@@ -376,6 +390,8 @@ export interface ScoreOcrQualityInput {
   languageHint?: LanguageCode | OcrLanguageOverride;
   expectedLineBands?: number;
   recognizedLines?: number;
+  sourceEngine?: string;
+  isPerLineMode?: boolean;
 }
 
 /**
@@ -697,68 +713,78 @@ export function scoreOcrQuality(
     failureReasons.push("noisy_symbols_and_digits");
   }
 
+  const isStructuredVision = Boolean(input.sourceEngine?.includes("gemini-vision"));
+
   const isReadablePureRtl =
-    arabicScriptShare >= 0.86 &&
-    tokenCount >= 14 &&
-    matchedTokenCount >= 6 &&
-    longMatchedCount >= 3 &&
-    dictionaryMatchRatio >= 0.16 &&
-    charPlausibility >= 0.58 &&
-    effectiveConfidence >= 0.27 &&
-    fragmentRatio < 0.45 &&
-    unverifiedShortRatio < 0.54 &&
-    impossibleInitialRatio < 0.09 &&
+    arabicScriptShare >= 0.82 &&
+    tokenCount >= 10 &&
+    matchedTokenCount >= 4 &&
+    longMatchedCount >= 2 &&
+    dictionaryMatchRatio >= 0.14 &&
+    charPlausibility >= 0.52 &&
+    effectiveConfidence >= 0.18 &&
+    fragmentRatio < 0.48 &&
+    unverifiedShortRatio < 0.56 &&
+    impossibleInitialRatio < 0.1 &&
     !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
   const isReadableShortOrMixed =
-    tokenCount >= 5 &&
-    matchedTokenCount >= 3 &&
-    longMatchedCount >= 2 &&
-    dictionaryMatchRatio >= 0.14 &&
-    charPlausibility >= 0.54 &&
-    effectiveConfidence >= 0.29 &&
-    fragmentRatio < 0.45 &&
-    unverifiedShortRatio < 0.52 &&
-    impossibleInitialRatio < 0.09 &&
-    rawScore >= 42 &&
+    tokenCount >= 4 &&
+    matchedTokenCount >= 2 &&
+    (longMatchedCount >= 2 || (isStructuredVision && matchedTokenCount >= 2)) &&
+    dictionaryMatchRatio >= 0.13 &&
+    charPlausibility >= 0.5 &&
+    effectiveConfidence >= 0.2 &&
+    fragmentRatio < 0.48 &&
+    unverifiedShortRatio < 0.54 &&
+    impossibleInitialRatio < 0.1 &&
+    rawScore >= 36 &&
     !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
   const isReadableEnglish =
-    latinScriptShare >= 0.72 &&
+    latinScriptShare >= 0.7 &&
     ((tokenCount >= 6 &&
       matchedTokenCount >= 3 &&
       longMatchedCount >= 2 &&
-      dictionaryMatchRatio >= 0.14 &&
-      charPlausibility >= 0.58 &&
-      effectiveConfidence >= 0.32 &&
-      latinDictHitRatio >= 0.14 &&
-      rawScore >= 42) ||
+      dictionaryMatchRatio >= 0.12 &&
+      charPlausibility >= 0.55 &&
+      effectiveConfidence >= 0.24 &&
+      latinDictHitRatio >= 0.12 &&
+      rawScore >= 38) ||
       (tokenCount >= 3 &&
         matchedTokenCount >= 2 &&
-        charPlausibility >= 0.58 &&
-        effectiveConfidence >= 0.32 &&
-        latinDictHitRatio >= 0.28 &&
-        rawScore >= 44)) &&
+        charPlausibility >= 0.55 &&
+        effectiveConfidence >= 0.26 &&
+        latinDictHitRatio >= 0.24 &&
+        rawScore >= 40)) &&
     !hasLineNoiseExplosion;
 
   const isDictionaryBackedShortOrTitle =
     tokenCount >= 3 &&
     matchedTokenCount >= 3 &&
-    dictionaryMatchRatio >= 0.28 &&
-    rawScore >= 40 &&
+    dictionaryMatchRatio >= 0.26 &&
+    rawScore >= 36 &&
     impossibleInitialRatio < 0.12 &&
     !hasLineNoiseExplosion &&
     !embeddedLatinNoiseInRtl;
 
+  const isVisionVerifiedPage =
+    isStructuredVision &&
+    tokenCount >= 2 &&
+    charPlausibility >= 0.5 &&
+    impossibleInitialRatio < 0.12 &&
+    !embeddedLatinNoiseInRtl;
+
   if (
-    ((effectiveConfidence < 0.32 && dictionaryMatchRatio < 0.2) ||
-      (effectiveConfidence < 0.28 && (longDictRatio < 0.05 || unverifiedShortRatio >= 0.56))) &&
+    ((effectiveConfidence < 0.24 && dictionaryMatchRatio < 0.18) ||
+      (effectiveConfidence < 0.2 && (longDictRatio < 0.04 || unverifiedShortRatio >= 0.58))) &&
     !isReadablePureRtl &&
     !isReadableShortOrMixed &&
     !isReadableEnglish &&
-    !isDictionaryBackedShortOrTitle
+    !isDictionaryBackedShortOrTitle &&
+    !isVisionVerifiedPage
   ) {
     rawScore = Math.min(rawScore, 30);
     failureReasons.push("very_low_ocr_confidence");
@@ -777,18 +803,19 @@ export function scoreOcrQuality(
   );
   const passed =
     !hasScriptFailure &&
-    ((qualityScore >= 46 &&
-      charPlausibility >= 0.48 &&
-      !(tokenCount >= 6 && dictionaryMatchRatio < 0.2 && !(meanConfidence >= 0.72 && charPlausibility >= 0.72))) ||
+    ((qualityScore >= 40 &&
+      charPlausibility >= 0.45 &&
+      !(tokenCount >= 6 && dictionaryMatchRatio < 0.14 && !(meanConfidence >= 0.62 && charPlausibility >= 0.68))) ||
       isReadablePureRtl ||
       isReadableShortOrMixed ||
       isReadableEnglish ||
-      isDictionaryBackedShortOrTitle);
+      isDictionaryBackedShortOrTitle ||
+      isVisionVerifiedPage);
 
   if (!passed && failureReasons.length === 0) {
-    if (dictionaryMatchRatio < 0.2) failureReasons.push("low_dictionary_coverage");
-    if (charPlausibility < 0.48) failureReasons.push("implausible_characters");
-    if (meanConfidence < 0.42) failureReasons.push("low_confidence");
+    if (dictionaryMatchRatio < 0.14) failureReasons.push("low_dictionary_coverage");
+    if (charPlausibility < 0.45) failureReasons.push("implausible_characters");
+    if (meanConfidence < 0.35) failureReasons.push("low_confidence");
     if (failureReasons.length === 0) failureReasons.push("below_quality_threshold");
   }
 

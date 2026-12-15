@@ -699,11 +699,19 @@ export function getDirection(lang: LanguageCode): "rtl" | "ltr" {
  * into natural paragraphs while respecting paragraph breaks.
  */
 export function joinBrokenLines(text: string): string {
-  const normalized = normalizeArabicPresentationForms(text || "").replace(
-    /\r\n/g,
-    "\n"
-  );
+  const normalized = normalizeArabicPresentationForms(text || "")
+    .replace(/\u0000/g, "")
+    .replace(/\r\n?/g, "\n");
   const rawBlocks = normalized.split(/\n{2,}/);
+  const lineMajorScript = (line: string): "rtl" | "en" | "neutral" => {
+    const rtl = (line.match(/[\u0600-\u06FF]/g) || []).length;
+    const lat = (line.match(/[A-Za-z]/g) || []).length;
+    if (rtl === 0 && lat === 0) return "neutral";
+    if (rtl >= lat * 1.4 && rtl >= 3) return "rtl";
+    if (lat >= rtl * 1.8 && lat >= 4) return "en";
+    return "neutral";
+  };
+
   const joinedBlocks = rawBlocks
     .map((block) => {
       const lines = block
@@ -716,7 +724,7 @@ export function joinBrokenLines(text: string): string {
       // Preserve short poetry couplets, headings, or bullet lists cleanly; join wrapped 42+ char prose lines
       const avgLen =
         lines.reduce((sum, l) => sum + l.length, 0) / lines.length;
-      const hasBullets = lines.some((l) => /^([•\-*–]|\d+[.)])\s/.test(l));
+      const hasBullets = lines.some((l) => /^([•\-*–]|\d+[.)]|[\u0660-\u0669\u06F0-\u06F9]+[.)۔])\s/.test(l));
       const mostlyTerminated =
         lines.filter((l) => /[.!?۔؟؛:]$/.test(l)).length >= Math.ceil(lines.length * 0.75);
       if (hasBullets || avgLen < 42 || (avgLen < 54 && mostlyTerminated)) {
@@ -726,6 +734,9 @@ export function joinBrokenLines(text: string): string {
       const chunks: string[] = [];
       let out = lines[0];
       const looksLikeStandaloneHeading = (line: string, prevLine?: string) => {
+        if (/^(?:#{1,6}\s+|(?:chapter|part|section|lesson|باب|فصل|سبق|المبحث|الدرس|سورة|سورت)\b)/i.test(line)) {
+          return line.length <= 75;
+        }
         if (line.length < 4 || line.length > 42) return false;
         if (/[.!?۔؟،؛:]$/.test(line)) return false;
         const words = line.split(/\s+/).filter(Boolean).length;
@@ -733,37 +744,35 @@ export function joinBrokenLines(text: string): string {
         return !prevLine || /[.!?۔؟]$/.test(prevLine);
       };
 
-      if (looksLikeStandaloneHeading(out) && lines[1].length >= 38) {
+      const startIdx = looksLikeStandaloneHeading(out) && lines[1].length >= 34 ? 2 : 1;
+      if (startIdx === 2) {
         chunks.push(out);
         out = lines[1];
-        for (let i = 2; i < lines.length; i++) {
-          const nextLine = lines[i];
-          if (looksLikeStandaloneHeading(nextLine, out) && i + 1 < lines.length && lines[i + 1].length >= 38) {
-            chunks.push(out.replace(/\s+/g, " ").trim());
-            chunks.push(nextLine);
-            out = lines[++i];
-            continue;
-          }
-          if (/[A-Za-z]-$/.test(out) && /^[a-z]/.test(nextLine)) {
-            out = out.slice(0, -1) + nextLine;
-          } else {
-            out = `${out} ${nextLine}`;
-          }
-        }
-        chunks.push(out.replace(/\s+/g, " ").trim());
-        return chunks.join("\n\n");
       }
 
-      for (let i = 1; i < lines.length; i++) {
+      for (let i = startIdx; i < lines.length; i++) {
         const nextLine = lines[i];
         if (
           looksLikeStandaloneHeading(nextLine, out) &&
           i + 1 < lines.length &&
-          lines[i + 1].length >= 38
+          lines[i + 1].length >= 34
         ) {
           chunks.push(out.replace(/\s+/g, " ").trim());
           chunks.push(nextLine);
           out = lines[++i];
+          continue;
+        }
+        // Keep clear script switches (e.g. Arabic/Urdu translation line vs English header/note) on separate blocks
+        const prevScr = lineMajorScript(out);
+        const nextScr = lineMajorScript(nextLine);
+        if (
+          prevScr !== "neutral" &&
+          nextScr !== "neutral" &&
+          prevScr !== nextScr &&
+          /[.!?۔؟:]$/.test(out)
+        ) {
+          chunks.push(out.replace(/\s+/g, " ").trim());
+          out = nextLine;
           continue;
         }
         // English soft hyphenation: "comprehen-\nsive" -> "comprehensive"
@@ -2151,9 +2160,10 @@ export function decodeTextFileBytes(
     const strictUtf8 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     return { text: strictUtf8.replace(/^\uFEFF/, ""), encoding: "utf-8" };
   } catch {
-    // Disambiguate legacy Windows-1256 (Arabic/Urdu ANSI) vs Windows-1252 (English ANSI)
+    // Disambiguate legacy Windows-1256 / ISO-8859-6 (Arabic/Urdu ANSI) vs Windows-1252 (English ANSI)
     let asciiLetters = 0;
     let win1256ArabicBytes = 0;
+    let win1256UrduExtBytes = 0;
     let win1256ConsecutiveRun = 0;
     let maxWin1256Run = 0;
     let win1252PunctBytes = 0;
@@ -2169,26 +2179,40 @@ export function decodeTextFileBytes(
         if (win1256ConsecutiveRun > maxWin1256Run) {
           maxWin1256Run = win1256ConsecutiveRun;
         }
+      } else if (b === 0x81 || b === 0x8a || b === 0x8d || b === 0x8e || b === 0x90 || b === 0xff) {
+        // Windows-1256 Urdu/Persian extended letters (پ ٹ چ ژ گ ے)
+        win1256UrduExtBytes++;
+        win1256ConsecutiveRun++;
+        if (win1256ConsecutiveRun > maxWin1256Run) {
+          maxWin1256Run = win1256ConsecutiveRun;
+        }
       } else {
         win1256ConsecutiveRun = 0;
-        if (b >= 0x91 && b <= 0x97) {
+        if ((b >= 0x91 && b <= 0x97) || b === 0xa9 || b === 0xae) {
           win1252PunctBytes++;
         }
       }
     }
 
+    const totalWin1256Hits = win1256ArabicBytes + win1256UrduExtBytes;
     const looksLikeWin1256 =
-      win1256ArabicBytes > 0 &&
+      totalWin1256Hits > 0 &&
       (maxWin1256Run >= 2 ||
+        (win1256UrduExtBytes >= 2 && win1252PunctBytes === 0) ||
         asciiLetters === 0 ||
-        (win1256ArabicBytes >= asciiLetters * 0.4 && win1252PunctBytes === 0));
+        (totalWin1256Hits >= asciiLetters * 0.4 && win1252PunctBytes === 0));
 
     if (looksLikeWin1256) {
       try {
         const win1256 = new TextDecoder("windows-1256").decode(bytes);
         return { text: win1256, encoding: "windows-1256" };
       } catch {
-        // fallback below
+        try {
+          const iso6 = new TextDecoder("iso-8859-6").decode(bytes);
+          return { text: iso6, encoding: "iso-8859-6" };
+        } catch {
+          // fallback below
+        }
       }
     }
     try {
@@ -2207,7 +2231,7 @@ export function decodeTextFileBytes(
 
 function detectTxtChapterHeading(block: string): string | undefined {
   const firstLine = (block || "").split("\n")[0]?.trim() || "";
-  if (!firstLine || firstLine.length < 3 || firstLine.length > 90) return undefined;
+  if (!firstLine || firstLine.length < 3 || firstLine.length > 96) return undefined;
 
   // Markdown heading (# .. ###### Heading)
   const md = firstLine.match(/^#{1,6}\s+(.+)$/);
@@ -2215,7 +2239,7 @@ function detectTxtChapterHeading(block: string): string | undefined {
 
   // Explicit English chapter / part heading
   if (
-    /^(?:chapter|part|section|book|preface|introduction|prologue|epilogue|appendix|foreword|lesson|unit|act|scene)\b(?:\s+(?:\d+|[ivxlcdm]+))?(?:[:.\-–—]\s*.+)?$/i.test(
+    /^(?:chapter|part|section|book|preface|introduction|prologue|epilogue|appendix|foreword|lesson|unit|act|scene|module|topic)\b(?:\s+(?:\d+|[ivxlcdm]+))?(?:[:.\-–—]\s*.+)?$/i.test(
       firstLine
     )
   ) {
@@ -2224,10 +2248,10 @@ function detectTxtChapterHeading(block: string): string | undefined {
 
   // Explicit Urdu / Arabic heading keywords
   if (
-    /^(?:باب|فصل|عنوان|حصہ|جلد|مقدمہ|دیباچہ|تعارف|خاتمہ|عرض\s+ناشر|پیش\s+لفظ|فہرست|سبق|مضمون|خطبہ|غزوہ|سورة|سورت|الدرس|المقدمة|الفصل|الباب|التمهيد|الخاتمة|الجزء|المجلد|المبحث|المطلب|حديث)\b/i.test(
+    /^(?:باب|فصل|عنوان|حصہ|جلد|مقدمہ|دیباچہ|تعارف|خاتمہ|عرض\s+ناشر|پیش\s+لفظ|فہرست|سبق|مضمون|خطبہ|غزوہ|سورة|سورت|الدرس|المقدمة|الفصل|الباب|التمهيد|الخاتمة|الجزء|المجلد|المبحث|المطلب|السورة|الحديث|آیت|حدیث)\b/i.test(
       firstLine
     ) &&
-    firstLine.length <= 75
+    firstLine.length <= 82
   ) {
     return firstLine.slice(0, 80);
   }
@@ -2237,14 +2261,14 @@ function detectTxtChapterHeading(block: string): string | undefined {
     /^(?:[\d\u0660-\u0669\u06F0-\u06F9]+[.)۔:\-–]|\(\s*[\d\u0660-\u0669\u06F0-\u06F9]+\s*\))\s*\S+/.test(
       firstLine
     ) &&
-    firstLine.length <= 58 &&
+    firstLine.length <= 62 &&
     !/[۔.!?؟،]$/.test(firstLine)
   ) {
     return firstLine.slice(0, 80);
   }
 
-  // Standalone short title block (1 line, 2-7 words, no sentence period)
-  if (!block.includes("\n") && firstLine.length >= 4 && firstLine.length <= 44) {
+  // Standalone short title block (1 line, 1-7 words, no sentence period)
+  if (!block.includes("\n") && firstLine.length >= 4 && firstLine.length <= 46) {
     const words = firstLine.split(/\s+/).filter(Boolean);
     if (words.length >= 1 && words.length <= 7 && !/[۔.!?؟،,;:\-—]$/.test(firstLine)) {
       return firstLine;

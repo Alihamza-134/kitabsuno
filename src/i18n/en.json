@@ -364,5 +364,9 @@
   "ocrLayoutMixedRegions": "Mixed Urdu + Arabic regions",
   "relinkFileBtn": "Relink File",
   "readerOcrPdfMissing": "Original PDF file is missing locally — relink it to extract or read pages.",
-  "readerOcrPausedManual": "Auto OCR is paused for this page"
+  "readerOcrPausedManual": "Auto OCR is paused for this page",
+  "ocrEngineGeminiVision": "Vision AI (Line-by-Line)",
+  "strictLocalPrivacyLabel": "Offline-only OCR (disable cloud Vision OCR)",
+  "strictLocalPrivacyHint": "Keep all scanned page recognition strictly on-device with Tesseract.",
+  "ocrLowQualityInlineNotice": "Some words on this page had lower scan clarity — check highlighted or underlined spots against the original page."
 }
