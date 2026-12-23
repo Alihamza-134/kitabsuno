@@ -64,11 +64,13 @@ import {
 import { isNativeCapacitorApp } from "../lib/apiClient";
 import {
   detectLanguage,
+  hasCorruptedPdfText,
   parseDocumentText,
   preprocessSentencesForTts,
 } from "../lib/textProcessor";
 import { recordReadingSeconds } from "../lib/readingTimer";
 import { learnFromPageEditDiff } from "../lib/adaptiveLearning";
+import { buildAppRouteHash } from "../lib/backNavigation";
 import { t } from "../i18n";
 import {
   checkExternalUriStatusNative,
@@ -237,6 +239,7 @@ interface AppStoreState {
   ) => Promise<void>;
 
   openBookInReader: (bookId: string, pageNumber?: number) => void;
+  markPdfPageCorruptedForOcr: (bookId: string, pageNumber: number) => void;
   goToReaderPage: (
     bookId: string,
     pageNumber: number,
@@ -1196,9 +1199,23 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setLegalRoute: (route) => {
       set({ legalRoute: route });
       if (typeof window !== "undefined") {
-        const target = route ? `/${route}` : "/";
-        if (window.location.pathname !== target) {
-          window.history.pushState({}, "", target);
+        if (route) {
+          const target = `/${route}`;
+          if (window.location.pathname !== target) {
+            window.history.pushState(
+              { kitabsunoLegal: route },
+              "",
+              target
+            );
+          }
+        } else {
+          const { activeTab, subScreen } = get();
+          const hash = buildAppRouteHash(activeTab, subScreen);
+          window.history.replaceState(
+            { kitabsunoRoute: hash, kitabsunoDepth: activeTab === "library" && !subScreen ? 0 : 1 },
+            "",
+            `/${hash}`
+          );
         }
       }
     },
@@ -1982,8 +1999,56 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     openBookInReader: (bookId, pageNumber) => {
-      const book = get().books.find((b) => b.id === bookId);
-      if (!book) return;
+      const initialBook = get().books.find((b) => b.id === bookId);
+      if (!initialBook) return;
+      let book = initialBook;
+
+      // Auto-heal previously imported PDFs whose stored text layer was corrupted
+      // by broken /ToUnicode CMaps or duplicated /ActualText chunks.
+      if (book.sourceType === "pdf") {
+        let healedAny = false;
+        const healedPages = book.pages.map((p) => {
+          if (!p.userEdited && !p.isScanned && hasCorruptedPdfText(p.text)) {
+            healedAny = true;
+            return {
+              ...p,
+              text: "",
+              isScanned: true,
+              ocrStatus: "pending" as const,
+              ocrWordBoxes: undefined,
+            };
+          }
+          return p;
+        });
+        if (healedAny) {
+          const nextPrimaryLanguage: LanguageCode =
+            book.primaryLanguage === "ur" ||
+            book.primaryLanguage === "ar" ||
+            book.primaryLanguage === "mixed"
+              ? book.primaryLanguage
+              : "mixed";
+          const cleanSample = healedPages
+            .filter((p) => p.text?.trim())
+            .slice(0, 5)
+            .map((p) => p.text)
+            .join("\n\n");
+          book = {
+            ...book,
+            pages: healedPages,
+            rawText: cleanSample.slice(0, 1200),
+            primaryLanguage: nextPrimaryLanguage,
+            updatedAt: Date.now(),
+          };
+          set((prev) => ({
+            books: prev.books.map((b) => (b.id === bookId ? book : b)),
+          }));
+          void saveBook(book).catch(() => {});
+          if (hasPersistentStorageDriver()) {
+            void syncBookMetaToFolder(book).catch(() => {});
+          }
+        }
+      }
+
       if (book.sourceUri && book.sourceUriAccess !== "missing") {
         void registerBookUriNative(book.id, book.sourceUri).catch(() => {});
       }
@@ -2010,6 +2075,66 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         book.pages.some((p) => p.isScanned && p.ocrStatus !== "done")
       ) {
         get().ensureOcrScheduler(bookId, targetPage);
+      }
+    },
+
+    markPdfPageCorruptedForOcr: (bookId, pageNumber) => {
+      const book = get().books.find((b) => b.id === bookId);
+      if (!book || book.sourceType !== "pdf") return;
+      const page = book.pages.find((p) => p.pageNumber === pageNumber);
+      if (!page || page.userEdited || page.isScanned) return;
+
+      const updatedPage: BookPage = {
+        ...page,
+        text: "",
+        isScanned: true,
+        ocrStatus: "pending",
+        ocrWordBoxes: undefined,
+      };
+      const updatedPages = book.pages.map((p) =>
+        p.pageNumber === pageNumber ? updatedPage : p
+      );
+      const nextPrimaryLanguage: LanguageCode =
+        book.primaryLanguage === "ur" ||
+        book.primaryLanguage === "ar" ||
+        book.primaryLanguage === "mixed"
+          ? book.primaryLanguage
+          : "mixed";
+      const cleanSample = updatedPages
+        .filter((p) => p.text?.trim())
+        .slice(0, 5)
+        .map((p) => p.text)
+        .join("\n\n");
+      const updatedBook: Book = {
+        ...book,
+        pages: updatedPages,
+        rawText: cleanSample.slice(0, 1200),
+        primaryLanguage: nextPrimaryLanguage,
+        updatedAt: Date.now(),
+      };
+
+      set((prev) => {
+        const isActivePage =
+          prev.playback.activeBookId === bookId &&
+          prev.playback.pageNumber === pageNumber;
+        if (isActivePage) {
+          ttsController?.pause();
+          ttsController?.setSentences([], false);
+        }
+        return {
+          books: prev.books.map((b) => (b.id === bookId ? updatedBook : b)),
+          playback: isActivePage
+            ? { ...prev.playback, sentences: [] }
+            : prev.playback,
+        };
+      });
+
+      void saveBook(updatedBook).catch(() => {});
+      if (hasPersistentStorageDriver()) {
+        void syncBookMetaToFolder(updatedBook).catch(() => {});
+      }
+      if (get().settings.autoOcr) {
+        get().ensureOcrScheduler(bookId, pageNumber);
       }
     },
 

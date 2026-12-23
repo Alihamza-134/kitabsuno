@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AlertTriangle, CheckCircle2, FolderCheck, Trash2 } from "lucide-react";
 import { useAppStore } from "./store/useAppStore";
 import { useThemeSync } from "./hooks/useThemeSync";
@@ -28,6 +28,7 @@ import { App as CapacitorApp } from "@capacitor/app";
 import {
   buildAppRouteHash,
   executeBackNavigation,
+  getRegisteredOverlayCount,
   minimizeApplication,
 } from "./lib/backNavigation";
 import { refreshRuntimeAppInfo } from "./lib/appVersion";
@@ -98,28 +99,28 @@ export default function App() {
     void refreshRuntimeAppInfo();
   }, [initApp]);
 
-  // Keep URL hash aligned with active tab / sub-screen (preserving legal path routes)
-  useEffect(() => {
-    if (typeof window === "undefined" || legalRoute) return;
-    const nextHash = buildAppRouteHash(activeTab, subScreen);
-    if (window.location.hash !== nextHash) {
-      try {
-        window.history.replaceState(
-          null,
-          "",
-          `${window.location.pathname}${window.location.search}${nextHash}`
-        );
-      } catch {
-        window.location.hash = nextHash;
-      }
-    }
-  }, [activeTab, subScreen, legalRoute]);
+  const navStackRef = useRef<string[]>([]);
+  const isHandlingPopStateRef = useRef(false);
+  const ignoreNextPopStateRef = useRef(false);
 
-  // Sync Capacitor Android hardware back button & browser popstate
+  // Sync Capacitor Android hardware back button & mobile browser history/popstate
   useEffect(() => {
+    const hasPendingOverlayOrSheet = () => {
+      const s = useAppStore.getState();
+      return (
+        getRegisteredOverlayCount() > 0 ||
+        Boolean(s.cropPrompt) ||
+        Boolean(s.passwordPrompt) ||
+        Boolean(s.duplicatePrompt) ||
+        Boolean(s.deletePrompt) ||
+        Boolean(s.restoreSummary) ||
+        s.addSheetOpen
+      );
+    };
+
     const runBack = () => {
       const s = useAppStore.getState();
-      executeBackNavigation(
+      return executeBackNavigation(
         {
           hasCropPrompt: Boolean(s.cropPrompt),
           hasPasswordPrompt: Boolean(s.passwordPrompt),
@@ -149,6 +150,11 @@ export default function App() {
     };
 
     const onPopState = () => {
+      if (ignoreNextPopStateRef.current) {
+        ignoreNextPopStateRef.current = false;
+        return;
+      }
+
       const path = window.location.pathname.replace(/\/+$/, "");
       if (path === "/privacy" || path === "/privacy-policy") {
         setLegalRoute("privacy");
@@ -158,9 +164,45 @@ export default function App() {
         setLegalRoute("terms");
         return;
       }
-      if (useAppStore.getState().legalRoute) {
+
+      const s = useAppStore.getState();
+      if (s.legalRoute) {
+        isHandlingPopStateRef.current = true;
         setLegalRoute(null);
+        return;
       }
+
+      const currentHash = buildAppRouteHash(s.activeTab, s.subScreen);
+
+      // If an overlay/modal/sheet/selection is open, close it first and keep the user on the current screen
+      if (hasPendingOverlayOrSheet()) {
+        runBack();
+        try {
+          window.history.pushState(
+            {
+              kitabsunoRoute: currentHash,
+              kitabsunoDepth: Math.max(1, (window.history.state?.kitabsunoDepth ?? 0) + 1),
+            },
+            "",
+            `${window.location.pathname}${window.location.search}${currentHash}`
+          );
+        } catch {
+          // Ignore restricted history APIs
+        }
+        return;
+      }
+
+      if (s.subScreen || s.activeTab !== "library") {
+        isHandlingPopStateRef.current = true;
+        if (navStackRef.current.length > 1) {
+          navStackRef.current.pop();
+        }
+        runBack();
+        return;
+      }
+
+      // Already at library root: show gentle exit toast instead of abruptly leaving
+      runBack();
     };
     window.addEventListener("popstate", onPopState);
 
@@ -182,6 +224,91 @@ export default function App() {
       }
     };
   }, [setLegalRoute]);
+
+  // Keep browser history entries in sync with active tab / sub-screen (preserving legal path routes)
+  useEffect(() => {
+    if (typeof window === "undefined" || legalRoute) return;
+    const nextHash = buildAppRouteHash(activeTab, subScreen);
+    const fullUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
+    const stack = navStackRef.current;
+
+    if (stack.length === 0) {
+      stack.push(nextHash);
+      try {
+        window.history.replaceState(
+          { kitabsunoRoute: nextHash, kitabsunoDepth: 0 },
+          "",
+          fullUrl
+        );
+      } catch {
+        window.location.hash = nextHash;
+      }
+      return;
+    }
+
+    if (isHandlingPopStateRef.current) {
+      isHandlingPopStateRef.current = false;
+      if (stack[stack.length - 1] !== nextHash) {
+        if (stack.length >= 2 && stack[stack.length - 2] === nextHash) {
+          stack.pop();
+        } else {
+          stack.push(nextHash);
+        }
+      }
+      return;
+    }
+
+    const top = stack[stack.length - 1];
+    if (top === nextHash) return;
+
+    const currentDepth =
+      typeof window.history.state?.kitabsunoDepth === "number"
+        ? window.history.state.kitabsunoDepth
+        : 0;
+
+    // Single-step in-app back arrow: pop the real browser history entry so hardware Back stays aligned
+    if (
+      stack.length >= 2 &&
+      stack[stack.length - 2] === nextHash &&
+      currentDepth > 0 &&
+      !Capacitor.isNativePlatform()
+    ) {
+      stack.pop();
+      ignoreNextPopStateRef.current = true;
+      window.history.back();
+      return;
+    }
+
+    // Returning straight to Library root via tab/Settings back button
+    if (!subScreen && activeTab === "library") {
+      navStackRef.current = ["#library"];
+      try {
+        window.history.replaceState(
+          { kitabsunoRoute: nextHash, kitabsunoDepth: currentDepth },
+          "",
+          fullUrl
+        );
+      } catch {
+        window.location.hash = nextHash;
+      }
+      return;
+    }
+
+    // Forward navigation (e.g., Library -> Settings -> Voices -> Reader)
+    stack.push(nextHash);
+    if (stack.length > 30) {
+      stack.splice(0, stack.length - 30);
+    }
+    try {
+      window.history.pushState(
+        { kitabsunoRoute: nextHash, kitabsunoDepth: currentDepth + 1 },
+        "",
+        fullUrl
+      );
+    } catch {
+      window.location.hash = nextHash;
+    }
+  }, [activeTab, subScreen, legalRoute]);
 
   // Android "Open with / Share to KitabSuno" bridge
   useEffect(() => {

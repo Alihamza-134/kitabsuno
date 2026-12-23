@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   BarChart3,
   ChevronDown,
   ChevronRight,
@@ -56,6 +57,7 @@ export const SettingsScreen: React.FC = () => {
   const uiLang = settings.uiLanguage;
 
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
   const pushSubScreen = useAppStore((s) => s.pushSubScreen);
   const clearAllOcrCache = useAppStore((s) => s.clearAllOcrCache);
   const reloadBooks = useAppStore((s) => s.reloadBooks);
@@ -73,8 +75,9 @@ export const SettingsScreen: React.FC = () => {
     fileCount: number;
   }>({ cachePath: "", cacheBytes: 0, fileCount: 0 });
   const [storageOpen, setStorageOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [licensesOpen, setLicensesOpen] = useState(false);
-  const [faqOpen, setFaqOpen] = useState<number | null>(0);
+  const [faqOpen, setFaqOpen] = useState<number | null>(null);
   const [eraseSheetOpen, setEraseSheetOpen] = useState(false);
   const [busyBackup, setBusyBackup] = useState(false);
   const [appVersion, setAppVersion] = useState(() => getAppVersionName());
@@ -155,9 +158,27 @@ export const SettingsScreen: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-dvh pb-44 min-[900px]:pb-24 px-4 pt-safe">
-      <div className="max-w-2xl mx-auto pt-4 space-y-6">
-        <h1 className="text-xl font-bold">{t(uiLang, "settingsTitle")}</h1>
+    <div className="min-h-dvh pb-44 min-[900px]:pb-24">
+      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] pt-safe">
+        <div className="max-w-2xl mx-auto px-3 h-14 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("selection");
+              setActiveTab("library");
+            }}
+            aria-label={t(uiLang, "back")}
+            className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors shrink-0"
+          >
+            <ArrowLeft className="w-5 h-5 rtl-flip" />
+          </button>
+          <h1 className="text-base sm:text-lg font-bold tracking-tight truncate">
+            {t(uiLang, "settingsTitle")}
+          </h1>
+        </div>
+      </header>
+
+      <div className="max-w-2xl mx-auto px-4 pt-4 space-y-6">
 
         {/* 1. Appearance */}
         <section className="space-y-2">
@@ -170,33 +191,43 @@ export const SettingsScreen: React.FC = () => {
               <label className="text-xs font-semibold block">
                 {t(uiLang, "uiLanguageLabel")}
               </label>
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    ["ur", "اردو (RTL)"],
-                    ["en", "English (LTR)"],
-                  ] as Array<[UiLanguage, string]>
-                ).map(([lang, label]) => {
-                  const active = settings.uiLanguage === lang;
-                  return (
-                    <button
-                      key={lang}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic("selection");
-                        updateSettings({ uiLanguage: lang });
-                      }}
-                      className={`min-h-[48px] rounded-xl border text-sm font-semibold ${
-                        active
-                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                          : "border-[var(--ks-border)]"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    updateSettings({ uiLanguage: "en" as UiLanguage });
+                  }}
+                  className="min-h-[48px] px-3 rounded-xl border text-sm font-semibold bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                >
+                  English (LTR)
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] text-xs font-semibold opacity-75 cursor-not-allowed flex flex-col items-center justify-center leading-tight"
+                >
+                  <span>اردو (Urdu)</span>
+                  <span className="text-[10px] font-medium mt-0.5">
+                    {t(uiLang, "comingSoon")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] text-xs font-semibold opacity-75 cursor-not-allowed flex flex-col items-center justify-center leading-tight"
+                >
+                  <span>العربية (Arabic)</span>
+                  <span className="text-[10px] font-medium mt-0.5">
+                    {t(uiLang, "comingSoon")}
+                  </span>
+                </button>
               </div>
+              <p className="text-[11px] text-[var(--ks-text-muted)] leading-snug">
+                {t(uiLang, "upcomingLangNotice")}
+              </p>
             </div>
 
             {/* Theme */}
@@ -228,34 +259,6 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Urdu Font */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold block">
-                {t(uiLang, "urduFontLabel")}
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                {(["nastaliq", "naskh"] as const).map((font) => {
-                  const active = settings.urduFont === font;
-                  return (
-                    <button
-                      key={font}
-                      type="button"
-                      onClick={() => updateSettings({ urduFont: font })}
-                      className={`min-h-[46px] px-3 rounded-xl border text-xs font-semibold ${
-                        active
-                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                          : "border-[var(--ks-border)]"
-                      }`}
-                    >
-                      {font === "nastaliq"
-                        ? t(uiLang, "fontNastaliq")
-                        : t(uiLang, "fontNaskh")}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Font Scaling up to 200% */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
@@ -278,20 +281,6 @@ export const SettingsScreen: React.FC = () => {
               />
             </div>
 
-            {/* Reduce Motion */}
-            <label className="min-h-[48px] flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-sm font-medium">
-                {t(uiLang, "reduceMotion")}
-              </span>
-              <input
-                type="checkbox"
-                checked={Boolean(settings.reduceMotion)}
-                onChange={(e) =>
-                  updateSettings({ reduceMotion: e.target.checked })
-                }
-                className="w-5 h-5 accent-[var(--ks-accent)]"
-              />
-            </label>
           </div>
         </section>
 
@@ -378,34 +367,6 @@ export const SettingsScreen: React.FC = () => {
 
             <label className="min-h-[48px] flex items-center justify-between gap-3 cursor-pointer">
               <span className="text-sm font-medium">
-                {t(uiLang, "volumeTurnPage")}
-              </span>
-              <input
-                type="checkbox"
-                checked={settings.volumeButtonPageTurn}
-                onChange={(e) =>
-                  updateSettings({ volumeButtonPageTurn: e.target.checked })
-                }
-                className="w-5 h-5 accent-[var(--ks-accent)]"
-              />
-            </label>
-
-            <label className="min-h-[48px] flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-sm font-medium">
-                {t(uiLang, "stripDiacritics")}
-              </span>
-              <input
-                type="checkbox"
-                checked={settings.stripDiacriticsForSpeech}
-                onChange={(e) =>
-                  updateSettings({ stripDiacriticsForSpeech: e.target.checked })
-                }
-                className="w-5 h-5 accent-[var(--ks-accent)]"
-              />
-            </label>
-
-            <label className="min-h-[48px] flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-sm font-medium">
                 {t(uiLang, "autoOcr")}
               </span>
               <input
@@ -413,65 +374,6 @@ export const SettingsScreen: React.FC = () => {
                 checked={settings.autoOcr}
                 onChange={(e) => updateSettings({ autoOcr: e.target.checked })}
                 className="w-5 h-5 accent-[var(--ks-accent)]"
-              />
-            </label>
-
-            {!isNativeCapacitorApp() && (
-              <label className="min-h-[52px] flex items-start justify-between gap-3 cursor-pointer pt-1">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium">
-                    {t(uiLang, "strictLocalPrivacyLabel")}
-                  </div>
-                  <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
-                    {t(uiLang, "strictLocalPrivacyHint")}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.strictLocalPrivacy)}
-                  onChange={(e) =>
-                    updateSettings({ strictLocalPrivacy: e.target.checked })
-                  }
-                  className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
-                />
-              </label>
-            )}
-
-            <label className="min-h-[52px] flex items-start justify-between gap-3 cursor-pointer pt-1">
-              <div className="min-w-0">
-                <div className="text-sm font-medium">
-                  {t(uiLang, "skipWatermarksLabel")}
-                </div>
-                <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
-                  {t(uiLang, "skipWatermarksHint")}
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={Boolean(settings.skipWatermarksAndUrls)}
-                onChange={(e) =>
-                  updateSettings({ skipWatermarksAndUrls: e.target.checked })
-                }
-                className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
-              />
-            </label>
-
-            <label className="min-h-[52px] flex items-start justify-between gap-3 cursor-pointer pt-1">
-              <div className="min-w-0">
-                <div className="text-sm font-medium">
-                  {t(uiLang, "showMaskDebugLabel")}
-                </div>
-                <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
-                  {t(uiLang, "showMaskDebugHint")}
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={Boolean(settings.showMaskDebugOverlay)}
-                onChange={(e) =>
-                  updateSettings({ showMaskDebugOverlay: e.target.checked })
-                }
-                className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
               />
             </label>
           </div>
@@ -534,79 +436,6 @@ export const SettingsScreen: React.FC = () => {
             {t(uiLang, "settingsStorage")} · {t(uiLang, "settingsBackup")}
           </h2>
           <div className="ks-card p-4 space-y-3">
-            {/* App Cache LRU Tier */}
-            <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold">
-                    {t(uiLang, "cacheSectionLabel")}
-                  </div>
-                  <div className="text-[11px] font-mono-tabular text-[var(--ks-text-muted)] truncate">
-                    {formatBytes(cacheStats.cacheBytes)} · {cacheStats.fileCount} files
-                    {cacheStats.cachePath ? ` · ${cacheStats.cachePath}` : ""}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    triggerHaptic("light");
-                    await clearAppCacheAction();
-                    refreshStorageStats();
-                  }}
-                  className="min-h-[40px] px-3 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold shrink-0"
-                >
-                  {t(uiLang, "clearCacheBtn")}
-                </button>
-              </div>
-
-              <div className="space-y-1">
-                <div className="text-[11px] font-semibold text-[var(--ks-text-secondary)]">
-                  {t(uiLang, "cacheMaxLimitLabel")}
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[100, 250, 500, 1000].map((mb) => {
-                    const active = (settings.cacheMaxMb || 250) === mb;
-                    return (
-                      <button
-                        key={mb}
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic("selection");
-                          updateSettings({ cacheMaxMb: mb });
-                        }}
-                        className={`min-h-[38px] rounded-lg border text-xs font-mono-tabular font-semibold ${
-                          active
-                            ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                            : "border-[var(--ks-border)] bg-[var(--ks-bg-elevated)]"
-                        }`}
-                      >
-                        {mb} MB
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <label className="min-h-[48px] flex items-start justify-between gap-3 cursor-pointer pt-2 border-t border-[var(--ks-border)]">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold">
-                    {t(uiLang, "keepSharedIntentCopyLabel")}
-                  </div>
-                  <div className="text-[11px] text-[var(--ks-text-muted)] leading-snug mt-0.5">
-                    {t(uiLang, "keepSharedIntentCopyHint")}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.keepSharedIntentCopy)}
-                  onChange={(e) =>
-                    updateSettings({ keepSharedIntentCopy: e.target.checked })
-                  }
-                  className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
-                />
-              </label>
-            </div>
-
             <button
               type="button"
               onClick={() => setStorageOpen((o) => !o)}
@@ -636,20 +465,6 @@ export const SettingsScreen: React.FC = () => {
                     </span>
                   </div>
                 ))}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const count = await clearAllOcrCache();
-                    refreshStorageStats();
-                    showToast(
-                      t(uiLang, "ocrCacheClearedCount", { count }),
-                      "info"
-                    );
-                  }}
-                  className="w-full min-h-[44px] rounded-xl border border-[var(--ks-border)] text-xs font-semibold text-[var(--ks-text-secondary)] mt-2"
-                >
-                  {t(uiLang, "clearOcrAllBooks")}
-                </button>
               </div>
             )}
 
@@ -693,7 +508,199 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        {/* 5. Help & FAQ */}
+        {/* 5. Advanced (Collapsed by Default) */}
+        <section className="ks-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen((o) => !o)}
+            className="w-full min-h-[58px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">
+                {t(uiLang, "settingsAdvanced")}
+              </div>
+              <div className="text-[11px] text-[var(--ks-text-muted)] truncate">
+                {t(uiLang, "settingsAdvancedHint")}
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 shrink-0 text-[var(--ks-text-muted)] transition-transform ${
+                advancedOpen ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          {advancedOpen && (
+            <div className="px-4 pb-4 pt-2 border-t border-[var(--ks-border)] space-y-4">
+              <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm font-medium">
+                  {t(uiLang, "volumeTurnPage")}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.volumeButtonPageTurn}
+                  onChange={(e) =>
+                    updateSettings({ volumeButtonPageTurn: e.target.checked })
+                  }
+                  className="w-5 h-5 accent-[var(--ks-accent)]"
+                />
+              </label>
+
+              <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm font-medium">
+                  {t(uiLang, "stripDiacritics")}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.stripDiacriticsForSpeech}
+                  onChange={(e) =>
+                    updateSettings({
+                      stripDiacriticsForSpeech: e.target.checked,
+                    })
+                  }
+                  className="w-5 h-5 accent-[var(--ks-accent)]"
+                />
+              </label>
+
+              <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm font-medium">
+                  {t(uiLang, "reduceMotion")}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.reduceMotion)}
+                  onChange={(e) =>
+                    updateSettings({ reduceMotion: e.target.checked })
+                  }
+                  className="w-5 h-5 accent-[var(--ks-accent)]"
+                />
+              </label>
+
+              <label className="min-h-[48px] flex items-start justify-between gap-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">
+                    {t(uiLang, "skipWatermarksLabel")}
+                  </div>
+                  <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
+                    {t(uiLang, "skipWatermarksHint")}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.skipWatermarksAndUrls)}
+                  onChange={(e) =>
+                    updateSettings({ skipWatermarksAndUrls: e.target.checked })
+                  }
+                  className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
+                />
+              </label>
+
+              {!isNativeCapacitorApp() && (
+                <label className="min-h-[48px] flex items-start justify-between gap-3 cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium">
+                      {t(uiLang, "strictLocalPrivacyLabel")}
+                    </div>
+                    <div className="text-xs text-[var(--ks-text-muted)] leading-snug mt-0.5">
+                      {t(uiLang, "strictLocalPrivacyHint")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.strictLocalPrivacy)}
+                    onChange={(e) =>
+                      updateSettings({ strictLocalPrivacy: e.target.checked })
+                    }
+                    className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
+                  />
+                </label>
+              )}
+
+              <label className="min-h-[48px] flex items-start justify-between gap-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">
+                    {t(uiLang, "keepSharedIntentCopyLabel")}
+                  </div>
+                  <div className="text-[11px] text-[var(--ks-text-muted)] leading-snug mt-0.5">
+                    {t(uiLang, "keepSharedIntentCopyHint")}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.keepSharedIntentCopy)}
+                  onChange={(e) =>
+                    updateSettings({ keepSharedIntentCopy: e.target.checked })
+                  }
+                  className="w-5 h-5 mt-1 shrink-0 accent-[var(--ks-accent)]"
+                />
+              </label>
+
+              <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold">
+                      {t(uiLang, "cacheSectionLabel")}
+                    </div>
+                    <div className="text-[11px] font-mono-tabular text-[var(--ks-text-muted)] truncate">
+                      {formatBytes(cacheStats.cacheBytes)} · {cacheStats.fileCount} files
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      triggerHaptic("light");
+                      await clearAppCacheAction();
+                      refreshStorageStats();
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold shrink-0"
+                  >
+                    {t(uiLang, "clearCacheBtn")}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[100, 250, 500, 1000].map((mb) => {
+                    const active = (settings.cacheMaxMb || 250) === mb;
+                    return (
+                      <button
+                        key={mb}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic("selection");
+                          updateSettings({ cacheMaxMb: mb });
+                        }}
+                        className={`min-h-[36px] rounded-lg border text-xs font-mono-tabular font-semibold ${
+                          active
+                            ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                            : "border-[var(--ks-border)] bg-[var(--ks-bg-elevated)]"
+                        }`}
+                      >
+                        {mb} MB
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const count = await clearAllOcrCache();
+                  refreshStorageStats();
+                  showToast(
+                    t(uiLang, "ocrCacheClearedCount", { count }),
+                    "info"
+                  );
+                }}
+                className="w-full min-h-[44px] rounded-xl border border-[var(--ks-border)] text-xs font-semibold text-[var(--ks-text-secondary)]"
+              >
+                {t(uiLang, "clearOcrAllBooks")}
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* 6. Help & FAQ */}
         <section className="space-y-2">
           <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
             {t(uiLang, "settingsHelp")}

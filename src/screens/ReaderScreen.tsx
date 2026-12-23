@@ -1,12 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   Bookmark,
-  Bug,
   Check,
-  ChevronLeft,
-  ChevronRight,
+
   Copy,
   Crop,
   Download,
@@ -15,11 +13,15 @@ import {
   Layers,
   Link2,
   Loader2,
+  Minus,
   MoreVertical,
   Pencil,
+  Plus,
   RefreshCw,
+  RotateCcw,
   ScanText,
   Search,
+  Settings,
   StickyNote,
   Type,
   Volume2,
@@ -28,8 +30,6 @@ import type {
   HighlightColor,
   LineSpacingMode,
   MonolingualCode,
-  OcrEngineId,
-  OcrLanguageOverride,
   PageWidthMode,
   SentenceChunk,
   ThemeMode,
@@ -43,16 +43,15 @@ import { ReaderPlayerSheet } from "../components/ReaderPlayerSheet";
 import { BottomSheet } from "../components/BottomSheet";
 import { hasSessionFileBlob, openPdfForBook } from "../lib/pdfConfig";
 import {
-  getCachedPageEntry,
+
   getPersistedPageImageDataUrl,
 } from "../lib/pageImageCache";
 import { renderPdfPageToDataUrl } from "../lib/documentExtractor";
 import { parseDocumentText, preprocessSentencesForTts } from "../lib/textProcessor";
-import { exportBookDocument, exportPageAsTxt } from "../lib/storage";
+import { exportBookDocument } from "../lib/storage";
 import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
 import { shouldUnderlineLowConfidenceWord } from "../lib/ocrQualityGate";
 import { isRtlLanguage, triggerHaptic } from "../lib/rtl";
-import { checkServerOcrAvailable } from "../lib/apiClient";
 import {
   recordEncounteredVocabulary,
   recordReadingSeconds,
@@ -86,6 +85,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const goToReaderPage = useAppStore((s) => s.goToReaderPage);
   const playSentenceAt = useAppStore((s) => s.playSentenceAt);
   const togglePlayPause = useAppStore((s) => s.togglePlayPause);
+  const nextSentence = useAppStore((s) => s.nextSentence);
+  const prevSentence = useAppStore((s) => s.prevSentence);
   const togglePageBookmark = useAppStore((s) => s.togglePageBookmark);
   const addHighlight = useAppStore((s) => s.addHighlight);
   const addNote = useAppStore((s) => s.addNote);
@@ -94,11 +95,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const updatePageText = useAppStore((s) => s.updatePageText);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
-
-  const handleToggleMaskDebug = useCallback(() => {
-    const current = useAppStore.getState().settings.showMaskDebugOverlay;
-    updateSettings({ showMaskDebugOverlay: !current });
-  }, [updateSettings]);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const markPdfPageCorruptedForOcr = useAppStore(
+    (s) => s.markPdfPageCorruptedForOcr
+  );
 
   const currentPageNumber =
     subScreen?.type === "reader" && subScreen.bookId === bookId
@@ -123,29 +123,103 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
   const [showChrome, setShowChrome] = useState(true);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [typographyOpen, setTypographyOpen] = useState(false);
-  const [ocrDebugOpen, setOcrDebugOpen] = useState(false);
   const [wordTarget, setWordTarget] = useState<SelectedWordTarget | null>(null);
   const [noteSheetTarget, setNoteSheetTarget] =
     useState<SelectedWordTarget | null>(null);
   const [noteInput, setNoteInput] = useState("");
   const [editPageOpen, setEditPageOpen] = useState(false);
   const [editPageText, setEditPageText] = useState("");
-  const [enginePickerOpen, setEnginePickerOpen] = useState(false);
-  const [langPickerOpen, setLangPickerOpen] = useState(false);
   const [readerCropUrl, setReaderCropUrl] = useState<string | null>(null);
   const [preparingCrop, setPreparingCrop] = useState(false);
-  const [serverOcrAvailable, setServerOcrAvailable] = useState(false);
-  const [scrubPage, setScrubPage] = useState<number | null>(null);
-  const [pinchScale, setPinchScale] = useState(1);
+
+  const [originalZoom, setOriginalZoom] = useState(1);
+  const [textPinchBadgeVisible, setTextPinchBadgeVisible] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeSentenceElRef = useRef<HTMLDivElement | null>(null);
   const tapTimerRef = useRef<number | null>(null);
   const lastTapTimeRef = useRef(0);
   const swipeStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
-  const pinchStartDistRef = useRef<number | null>(null);
-  const pinchBaseScaleRef = useRef(1);
+  const textPinchRef = useRef<{ startDist: number; startFontSize: number } | null>(null);
+  const textPinchBadgeTimerRef = useRef<number | null>(null);
   const wordPressTimerRef = useRef<number | null>(null);
+  const fontSizeRef = useRef(settings.fontSize || 20);
+  fontSizeRef.current = settings.fontSize || 20;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const updateSettingsRef = useRef(updateSettings);
+  updateSettingsRef.current = updateSettings;
+
+  // Native non-passive pinch-to-zoom for Text mode (prevents browser zoom hijacking)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+
+    const flashSizeBadge = () => {
+      setTextPinchBadgeVisible(true);
+      if (textPinchBadgeTimerRef.current) {
+        window.clearTimeout(textPinchBadgeTimerRef.current);
+      }
+      textPinchBadgeTimerRef.current = window.setTimeout(() => {
+        setTextPinchBadgeVisible(false);
+      }, 1200);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2 && viewModeRef.current === "text") {
+        e.preventDefault();
+        el.style.touchAction = "none";
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        textPinchRef.current = {
+          startDist: Math.max(12, Math.hypot(dx, dy)),
+          startFontSize: fontSizeRef.current,
+        };
+        swipeStartRef.current = null;
+        flashSizeBadge();
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && textPinchRef.current && viewModeRef.current === "text") {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        const nextSize = Math.round(
+          Math.max(
+            14,
+            Math.min(38, textPinchRef.current.startFontSize * (dist / textPinchRef.current.startDist))
+          )
+        );
+        if (nextSize !== fontSizeRef.current) {
+          updateSettingsRef.current({ fontSize: nextSize });
+        }
+        flashSizeBadge();
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (textPinchRef.current && e.touches.length < 2) {
+        textPinchRef.current = null;
+        el.style.touchAction = "";
+      }
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: false });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      if (textPinchBadgeTimerRef.current) {
+        window.clearTimeout(textPinchBadgeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!canShowOriginal && viewMode === "original") {
@@ -153,15 +227,59 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
     }
   }, [canShowOriginal, viewMode]);
 
+  // Desktop keyboard shortcuts (Space, ArrowLeft/Right, +/-/0 zoom)
   useEffect(() => {
-    let active = true;
-    void checkServerOcrAvailable().then((avail) => {
-      if (active) setServerOcrAvailable(avail);
-    });
-    return () => {
-      active = false;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.code === "Space") {
+        e.preventDefault();
+        togglePlayPause();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        nextSentence();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        prevSentence();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        if (viewMode === "original") {
+          setOriginalZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))));
+        } else {
+          updateSettings({
+            fontSize: Math.min(38, (settings.fontSize || 20) + 2),
+          });
+        }
+      } else if (e.key === "-") {
+        e.preventDefault();
+        if (viewMode === "original") {
+          setOriginalZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+        } else {
+          updateSettings({
+            fontSize: Math.max(14, (settings.fontSize || 20) - 2),
+          });
+        }
+      } else if (e.key === "0") {
+        e.preventDefault();
+        if (viewMode === "original") {
+          setOriginalZoom(1);
+        } else {
+          updateSettings({ fontSize: 20 });
+        }
+      }
     };
-  }, []);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [nextSentence, prevSentence, settings.fontSize, togglePlayPause, updateSettings, viewMode]);
 
   // Listen to native Android volume button navigation events when enabled
   useEffect(() => {
@@ -371,11 +489,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         : "max-w-2xl";
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2 && viewMode === "original") {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDistRef.current = Math.hypot(dx, dy);
-      pinchBaseScaleRef.current = pinchScale;
+    if (e.touches.length === 2) {
       swipeStartRef.current = null;
       return;
     }
@@ -388,26 +502,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
     }
   };
 
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (
-      e.touches.length === 2 &&
-      pinchStartDistRef.current &&
-      viewMode === "original"
-    ) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      const next = Math.max(
-        1,
-        Math.min(2.5, pinchBaseScaleRef.current * (dist / pinchStartDistRef.current))
-      );
-      setPinchScale(Number(next.toFixed(2)));
-    }
+  const handleTouchMove = (_e: React.TouchEvent<HTMLDivElement>) => {
+    // Handled natively via non-passive listeners for smooth pinch-to-zoom
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (pinchStartDistRef.current && e.touches.length < 2) {
-      pinchStartDistRef.current = null;
+    if (textPinchRef.current && e.touches.length < 2) {
       return;
     }
     if (!swipeStartRef.current || e.changedTouches.length !== 1) return;
@@ -418,8 +518,13 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
     const dt = Date.now() - swipeStartRef.current.t;
     swipeStartRef.current = null;
 
-    if (dt < 450 && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.6 && pinchScale <= 1.05) {
-      // Respect RTL vs LTR book direction for swipe page turning
+    const isOriginalZoomed = viewMode === "original" && originalZoom > 1.05;
+    if (
+      dt < 450 &&
+      Math.abs(dx) > 70 &&
+      Math.abs(dx) > Math.abs(dy) * 1.6 &&
+      !isOriginalZoomed
+    ) {
       const isRtlBook =
         book.primaryLanguage === "ur" ||
         book.primaryLanguage === "ar" ||
@@ -531,12 +636,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             </button>
             <div className="min-w-0">
               <h1 className="text-sm font-semibold truncate">{book.title}</h1>
-              <p className="text-[11px] text-[var(--ks-text-muted)] font-mono-tabular truncate">
-                {t(uiLang, "readerPageOf", {
-                  current: currentPageNumber,
-                  total: book.pages.length,
-                })}
-              </p>
             </div>
           </div>
 
@@ -741,24 +840,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                           })}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setOcrDebugOpen(true)}
-                          className="min-h-[34px] px-2.5 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-[11px] font-semibold"
-                        >
-                          {t(uiLang, "ocrDebugToggle")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void retryPageOcr(book.id, currentPageNumber)
-                          }
-                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold"
-                        >
-                          {t(uiLang, "readerRetryOcr")}
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void retryPageOcr(book.id, currentPageNumber)
+                        }
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold shrink-0"
+                      >
+                        {t(uiLang, "readerRetryOcr")}
+                      </button>
                     </div>
                   )}
 
@@ -822,191 +912,76 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
           })()}
 
           {currentPage.ocrStatus === "low_quality" && (
-            <div className="mb-4 ks-card p-4 border-[var(--ks-warning)]/50 bg-[var(--ks-warning-soft)] space-y-3">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-[var(--ks-warning)] shrink-0 mt-0.5" />
-                <div className="min-w-0 space-y-1">
-                  <div className="text-xs font-bold text-[var(--ks-text)]">
-                    {t(uiLang, "ocrLowQualityTitle")}
-                  </div>
-                  <p className="text-[11px] text-[var(--ks-text-secondary)] leading-relaxed">
-                    {t(uiLang, "ocrLowQualityDesc")}
-                  </p>
-                  {currentPage.ocrDiagnostics?.failureReason && (
-                    <p className="text-[11px] font-mono-tabular text-[var(--ks-warning)]">
-                      {currentPage.ocrDiagnostics.failureReason}
-                    </p>
-                  )}
-                </div>
+            <div className="mb-2.5 px-3 py-2 rounded-xl border border-[var(--ks-warning)]/45 bg-[var(--ks-warning-soft)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[var(--ks-warning)] shrink-0" />
+                <span className="text-[11px] font-semibold text-[var(--ks-text)] truncate">
+                  {t(uiLang, "ocrLowQualityTitle")}
+                </span>
               </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    setLangPickerOpen(false);
-                    setEnginePickerOpen((v) => !v);
-                  }}
-                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                  onClick={() => void retryPageOcr(book.id, currentPageNumber)}
+                  aria-label={t(uiLang, "readerRetryOcr")}
+                  title={t(uiLang, "readerRetryOcr")}
+                  className="min-h-[32px] px-2 rounded-lg bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-[11px] font-semibold inline-flex items-center gap-1"
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
-                  <span className="truncate">
-                    {t(uiLang, "ocrRetryOtherEngine")}
-                  </span>
+                  <span className="hidden sm:inline">{t(uiLang, "readerRetryOcr")}</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEnginePickerOpen(false);
-                    setLangPickerOpen((v) => !v);
-                  }}
-                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <Type className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
-                  <span className="truncate">{t(uiLang, "ocrSetLanguage")}</span>
-                </button>
-
                 <button
                   type="button"
                   disabled={preparingCrop}
                   onClick={() => void handleOpenCropForCurrentPage()}
-                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  aria-label={t(uiLang, "ocrCropAndRetry")}
+                  title={t(uiLang, "ocrCropAndRetry")}
+                  className="min-h-[32px] px-2 rounded-lg bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
                 >
                   <Crop className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
-                  <span className="truncate">{t(uiLang, "ocrCropAndRetry")}</span>
+                  <span className="hidden sm:inline">Crop</span>
                 </button>
-
                 <button
                   type="button"
                   onClick={() => {
                     setEditPageText(currentPage.text || "");
                     setEditPageOpen(true);
                   }}
-                  className="min-h-[42px] px-3 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                  aria-label={t(uiLang, "ocrEditManually")}
+                  title={t(uiLang, "ocrEditManually")}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold inline-flex items-center gap-1"
                 >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span className="truncate">
-                    {t(uiLang, "ocrEditManually")}
-                  </span>
+                  <Pencil className="w-3 h-3" />
+                  <span>Edit</span>
                 </button>
               </div>
-
-              {enginePickerOpen && (
-                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--ks-border)]">
-                  {(
-                    [
-                      ...(serverOcrAvailable
-                        ? ([
-                            ["gemini-vision", "ocrEngineGeminiVision"],
-                          ] as Array<
-                            [OcrEngineId, "ocrEngineGeminiVision"]
-                          >)
-                        : []),
-                      ["tesseract-urdu-nastaliq", "ocrEngineUrduNastaliq"],
-                      ["tesseract-arabic-naskh", "ocrEngineArabicNaskh"],
-                      ["tesseract-per-line", "ocrEnginePerLine"],
-                      ["tesseract-eng", "ocrEngineEng"],
-                    ] as Array<
-                      [
-                        OcrEngineId,
-                        | "ocrEngineGeminiVision"
-                        | "ocrEngineUrduNastaliq"
-                        | "ocrEngineArabicNaskh"
-                        | "ocrEnginePerLine"
-                        | "ocrEngineEng",
-                      ]
-                    >
-                  ).map(([eng, key]) => (
-                    <button
-                      key={eng}
-                      type="button"
-                      onClick={() => {
-                        setEnginePickerOpen(false);
-                        showToast(
-                          t(uiLang, "ocrEngineRetryingWith", {
-                            engine: t(uiLang, key),
-                          }),
-                          "info"
-                        );
-                        void retryPageOcr(book.id, currentPageNumber, {
-                          engine: eng,
-                        });
-                      }}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] text-[11px] font-semibold"
-                    >
-                      {t(uiLang, key)}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {langPickerOpen && (
-                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--ks-border)]">
-                  {(
-                    [
-                      ["auto", "langAuto"],
-                      ["ur", "langUrdu"],
-                      ["ar", "langArabic"],
-                      ["en", "langEnglish"],
-                      ["mixed", "langMixed"],
-                    ] as Array<
-                      [
-                        OcrLanguageOverride,
-                        "langAuto" | "langUrdu" | "langArabic" | "langEnglish" | "langMixed",
-                      ]
-                    >
-                  ).map(([langOpt, key]) => (
-                    <button
-                      key={langOpt}
-                      type="button"
-                      onClick={() => {
-                        setLangPickerOpen(false);
-                        updateSettings({ ocrLanguageOverride: langOpt });
-                        void retryPageOcr(book.id, currentPageNumber);
-                      }}
-                      className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold ${
-                        settings.ocrLanguageOverride === langOpt
-                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                          : "bg-[var(--ks-bg-elevated)] border-[var(--ks-border-strong)]"
-                      }`}
-                    >
-                      {t(uiLang, key)}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
 
-          {/* Mode A: Original Page View with pinch-zoom wrapper */}
+          {/* Mode A: Original Page View — unified unclipped zoom owned by OriginalPageViewer */}
           {viewMode === "original" && canShowOriginal && (
-            <div
-              style={{
-                transform: pinchScale > 1 ? `scale(${pinchScale})` : undefined,
-                transformOrigin: "top center",
-              }}
-            >
-              <OriginalPageViewer
-                bookId={book.id}
-                bookTitle={book.title}
-                sourceType={book.sourceType}
-                sourceUri={book.sourceUri}
-                sourceUriAccess={book.sourceUriAccess}
-                hasFolderOriginal={book.hasFolderOriginal}
-                fileSizeBytes={book.fileSizeBytes}
-                sourceVersion={bookSourceVersion}
-                originalExt={book.originalExt}
-                pageNumber={currentPageNumber}
-                isScanned={currentPage.isScanned}
-                ocrWordBoxes={currentPage.ocrWordBoxes}
-                maskedBands={currentPage.ocrDiagnostics?.maskedBands}
-                showMaskDebugOverlay={Boolean(settings.showMaskDebugOverlay)}
-                onToggleMaskDebug={handleToggleMaskDebug}
-                activeSentenceText={activeSentence?.text}
-                activeWordText={activeWord?.text}
-              />
-            </div>
+            <OriginalPageViewer
+              bookId={book.id}
+              bookTitle={book.title}
+              sourceType={book.sourceType}
+              sourceUri={book.sourceUri}
+              sourceUriAccess={book.sourceUriAccess}
+              hasFolderOriginal={book.hasFolderOriginal}
+              fileSizeBytes={book.fileSizeBytes}
+              sourceVersion={bookSourceVersion}
+              originalExt={book.originalExt}
+              pageNumber={currentPageNumber}
+              isScanned={currentPage.isScanned}
+              ocrWordBoxes={currentPage.ocrWordBoxes}
+              maskedBands={currentPage.ocrDiagnostics?.maskedBands}
+              activeSentenceText={activeSentence?.text}
+              activeWordText={activeWord?.text}
+              zoom={originalZoom}
+              onZoomChange={setOriginalZoom}
+              onCorruptedTextLayer={(pn) =>
+                markPdfPageCorruptedForOcr(book.id, pn)
+              }
+            />
           )}
 
           {/* Mode B: Clean Reflowable Reader Text Mode */}
@@ -1046,17 +1021,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                 </div>
               ) : (
                 <div className="relative z-10 space-y-4">
-                  <div className="space-y-1.5">
-                    {currentPage.ocrStatus === "low_quality" &&
-                      !currentPage.userEdited && (
-                        <p className="text-[11px] font-medium text-[var(--ks-warning)] bg-[var(--ks-warning-soft)] border border-[var(--ks-warning)]/35 rounded-lg px-2.5 py-1.5">
-                          {t(uiLang, "ocrLowQualityInlineNotice")}
-                        </p>
-                      )}
-                    <p className="text-[11px] text-[var(--ks-text-muted)]">
-                      {t(uiLang, "readerTapSentenceHint")}
-                    </p>
-                  </div>
+                  {/* Transient floating size indicator during two-finger pinch */}
+                  {textPinchBadgeVisible && (
+                    <div className="sticky top-2 z-20 flex justify-end pointer-events-none">
+                      <span className="px-2.5 py-1 rounded-full bg-slate-900/80 text-white text-[11px] font-mono-tabular font-semibold shadow-md">
+                        {computedFontSize}px
+                      </span>
+                    </div>
+                  )}
+                  {currentPage.ocrStatus === "low_quality" &&
+                    !currentPage.userEdited && (
+                      <p className="text-[11px] font-medium text-[var(--ks-warning)] bg-[var(--ks-warning-soft)] border border-[var(--ks-warning)]/35 rounded-lg px-2.5 py-1.5">
+                        {t(uiLang, "ocrLowQualityInlineNotice")}
+                      </p>
+                    )}
                   <div
                     className="flex flex-col"
                     style={{ rowGap: `${paragraphRowGapPx}px` }}
@@ -1098,9 +1076,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                               ? 2.45
                               : 2.18
                           : lineSpacingMode === "compact"
-                            ? 1.6
+                            ? 1.62
                             : lineSpacingMode === "relaxed"
-                              ? 2.05
+                              ? 1.95
                               : 1.78;
 
                       return (
@@ -1110,7 +1088,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                           data-nastaliq-lineblock={isNastaliqLineBlock ? "1" : undefined}
                           className={`${paraFontClass} ${
                             settings.dyslexiaFriendly ? "dyslexia-spacing" : ""
-                          } ${isRtlPara ? "text-right" : "text-left"} isolate flow-root overflow-visible`}
+                          } ${
+                            isRtlPara
+                              ? "text-right"
+                              : "text-left max-w-[66ch] mx-auto w-full"
+                          } isolate flow-root overflow-visible`}
                           style={{
                             fontSize: `${computedFontSize}px`,
                             lineHeight: paraLineHeight,
@@ -1162,10 +1144,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
                                             "var(--ks-highlight-sentence)",
                                           boxShadow:
                                             "0 0 0 1px var(--ks-highlight-sentence-ring)",
+                                          boxDecorationBreak: "clone",
+                                          WebkitBoxDecorationBreak: "clone",
                                         }
                                     : undefined
                                 }
-                                className={`inline ks-sentence-span rounded-lg cursor-pointer transition-colors ${
+                                className={`inline ks-sentence-span rounded-md cursor-pointer transition-colors ${
                                   isNastaliqPara ? "px-1.5 py-0" : "px-1 py-0.5"
                                 } ${savedHlClass}`}
                               >
@@ -1230,100 +1214,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         </div>
       </div>
 
-      {/* Bottom Scrubber + Docked Player Sheet */}
+
+
+      {/* Single Unified Docked Player & Page Bar */}
       {showChrome && (
         <div className="fixed bottom-0 inset-x-0 z-30 pointer-events-none ks-fade-enter">
-          <div className="max-w-2xl mx-auto pointer-events-auto space-y-2 pb-1">
-            {/* Floating page badge/preview when dragging scrubber */}
-            {scrubPage !== null && (() => {
-              const cachedThumb = getCachedPageEntry(book.id, scrubPage, "orig");
-              return (
-                <div className="flex justify-center">
-                  <div className="rounded-2xl bg-[var(--ks-bg-elevated)] border border-[var(--ks-border-strong)] shadow-[var(--ks-shadow-float)] px-3.5 py-2 flex items-center gap-2.5">
-                    {cachedThumb?.objectUrl && (
-                      <img
-                        src={cachedThumb.objectUrl}
-                        alt=""
-                        className="w-8 h-11 object-cover rounded border border-[var(--ks-border)]"
-                      />
-                    )}
-                    <span className="text-xs font-semibold font-mono-tabular">
-                      {t(uiLang, "readerScrubPage", { page: scrubPage })} /{" "}
-                      {book.pages.length}
-                    </span>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Page Scrubber Row (Prev / Slider / Next) */}
-            {book.pages.length > 1 && (
-              <div className="mx-3 px-2 py-1 rounded-2xl ks-chrome border border-[var(--ks-border)] flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={currentPageNumber <= 1}
-                  onClick={() => {
-                    triggerHaptic("light");
-                    goToReaderPage(book.id, currentPageNumber - 1, {
-                      autoPlay: playback.ttsState.isPlaying,
-                    });
-                  }}
-                  aria-label={t(uiLang, "playerPrevPage")}
-                  className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] disabled:opacity-35"
-                >
-                  <ChevronLeft className="w-5 h-5 rtl-flip" />
-                </button>
-
-                <input
-                  type="range"
-                  min={1}
-                  max={book.pages.length}
-                  value={scrubPage ?? currentPageNumber}
-                  onChange={(e) => setScrubPage(Number(e.target.value))}
-                  onMouseUp={() => {
-                    if (scrubPage !== null) {
-                      goToReaderPage(book.id, scrubPage, {
-                        autoPlay: playback.ttsState.isPlaying,
-                      });
-                      setScrubPage(null);
-                    }
-                  }}
-                  onTouchEnd={() => {
-                    if (scrubPage !== null) {
-                      goToReaderPage(book.id, scrubPage, {
-                        autoPlay: playback.ttsState.isPlaying,
-                      });
-                      setScrubPage(null);
-                    }
-                  }}
-                  aria-label={t(uiLang, "readerPageOf", {
-                    current: currentPageNumber,
-                    total: book.pages.length,
-                  })}
-                  className="flex-1 accent-[var(--ks-accent)] h-2 cursor-pointer"
-                />
-
-                <span className="text-[11px] font-mono-tabular text-[var(--ks-text-muted)] px-1 shrink-0">
-                  {scrubPage ?? currentPageNumber}/{book.pages.length}
-                </span>
-
-                <button
-                  type="button"
-                  disabled={currentPageNumber >= book.pages.length}
-                  onClick={() => {
-                    triggerHaptic("light");
-                    goToReaderPage(book.id, currentPageNumber + 1, {
-                      autoPlay: playback.ttsState.isPlaying,
-                    });
-                  }}
-                  aria-label={t(uiLang, "playerNextPage")}
-                  className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] disabled:opacity-35"
-                >
-                  <ChevronRight className="w-5 h-5 rtl-flip" />
-                </button>
-              </div>
-            )}
-
+          <div className="max-w-2xl mx-auto pointer-events-auto pb-1">
             <ReaderPlayerSheet
               book={book}
               pageNumber={currentPageNumber}
@@ -1332,8 +1228,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
           </div>
         </div>
       )}
-
-      {/* Typography Bottom Sheet */}
       <BottomSheet
         isOpen={typographyOpen}
         onClose={() => setTypographyOpen(false)}
@@ -1341,55 +1235,163 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         closeLabel={t(uiLang, "close")}
       >
         <div className="space-y-5">
-          {/* Urdu Script Font */}
-          <div className="space-y-2">
-            <label className="text-xs font-semibold block">
-              {t(uiLang, "urduFontLabel")}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(["nastaliq", "naskh"] as const).map((font) => {
-                const active = settings.urduFont === font;
-                return (
-                  <button
-                    key={font}
-                    type="button"
-                    onClick={() => updateSettings({ urduFont: font })}
-                    className={`min-h-[48px] px-3 rounded-xl border text-sm font-medium ${
-                      active
-                        ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                        : "border-[var(--ks-border)]"
-                    }`}
-                  >
-                    {font === "nastaliq"
-                      ? t(uiLang, "fontNastaliq")
-                      : t(uiLang, "fontNaskh")}
-                  </button>
-                );
-              })}
+          {/* Page Zoom (Original view) — moved out of reader chrome */}
+          {viewMode === "original" && canShowOriginal && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold">Page Zoom</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setOriginalZoom(1);
+                  }}
+                  className="font-mono-tabular font-semibold text-[var(--ks-accent)] inline-flex items-center gap-1"
+                >
+                  <span>{Math.round(originalZoom * 100)}%</span>
+                  {Math.abs(originalZoom - 1) > 0.02 && (
+                    <RotateCcw className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={originalZoom <= 0.51}
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setOriginalZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+                  }}
+                  aria-label={t(uiLang, "readerZoomOut")}
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--ks-border)] flex items-center justify-center disabled:opacity-35"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={3}
+                  step={0.05}
+                  value={originalZoom}
+                  onChange={(e) => setOriginalZoom(Number(e.target.value))}
+                  aria-label="Page Zoom"
+                  className="flex-1 accent-[var(--ks-accent)]"
+                />
+                <button
+                  type="button"
+                  disabled={originalZoom >= 2.99}
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setOriginalZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))));
+                  }}
+                  aria-label={t(uiLang, "readerZoomIn")}
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--ks-border)] flex items-center justify-center disabled:opacity-35"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[11px] text-[var(--ks-text-muted)]">
+                Pinch with two fingers or double-tap any page to zoom.
+              </p>
             </div>
-          </div>
+          )}
 
-          {/* Font Size 14 - 40px */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold">{t(uiLang, "fontSize")}</span>
-              <span className="font-mono-tabular font-semibold text-[var(--ks-accent)]">
-                {computedFontSize}px ({settings.fontScalePct}%)
-              </span>
+          {/* Urdu Script Font — only shown when viewing an Urdu/mixed book */}
+          {(book.primaryLanguage === "ur" || book.primaryLanguage === "mixed") && (
+            <div className="space-y-2">
+              <label className="text-xs font-semibold block">
+                {t(uiLang, "urduFontLabel")}
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {(["nastaliq", "naskh"] as const).map((font) => {
+                  const active = settings.urduFont === font;
+                  return (
+                    <button
+                      key={font}
+                      type="button"
+                      onClick={() => updateSettings({ urduFont: font })}
+                      className={`min-h-[48px] px-3 rounded-xl border text-sm font-medium ${
+                        active
+                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                          : "border-[var(--ks-border)]"
+                      }`}
+                    >
+                      {font === "nastaliq"
+                        ? t(uiLang, "fontNastaliq")
+                        : t(uiLang, "fontNaskh")}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <input
-              type="range"
-              min={14}
-              max={36}
-              step={1}
-              value={settings.fontSize}
-              onChange={(e) =>
-                updateSettings({ fontSize: Number(e.target.value) })
-              }
-              aria-label={t(uiLang, "fontSize")}
-              className="w-full accent-[var(--ks-accent)]"
-            />
-          </div>
+          )}
+
+          {/* Font Size 14 - 38px (Text view) */}
+          {viewMode === "text" && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold">{t(uiLang, "fontSize")}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    updateSettings({ fontSize: 20 });
+                  }}
+                  className="font-mono-tabular font-semibold text-[var(--ks-accent)] inline-flex items-center gap-1"
+                >
+                  <span>{computedFontSize}px</span>
+                  {(settings.fontSize || 20) !== 20 && (
+                    <RotateCcw className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={(settings.fontSize || 20) <= 14}
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    updateSettings({
+                      fontSize: Math.max(14, (settings.fontSize || 20) - 2),
+                    });
+                  }}
+                  aria-label={t(uiLang, "readerZoomOut")}
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--ks-border)] flex items-center justify-center disabled:opacity-35"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <input
+                  type="range"
+                  min={14}
+                  max={38}
+                  step={1}
+                  value={settings.fontSize}
+                  onChange={(e) =>
+                    updateSettings({ fontSize: Number(e.target.value) })
+                  }
+                  aria-label={t(uiLang, "fontSize")}
+                  className="flex-1 accent-[var(--ks-accent)]"
+                />
+                <button
+                  type="button"
+                  disabled={(settings.fontSize || 20) >= 38}
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    updateSettings({
+                      fontSize: Math.min(38, (settings.fontSize || 20) + 2),
+                    });
+                  }}
+                  aria-label={t(uiLang, "readerZoomIn")}
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--ks-border)] flex items-center justify-center disabled:opacity-35"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[11px] text-[var(--ks-text-muted)]">
+                Pinch with two fingers to resize text anytime.
+              </p>
+            </div>
+          )}
 
           {/* Line Spacing */}
           <div className="space-y-2">
@@ -1541,20 +1543,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             type="button"
             onClick={() => {
               setMoreMenuOpen(false);
-              pushSubScreen({ type: "ocrManager", bookId: book.id });
-            }}
-            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
-          >
-            <ScanText className="w-5 h-5 text-[var(--ks-accent)]" />
-            <span className="text-sm font-medium">
-              {t(uiLang, "readerOcrManager")}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setMoreMenuOpen(false);
               setEditPageText(currentPage.text || "");
               setEditPageOpen(true);
             }}
@@ -1566,52 +1554,21 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMoreMenuOpen(false);
-              void retryPageOcr(book.id, currentPageNumber);
-            }}
-            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
-          >
-            <RefreshCw className="w-5 h-5 text-[var(--ks-accent)]" />
-            <span className="text-sm font-medium">
-              {t(uiLang, "readerRetryOcr")}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setMoreMenuOpen(false);
-              setOcrDebugOpen(true);
-            }}
-            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
-          >
-            <Bug className="w-5 h-5 text-[var(--ks-accent)]" />
-            <span className="text-sm font-medium">
-              {t(uiLang, "ocrDebugTitle")}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setMoreMenuOpen(false);
-              if (exportPageAsTxt(book, currentPageNumber)) {
-                showToast(
-                  t(uiLang, "pageTextExported", { page: currentPageNumber }),
-                  "success"
-                );
-              }
-            }}
-            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
-          >
-            <FileText className="w-5 h-5 text-[var(--ks-accent)]" />
-            <span className="text-sm font-medium">
-              {t(uiLang, "readerExportPageTxt")}
-            </span>
-          </button>
+          {(canShowOriginal || currentPage.isScanned) && (
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                void retryPageOcr(book.id, currentPageNumber);
+              }}
+              className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start"
+            >
+              <RefreshCw className="w-5 h-5 text-[var(--ks-accent)]" />
+              <span className="text-sm font-medium">
+                {t(uiLang, "readerRetryOcr")}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1625,6 +1582,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             <Download className="w-5 h-5 text-[var(--ks-accent)]" />
             <span className="text-sm font-medium">
               {t(uiLang, "readerExportBookTxt")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setActiveTab("settings");
+            }}
+            className="w-full min-h-[52px] px-3 rounded-xl flex items-center gap-3 hover:bg-[var(--ks-bg-subtle)] text-start border-t border-[var(--ks-border)] pt-2"
+          >
+            <Settings className="w-5 h-5 text-[var(--ks-accent)]" />
+            <span className="text-sm font-medium">
+              {t(uiLang, "settingsTitle")}
             </span>
           </button>
         </div>
@@ -1845,174 +1816,6 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
             {t(uiLang, "save")}
           </button>
         </div>
-      </BottomSheet>
-
-      {/* Per-Page OCR Debug Drawer */}
-      <BottomSheet
-        isOpen={ocrDebugOpen}
-        onClose={() => setOcrDebugOpen(false)}
-        title={`${t(uiLang, "ocrDebugTitle")} · p.${currentPageNumber}`}
-        closeLabel={t(uiLang, "close")}
-      >
-        {!currentPage.ocrDiagnostics ? (
-          <p className="text-xs text-[var(--ks-text-muted)] py-4">
-            {t(uiLang, "ocrDebugNoData")}
-          </p>
-        ) : (
-          (() => {
-            const diag = currentPage.ocrDiagnostics!;
-            const covPct =
-              diag.coverageRatio !== undefined
-                ? `${Math.round(diag.coverageRatio * 100)}% (${diag.recognizedLines ?? 0}/${diag.expectedLineBands ?? 0})`
-                : "—";
-            return (
-              <div className="space-y-3 text-xs pb-2">
-                <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-3">
-                  <div>
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugEngine")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      {diag.chosenEngine}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugModel")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      {diag.chosenModel}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugLanguage")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      {diag.chosenLanguage || "auto"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugConfidence")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      {Math.round(diag.meanConfidence <= 1 ? diag.meanConfidence * 100 : diag.meanConfidence)}% ({t(uiLang, "ocrDebugScore")}: {diag.qualityScore})
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugCoverage")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      {covPct}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugElapsed")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      {diag.elapsedMs ? `${diag.elapsedMs} ms` : "—"}
-                      {diag.workerSlots ? ` · ${diag.workerSlots}w` : ""}
-                    </span>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugSettings")}:{" "}
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      PSM {diag.psm || "auto"} · {diag.enhanceMode || "natural"} ·{" "}
-                      {diag.pageWidthPx || "?"}×{diag.pageHeightPx || "?"}
-                    </span>
-                  </div>
-                  {(diag.layoutMode ||
-                    diag.footnoteDetected ||
-                    (diag.arabicRegionCount ?? 0) > 0 ||
-                    (diag.postCorrectionsApplied ?? 0) > 0) && (
-                    <div className="col-span-2">
-                      <span className="text-[var(--ks-text-muted)]">
-                        {t(uiLang, "ocrDebugLayout")}:{" "}
-                      </span>
-                      <span className="font-mono-tabular font-semibold">
-                        {diag.layoutMode === "two_column"
-                          ? t(uiLang, "ocrLayoutTwoColumn")
-                          : diag.layoutMode === "mixed_script_regions"
-                            ? t(uiLang, "ocrLayoutMixedRegions")
-                            : t(uiLang, "ocrLayoutSingleColumn")}
-                        {diag.arabicRegionCount
-                          ? ` · ${diag.arabicRegionCount} Arabic`
-                          : ""}
-                        {diag.footnoteDetected ? " · Footnote" : ""}
-                        {diag.postCorrectionsApplied
-                          ? ` · ${diag.postCorrectionsApplied} fixes`
-                          : ""}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {lowConfidenceWordSet.size > 0 && (
-                  <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                    {t(uiLang, "ocrDebugRetainedLowConf")} ({lowConfidenceWordSet.size})
-                  </p>
-                )}
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
-                    {t(uiLang, "ocrDebugDropped")} ({(diag.droppedOrFlaggedItems || []).length})
-                  </div>
-                  {(diag.droppedOrFlaggedItems || []).length === 0 ? (
-                    <p className="text-[11px] text-[var(--ks-text-muted)]">
-                      None
-                    </p>
-                  ) : (
-                    <div className="max-h-32 overflow-y-auto space-y-1 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-2">
-                      {(diag.droppedOrFlaggedItems || []).map((item, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-start justify-between gap-2 text-[11px]"
-                        >
-                          <span dir="auto" className="font-medium break-words">
-                            [{item.stage}] {item.text}
-                          </span>
-                          <span className="shrink-0 font-mono-tabular text-[var(--ks-text-muted)]">
-                            {item.retained ? "kept" : "dropped"} · {item.reason}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugRawText")}
-                    </div>
-                    <pre
-                      dir="auto"
-                      className="max-h-36 overflow-y-auto rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg)] p-2 text-[11px] whitespace-pre-wrap break-words font-sans"
-                    >
-                      {diag.rawOcrText || "—"}
-                    </pre>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-bold text-[var(--ks-text-muted)]">
-                      {t(uiLang, "ocrDebugFinalText")}
-                    </div>
-                    <pre
-                      dir="auto"
-                      className="max-h-36 overflow-y-auto rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg)] p-2 text-[11px] whitespace-pre-wrap break-words font-sans"
-                    >
-                      {diag.finalText || currentPage.text || "—"}
-                    </pre>
-                  </div>
-                </div>
-              </div>
-            );
-          })()
-        )}
       </BottomSheet>
 
       <ImageCropModal

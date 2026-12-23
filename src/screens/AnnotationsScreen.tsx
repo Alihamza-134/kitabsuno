@@ -41,7 +41,7 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
 
   const handleExportTxt = async () => {
     const lines: string[] = [
-      `KitabSuno Notes & Highlights Export`,
+      `VoxBook Notes & Highlights Export`,
       `Exported: ${new Date().toISOString().slice(0, 10)}`,
       "----------------------------------------",
       "",
@@ -111,7 +111,7 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
 
     const content = hasItems
       ? `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trim()}\n`
-      : "KitabSuno Notes Export (Empty)\n";
+      : "VoxBook Notes Export (Empty)\n";
     const blob = new Blob(["\uFEFF", content], {
       type: "text/plain;charset=utf-8",
     });
@@ -148,15 +148,15 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
   });
 
   return (
-    <div className="min-h-dvh pb-36 pt-safe">
-      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] px-3 py-2 space-y-2">
+    <div className="min-h-dvh pb-36">
+      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] pt-safe px-3 py-2 space-y-2">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => popSubScreen()}
               aria-label={t(uiLang, "back")}
-              className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)]"
+              className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)]"
             >
               <ArrowLeft className="w-5 h-5 rtl-flip" />
             </button>

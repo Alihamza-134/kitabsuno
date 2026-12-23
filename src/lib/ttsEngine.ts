@@ -377,6 +377,22 @@ export function pickVoiceForLanguage(
     );
     if (arSa) return arSa;
   }
+  if (lang === "en") {
+    const scoreEnglishVoice = (v: UnifiedVoiceOption): number => {
+      const name = v.name.toLowerCase();
+      const normLang = v.lang.toLowerCase().replace("_", "-");
+      let score = 0;
+      if (/(natural|neural|enhanced|premium|studio|wavenet|siri)/i.test(name)) score += 60;
+      if (/(samantha|daniel|karen|moira|aria|jenny|guy|allison|ava|nicky|google us english|google uk english)/i.test(name)) score += 35;
+      if (/(zarvox|trinoids|boing|bubbles|bells|cellos|whisper|bad news|good news|jester|albert|organ|superstar|wobble|bahh|deranged|hysterical|pipe)/i.test(name)) score -= 80;
+      if (normLang === "en-us" || normLang === "en-gb") score += 15;
+      if (v.isLocal) score += 12;
+      if (typeof v.quality === "number") score += Math.min(20, Math.round(v.quality / 25));
+      return score;
+    };
+    const ranked = [...pool].sort((a, b) => scoreEnglishVoice(b) - scoreEnglishVoice(a));
+    return ranked[0];
+  }
   return pool.find((v) => v.isLocal) || pool[0];
 }
 

@@ -1,12 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Eye,
   Link2,
   Loader2,
   RefreshCw,
   RotateCcw,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import type {
   BookSourceType,
@@ -35,6 +32,11 @@ import {
   putMemoryPageImageBlob,
   viewerProfiler,
 } from "../lib/pageImageCache";
+import {
+  inspectPdfTextLayerCorruption,
+  isCorruptedPdfTextItem,
+  type PdfTextItemForCorruptionCheck,
+} from "../lib/textProcessor";
 
 export interface OriginalPageViewerProps {
   bookId: string;
@@ -54,9 +56,27 @@ export interface OriginalPageViewerProps {
   onToggleMaskDebug?: () => void;
   activeSentenceText?: string;
   activeWordText?: string;
+  onCorruptedTextLayer?: (pageNumber: number) => void;
+  zoom?: number;
+  onZoomChange?: (nextZoom: number) => void;
 }
 
 type TextBox = HighlightTextBox;
+
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
+const ZOOM_STEP = 0.25;
+const DOUBLE_TAP_ZOOM = 1.75;
+
+function clampZoom(val: number): number {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(val.toFixed(2))));
+}
+
+function getQualityTier(zoomVal: number): number {
+  if (zoomVal > 2.0) return 2.5;
+  if (zoomVal > 1.35) return 1.8;
+  return 1.25;
+}
 
 async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
   if (typeof canvas.toBlob !== "function") return null;
@@ -80,9 +100,11 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
   ocrWordBoxes,
   maskedBands,
   showMaskDebugOverlay,
-  onToggleMaskDebug,
   activeSentenceText,
   activeWordText,
+  onCorruptedTextLayer,
+  zoom: controlledZoom,
+  onZoomChange,
 }) => {
   viewerProfiler.recordOriginalRender();
 
@@ -99,27 +121,127 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
   const paintedPageKeyRef = useRef<string>("");
   const lastImageSrcRef = useRef<string | null>(null);
   const renderSeqRef = useRef(0);
+  const onCorruptedTextLayerRef = useRef(onCorruptedTextLayer);
+  const reportedCorruptPagesRef = useRef<Set<string>>(new Set());
+  const textBoxesLoadedKeyRef = useRef<string>("");
 
-  const [zoom, setZoom] = useState(1);
+  // Zoom gesture refs (for focal-point scroll preservation)
+  const pendingAnchorRef = useRef<{
+    rx: number;
+    ry: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    rx: number;
+    ry: number;
+    midOffsetX: number;
+    midOffsetY: number;
+  } | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const gestureStartZoomRef = useRef<number | null>(null);
+  const zoomPillTimerRef = useRef<number | null>(null);
+  const controlledZoomRef = useRef(controlledZoom);
+  controlledZoomRef.current = controlledZoom;
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+
+  useEffect(() => {
+    onCorruptedTextLayerRef.current = onCorruptedTextLayer;
+  }, [onCorruptedTextLayer]);
+
+  const [internalZoom, setInternalZoom] = useState(1);
+  const [zoomPillVisible, setZoomPillVisible] = useState(false);
+  const zoom = controlledZoom !== undefined ? clampZoom(controlledZoom) : internalZoom;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const setZoomRef = useRef<(next: number, clientX?: number, clientY?: number) => void>(
+    () => {}
+  );
+  const flashZoomPillRef = useRef<() => void>(() => {});
+
+  const flashZoomPill = () => {
+    setZoomPillVisible(true);
+    if (zoomPillTimerRef.current) window.clearTimeout(zoomPillTimerRef.current);
+    zoomPillTimerRef.current = window.setTimeout(() => {
+      setZoomPillVisible(false);
+    }, 1400);
+  };
+  flashZoomPillRef.current = flashZoomPill;
+
+  useEffect(() => {
+    return () => {
+      if (zoomPillTimerRef.current) window.clearTimeout(zoomPillTimerRef.current);
+    };
+  }, []);
+
+  const [debouncedTier, setDebouncedTier] = useState(() => getQualityTier(zoom));
   const [containerWidth, setContainerWidth] = useState(0);
+  const [pageAspect, setPageAspect] = useState(1.414);
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
   const [isRendering, setIsRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [textBoxes, setTextBoxes] = useState<TextBox[]>([]);
 
-  // Observe container resize so PDF sheet re-fits smoothly on rotation or split-view toggle
+  const applyZoom = (nextRaw: number, clientX?: number, clientY?: number) => {
+    const next = clampZoom(nextRaw);
+    const curr = zoomRef.current;
+    const el = containerRef.current;
+    if (el && next !== curr) {
+      const rect = el.getBoundingClientRect();
+      const offsetX = clientX !== undefined ? clientX - rect.left : el.clientWidth / 2;
+      const offsetY = clientY !== undefined ? clientY - rect.top : el.clientHeight / 2;
+      const contentW = Math.max(1, el.scrollWidth);
+      const contentH = Math.max(1, el.scrollHeight);
+      pendingAnchorRef.current = {
+        rx: (el.scrollLeft + offsetX) / contentW,
+        ry: (el.scrollTop + offsetY) / contentH,
+        offsetX,
+        offsetY,
+      };
+      flashZoomPill();
+    }
+    if (controlledZoomRef.current === undefined) {
+      setInternalZoom(next);
+    }
+    onZoomChangeRef.current?.(next);
+  };
+  setZoomRef.current = applyZoom;
+
+  // Debounce resolution tier upgrades so zooming scales instantly at 60fps with no flash
+  useEffect(() => {
+    const targetTier = getQualityTier(zoom);
+    if (targetTier <= debouncedTier) return;
+    const id = window.setTimeout(() => {
+      setDebouncedTier((prev) => (targetTier > prev ? targetTier : prev));
+    }, 220);
+    return () => window.clearTimeout(id);
+  }, [zoom, debouncedTier]);
+
+  // Reset quality tier when switching page/book
+  useEffect(() => {
+    setDebouncedTier(getQualityTier(zoomRef.current));
+  }, [bookId, pageNumber]);
+
+  // Measure container width smoothly on mount and resize
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
+    const initialW = Math.round(el.clientWidth || 0);
+    if (initialW > 0) setContainerWidth(initialW);
+    if (typeof ResizeObserver === "undefined") return;
     let timer: number | null = null;
     const ro = new ResizeObserver((entries) => {
       const w = Math.round(entries[0]?.contentRect.width || 0);
       if (w > 0) {
         if (timer !== null) window.clearTimeout(timer);
         timer = window.setTimeout(() => {
-          setContainerWidth((prev) => (Math.abs(prev - w) > 16 ? w : prev));
-        }, 160);
+          setContainerWidth((prev) => (Math.abs(prev - w) > 8 ? w : prev));
+        }, 120);
       }
     });
     ro.observe(el);
@@ -128,6 +250,169 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
       if (timer !== null) window.clearTimeout(timer);
     };
   }, []);
+
+  const availableWidth = Math.max(
+    260,
+    (containerWidth || containerRef.current?.clientWidth || 640) - 2
+  );
+  const displayW = Math.round(availableWidth * zoom);
+  const displayH = Math.round(displayW * pageAspect);
+
+  // Restore scroll focal point immediately after zoom changes
+  useEffect(() => {
+    const el = containerRef.current;
+    const anchor = pendingAnchorRef.current;
+    if (!el || !anchor) return;
+    pendingAnchorRef.current = null;
+    const raf = window.requestAnimationFrame(() => {
+      const nextLeft = anchor.rx * el.scrollWidth - anchor.offsetX;
+      const nextTop = anchor.ry * el.scrollHeight - anchor.offsetY;
+      el.scrollLeft = Math.max(0, nextLeft);
+      el.scrollTop = Math.max(0, nextTop);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [zoom, displayW, displayH]);
+
+  // Native non-passive pinch-to-zoom, iOS gesture fallback, and Ctrl/Meta+wheel zoom listeners
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const restoreTouchAction = () => {
+      el.style.touchAction = "pan-x pan-y";
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setZoomRef.current(zoomRef.current * factor, e.clientX, e.clientY);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        e.stopPropagation();
+        el.style.touchAction = "none";
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        const rect = el.getBoundingClientRect();
+        const midOffsetX = midX - rect.left;
+        const midOffsetY = midY - rect.top;
+        pinchStateRef.current = {
+          startDist: Math.max(12, dist),
+          startZoom: zoomRef.current,
+          rx: (el.scrollLeft + midOffsetX) / Math.max(1, el.scrollWidth),
+          ry: (el.scrollTop + midOffsetY) / Math.max(1, el.scrollHeight),
+          midOffsetX,
+          midOffsetY,
+        };
+        lastTapRef.current = null;
+        flashZoomPillRef.current();
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const state = pinchStateRef.current;
+      if (e.touches.length === 2 && state) {
+        e.preventDefault();
+        e.stopPropagation();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        const nextZoom = clampZoom(state.startZoom * (dist / state.startDist));
+        const rect = el.getBoundingClientRect();
+        const midOffsetX = (t0.clientX + t1.clientX) / 2 - rect.left;
+        const midOffsetY = (t0.clientY + t1.clientY) / 2 - rect.top;
+        pendingAnchorRef.current = {
+          rx: state.rx,
+          ry: state.ry,
+          offsetX: midOffsetX,
+          offsetY: midOffsetY,
+        };
+        flashZoomPillRef.current();
+        if (controlledZoomRef.current === undefined) {
+          setInternalZoom(nextZoom);
+        }
+        onZoomChangeRef.current?.(nextZoom);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (pinchStateRef.current && e.touches.length < 2) {
+        pinchStateRef.current = null;
+        restoreTouchAction();
+        return;
+      }
+      if (e.changedTouches.length === 1 && e.touches.length === 0) {
+        restoreTouchAction();
+        const touch = e.changedTouches[0];
+        const now = Date.now();
+        const prev = lastTapRef.current;
+        if (
+          prev &&
+          now - prev.time < 280 &&
+          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 28
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          lastTapRef.current = null;
+          const target = zoomRef.current > 1.15 ? 1 : DOUBLE_TAP_ZOOM;
+          setZoomRef.current(target, touch.clientX, touch.clientY);
+        } else {
+          lastTapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
+        }
+      }
+    };
+
+    // iOS Safari gesture events fallback
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureStartZoomRef.current = zoomRef.current;
+      el.style.touchAction = "none";
+    };
+    const onGestureChange = (e: Event) => {
+      const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
+      if (gestureStartZoomRef.current === null || typeof ge.scale !== "number") return;
+      e.preventDefault();
+      setZoomRef.current(gestureStartZoomRef.current * ge.scale, ge.clientX, ge.clientY);
+    };
+    const onGestureEnd = () => {
+      gestureStartZoomRef.current = null;
+      restoreTouchAction();
+    };
+
+    restoreTouchAction();
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("touchstart", onTouchStart, { passive: false });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: false });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    el.addEventListener("gesturestart", onGestureStart, { passive: false });
+    el.addEventListener("gesturechange", onGestureChange, { passive: false });
+    el.addEventListener("gestureend", onGestureEnd);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+      el.removeEventListener("gestureend", onGestureEnd);
+    };
+  }, []);
+
+  const handleDesktopDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.stopPropagation();
+    const target = zoomRef.current > 1.15 ? 1 : DOUBLE_TAP_ZOOM;
+    applyZoom(target, e.clientX, e.clientY);
+  };
 
   // Cleanup PDF doc when book changes or unmounts
   useEffect(() => {
@@ -186,7 +471,7 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
     };
   }, [bookId, pageNumber, sourceType, retryNonce]);
 
-  // PDF books: progressive canvas paint backed by ObjectURL LRU cache so page re-visits & OCR updates never flash
+  // PDF books: render backing bitmap per discrete quality tier (NOT per raw zoom click!)
   useEffect(() => {
     if (sourceType === "image") return;
     const hasExternalSource = Boolean(
@@ -196,7 +481,7 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
       sourceType === "pdf" || Boolean(hasFolderOriginal) || hasExternalSource;
     if (!hasAnySource) return;
 
-    const scaleBucket = String(Math.round(zoom * 100));
+    const scaleBucket = `tier_${Math.round(debouncedTier * 100)}`;
     const pageIdentity = `${bookId}:${pageNumber}:${scaleBucket}`;
     const alreadyPaintedSamePage =
       paintedPageKeyRef.current.startsWith(`${bookId}:${pageNumber}:`);
@@ -219,14 +504,10 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
               resolve(false);
               return;
             }
-            const measuredWidth = containerWidth || container.clientWidth || 640;
-            const displayW = Math.round(Math.max(280, measuredWidth - 2) * zoom);
-            const aspect =
-              img.naturalHeight / Math.max(1, img.naturalWidth);
+            const aspect = img.naturalHeight / Math.max(1, img.naturalWidth);
+            setPageAspect(aspect);
             canvas.width = img.naturalWidth;
             canvas.height = img.naturalHeight;
-            canvas.style.width = `${displayW}px`;
-            canvas.style.height = `${Math.round(displayW * aspect)}px`;
             const ctx = canvas.getContext("2d", { alpha: false });
             if (ctx) {
               ctx.fillStyle = "#FFFFFF";
@@ -243,8 +524,8 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
         });
 
         if (painted && !cancelled && mySeq === renderSeqRef.current) {
-          // Ensure text overlay boxes exist if native PDF
-          if (!isScanned) {
+          const tbKey = `${bookId}:${pageNumber}`;
+          if (!isScanned && textBoxesLoadedKeyRef.current !== tbKey) {
             try {
               if (
                 !managedPdfRef.current ||
@@ -274,32 +555,46 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
                 const p = await pdf.getPage(pageNumber);
                 try {
                   const baseVp = p.getViewport({ scale: 1.0 });
-                  const measuredW = containerWidth || container.clientWidth || 640;
-                  const cssScale =
-                    (Math.max(280, measuredW - 2) / Math.max(1, baseVp.width)) * zoom;
-                  const displayVp = p.getViewport({ scale: cssScale });
+                  const displayVp = p.getViewport({ scale: 1.0 });
                   const textContent = await p.getTextContent();
+                  const rawItems = textContent.items as Array<
+                    PdfTextItemForCorruptionCheck & {
+                      transform?: number[];
+                      width?: number;
+                      height?: number;
+                    }
+                  >;
+                  const corruption = inspectPdfTextLayerCorruption(rawItems);
+                  if (corruption.isCorrupted) {
+                    const key = `${bookId}:${pageNumber}`;
+                    if (!reportedCorruptPagesRef.current.has(key)) {
+                      reportedCorruptPagesRef.current.add(key);
+                      onCorruptedTextLayerRef.current?.(pageNumber);
+                    }
+                  }
                   const boxes: TextBox[] = [];
-                  for (const item of textContent.items) {
-                    if (!("str" in item) || !item.str.trim()) continue;
+                  for (const item of rawItems) {
+                    if (!item?.str || !item.str.trim() || !item.transform) continue;
+                    if (isCorruptedPdfTextItem(item, corruption)) continue;
                     const tx = pdfjsLib.Util.transform(
                       displayVp.transform,
                       item.transform
                     );
                     const fontHeight =
-                      Math.hypot(tx[2], tx[3]) || item.height * cssScale || 12;
-                    const itemWidth = Math.max(6, (item.width || 10) * cssScale);
+                      Math.hypot(tx[2], tx[3]) || (item.height || 0) || 12;
+                    const itemWidth = Math.max(6, item.width || 10);
                     const left = tx[4];
                     const top = tx[5] - fontHeight * 0.85;
                     boxes.push({
                       str: item.str.trim(),
-                      leftPct: (left / displayVp.width) * 100,
-                      topPct: (top / displayVp.height) * 100,
-                      widthPct: (itemWidth / displayVp.width) * 100,
-                      heightPct: ((fontHeight * 1.15) / displayVp.height) * 100,
+                      leftPct: (left / Math.max(1, baseVp.width)) * 100,
+                      topPct: (top / Math.max(1, baseVp.height)) * 100,
+                      widthPct: (itemWidth / Math.max(1, baseVp.width)) * 100,
+                      heightPct: ((fontHeight * 1.15) / Math.max(1, baseVp.height)) * 100,
                     });
                   }
                   if (!cancelled && mySeq === renderSeqRef.current) {
+                    textBoxesLoadedKeyRef.current = tbKey;
                     setTextBoxes(boxes);
                   }
                 } finally {
@@ -389,15 +684,17 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
         if (!targetCanvas || !targetContainer) return;
 
         const baseViewport = page.getViewport({ scale: 1.0 });
-        const measuredWidth =
-          containerWidth || targetContainer.clientWidth || 640;
-        const availableWidth = Math.max(280, measuredWidth - 2);
-        const cssScale =
-          (availableWidth / Math.max(1, baseViewport.width)) * zoom;
-        const displayViewport = page.getViewport({ scale: cssScale });
+        const aspect = baseViewport.height / Math.max(1, baseViewport.width);
+        setPageAspect(aspect);
+
+        const measuredWidth = Math.max(
+          260,
+          (containerWidth || targetContainer.clientWidth || 640) - 2
+        );
+        const fitScale = measuredWidth / Math.max(1, baseViewport.width);
 
         // Stage 1: Fast low-res immediate paint when changing pages
-        const fastScale = Math.min(cssScale, 0.55);
+        const fastScale = Math.min(fitScale, 0.55);
         if (!alreadyPaintedSamePage) {
           const fastViewport = page.getViewport({ scale: fastScale });
           stage1Canvas = document.createElement("canvas");
@@ -422,8 +719,6 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
 
             targetCanvas.width = stage1Canvas.width;
             targetCanvas.height = stage1Canvas.height;
-            targetCanvas.style.width = `${Math.round(displayViewport.width)}px`;
-            targetCanvas.style.height = `${Math.round(displayViewport.height)}px`;
             const vCtx1 = targetCanvas.getContext("2d", { alpha: false });
             if (vCtx1) {
               vCtx1.fillStyle = "#FFFFFF";
@@ -438,11 +733,11 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
           stage1Canvas.height = 0;
         }
 
-        // Stage 2: Crisp DPR upgrade in background
+        // Stage 2: Crisp DPR upgrade tied to discrete quality tier
         const desiredDpr = Math.min(2.0, window.devicePixelRatio || 1.5);
-        const maxSide = 2200;
-        const maxArea = 4_200_000;
-        let effectiveScale = cssScale * desiredDpr;
+        const maxSide = 2600;
+        const maxArea = 5_800_000;
+        let effectiveScale = fitScale * debouncedTier * desiredDpr;
         const rawW = baseViewport.width * effectiveScale;
         const rawH = baseViewport.height * effectiveScale;
         if (Math.max(rawW, rawH) > maxSide) {
@@ -492,8 +787,6 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
 
             targetCanvas.width = offscreen.width;
             targetCanvas.height = offscreen.height;
-            targetCanvas.style.width = `${Math.round(displayViewport.width)}px`;
-            targetCanvas.style.height = `${Math.round(displayViewport.height)}px`;
 
             const visibleCtx = targetCanvas.getContext("2d", { alpha: false });
             if (visibleCtx) {
@@ -515,22 +808,38 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
           }
         }
 
-        // Collect text boxes for live highlight overlays on native text PDFs
+        // Collect text boxes (in normalized percentages, zoom-independent!)
         if (!isScanned && !cancelled && mySeq === renderSeqRef.current) {
           const textContent = await page.getTextContent();
+          const rawItems = textContent.items as Array<
+            PdfTextItemForCorruptionCheck & {
+              transform?: number[];
+              width?: number;
+              height?: number;
+            }
+          >;
+          const corruption = inspectPdfTextLayerCorruption(rawItems);
+          if (corruption.isCorrupted) {
+            const key = `${bookId}:${pageNumber}`;
+            if (!reportedCorruptPagesRef.current.has(key)) {
+              reportedCorruptPagesRef.current.add(key);
+              onCorruptedTextLayerRef.current?.(pageNumber);
+            }
+          }
           const boxes: TextBox[] = [];
-          const vpWidth = displayViewport.width;
-          const vpHeight = displayViewport.height;
+          const vpWidth = Math.max(1, baseViewport.width);
+          const vpHeight = Math.max(1, baseViewport.height);
 
-          for (const item of textContent.items) {
-            if (!("str" in item) || !item.str.trim()) continue;
+          for (const item of rawItems) {
+            if (!item?.str || !item.str.trim() || !item.transform) continue;
+            if (isCorruptedPdfTextItem(item, corruption)) continue;
             const tx = pdfjsLib.Util.transform(
-              displayViewport.transform,
+              baseViewport.transform,
               item.transform
             );
             const fontHeight =
-              Math.hypot(tx[2], tx[3]) || item.height * cssScale || 12;
-            const itemWidth = Math.max(6, (item.width || 10) * cssScale);
+              Math.hypot(tx[2], tx[3]) || (item.height || 0) || 12;
+            const itemWidth = Math.max(6, item.width || 10);
             const left = tx[4];
             const top = tx[5] - fontHeight * 0.85;
 
@@ -543,6 +852,7 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
             });
           }
           if (!cancelled && mySeq === renderSeqRef.current) {
+            textBoxesLoadedKeyRef.current = `${bookId}:${pageNumber}`;
             setTextBoxes(boxes);
           }
         }
@@ -585,7 +895,6 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
         // Ignore
       }
     };
-    // Deliberately exclude isScanned/ocrWordBoxes/book object so background OCR never flashes preview
   }, [
     bookId,
     bookTitle,
@@ -597,10 +906,11 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
     sourceVersion,
     originalExt,
     pageNumber,
-    zoom,
+    debouncedTier,
     containerWidth,
     retryNonce,
     logImportError,
+    isScanned,
   ]);
 
   // Unified live highlight overlay: works on native text PDFs (textBoxes) AND scanned pages (ocrWordBoxes)
@@ -651,78 +961,29 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
     }
   };
 
-  const hasMaskBands = Boolean(maskedBands && maskedBands.length > 0);
+  const showZoomBadge = zoomPillVisible || Math.abs(zoom - 1) > 0.02;
 
   return (
-    <div className="space-y-2">
-      {/* Compact Sheet Control Strip */}
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#141922]">
-        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-          <span className="font-semibold text-slate-900 dark:text-slate-100 font-mono-tabular">
-            Page {pageNumber}
-          </span>
-          {isScanned && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>Scanned Sheet</span>
-            </>
-          )}
-          {hasMaskBands && onToggleMaskDebug && (
-            <button
-              type="button"
-              onClick={onToggleMaskDebug}
-              className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors ${
-                showMaskDebugOverlay
-                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50"
-                  : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-              }`}
-            >
-              <Eye className="w-3 h-3" />
-              <span>{t(uiLang, "ocrMaskOverlayShort")}</span>
-            </button>
-          )}
-        </div>
+    <div className="relative">
+      {/* Subtle floating zoom badge — only visible when zoomed or pinching */}
+      {showZoomBadge && (
+        <button
+          type="button"
+          onClick={() => applyZoom(1)}
+          aria-label={t(uiLang, "readerZoomReset")}
+          title={t(uiLang, "readerZoomReset")}
+          className="absolute top-2.5 end-2.5 z-20 min-h-[34px] px-2.5 rounded-full bg-slate-900/80 text-white backdrop-blur-xs shadow-md text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1.5 transition-opacity hover:bg-slate-900"
+        >
+          <span>{Math.round(zoom * 100)}%</span>
+          {Math.abs(zoom - 1) > 0.02 && <RotateCcw className="w-3 h-3 opacity-80" />}
+        </button>
+      )}
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))
-            }
-            aria-label="Zoom out"
-            title="Zoom out"
-            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom(1)}
-            aria-label="Fit width (100%)"
-            title="Fit width (100%)"
-            className="min-h-[34px] px-2.5 rounded-md text-xs font-mono-tabular text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <span>{Math.round(zoom * 100)}%</span>
-            {zoom !== 1 && <RotateCcw className="w-3 h-3 opacity-60" />}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))
-            }
-            aria-label="Zoom in"
-            title="Zoom in"
-            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Authentic Paper Sheet Frame */}
+      {/* Authentic Paper Sheet Frame — Unclipped 2D Scrollable Viewport */}
       <div
         ref={containerRef}
-        className="desk-scroll relative w-full min-h-[280px] overflow-x-auto rounded-md border border-slate-300/90 dark:border-slate-700/80 bg-white shadow-[0_2px_16px_rgba(15,23,42,0.09)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)]"
+        onDoubleClick={handleDesktopDoubleClick}
+        className="desk-scroll relative w-full min-h-[280px] max-h-[calc(100dvh-150px)] overflow-auto overscroll-contain rounded-lg border border-slate-300/90 dark:border-slate-700/80 bg-white shadow-[0_2px_16px_rgba(15,23,42,0.09)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.45)]"
       >
         {isRendering && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/85 backdrop-blur-[1px]">
@@ -769,17 +1030,33 @@ const OriginalPageViewerInner: React.FC<OriginalPageViewerProps> = ({
             </div>
           </div>
         ) : (
-          <div className="relative inline-block min-w-full bg-white">
+          <div
+            style={{
+              width: `${displayW}px`,
+              marginInline: displayW <= availableWidth ? "auto" : "0px",
+            }}
+            className="relative bg-white shrink-0"
+          >
             {sourceType === "image" && imageObjectUrl ? (
               <img
                 src={imageObjectUrl}
                 alt={`Original page ${pageNumber}`}
                 referrerPolicy="no-referrer"
-                style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: "none" }}
-                className="block mx-auto h-auto select-none bg-white"
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    setPageAspect(img.naturalHeight / img.naturalWidth);
+                  }
+                }}
+                style={{ width: `${displayW}px`, height: "auto", maxWidth: "none" }}
+                className="block select-none bg-white"
               />
             ) : (
-              <canvas ref={canvasRef} className="block mx-auto bg-white" />
+              <canvas
+                ref={canvasRef}
+                style={{ width: `${displayW}px`, height: `${displayH}px` }}
+                className="block bg-white"
+              />
             )}
 
             {/* Debug Overlay: Visual Masked Watermark Strips (<= 6% edge strips) */}

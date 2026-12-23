@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Pause,
@@ -11,6 +13,7 @@ import {
 import type { Book, MonolingualCode } from "../types/book";
 import { useAppStore, type SleepTimerMode } from "../store/useAppStore";
 import { useDeviceVoices } from "../hooks/useDeviceVoices";
+import { getCachedPageEntry } from "../lib/pageImageCache";
 import { BottomSheet } from "./BottomSheet";
 import { t } from "../i18n";
 import { triggerHaptic } from "../lib/rtl";
@@ -49,6 +52,7 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
 
   const { voiceStatus } = useDeviceVoices();
   const [expanded, setExpanded] = useState(false);
+  const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -59,6 +63,10 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
 
   void tick;
 
+  const totalPages = book.pages.length;
+  const pageProgressPct =
+    totalPages > 1 ? ((pageNumber - 1) / (totalPages - 1)) * 100 : 100;
+
   const totalSentences = playback.sentences.length;
   const activeIdx = Math.min(
     Math.max(0, playback.ttsState.activeSentenceIdx),
@@ -67,9 +75,9 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
   const isPlaying = playback.ttsState.isPlaying;
   const activeVoiceLang: MonolingualCode =
     playback.ttsState.activeVoiceLanguage ||
-    (book.primaryLanguage === "ar" || book.primaryLanguage === "en"
+    (book.primaryLanguage === "ur" || book.primaryLanguage === "ar"
       ? book.primaryLanguage
-      : "ur");
+      : "en");
 
   const sleepCountdown =
     playback.sleepTimerMode === "15" ||
@@ -86,16 +94,31 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
     updateSettings({ playbackRate: next });
   };
 
+  const commitScrubPage = () => {
+    if (scrubPage !== null) {
+      goToReaderPage(book.id, scrubPage, { autoPlay: isPlaying });
+      setScrubPage(null);
+    }
+  };
+
   if (!visible) return null;
 
   const voiceGroups: Array<{
     code: MonolingualCode;
     label: string;
-    voices: typeof voiceStatus.urVoices;
+    voices: typeof voiceStatus.enVoices;
   }> = [
-    { code: "ur", label: t(uiLang, "langUrdu"), voices: voiceStatus.urVoices },
-    { code: "ar", label: t(uiLang, "langArabic"), voices: voiceStatus.arVoices },
     { code: "en", label: t(uiLang, "langEnglish"), voices: voiceStatus.enVoices },
+    {
+      code: "ur",
+      label: `${t(uiLang, "langUrdu")} (${t(uiLang, "comingSoon")})`,
+      voices: voiceStatus.urVoices,
+    },
+    {
+      code: "ar",
+      label: `${t(uiLang, "langArabic")} (${t(uiLang, "comingSoon")})`,
+      voices: voiceStatus.arVoices,
+    },
   ];
 
   const activeGroup =
@@ -110,80 +133,153 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
     { mode: "endChapter", label: t(uiLang, "sleepEndChapter") },
   ];
 
+  const displayScrubPage = scrubPage ?? pageNumber;
+  const cachedScrubThumb =
+    scrubPage !== null ? getCachedPageEntry(book.id, scrubPage, "orig") : null;
+
   return (
     <>
-      {/* Screen 3.6 — Collapsed Docked Bar */}
-      <div className="px-3 pb-safe">
-        <div className="rounded-2xl ks-chrome border border-[var(--ks-border)] shadow-[var(--ks-shadow-float)] px-2 py-1 flex items-center justify-between gap-1">
-          <button
-            type="button"
-            onClick={cycleQuickSpeed}
-            aria-label={`${t(uiLang, "playerSpeed")} ${settings.playbackRate.toFixed(2)}x`}
-            className="min-w-[52px] min-h-[48px] px-2.5 rounded-xl font-mono-tabular text-xs font-semibold text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
-          >
-            {settings.playbackRate.toFixed(settings.playbackRate % 1 === 0 ? 1 : 2)}x
-          </button>
+      {/* Screen 3.6 — Single Unified Docked Player & Page Bar */}
+      <div className="px-2.5 sm:px-3 pb-safe">
+        <div className="relative overflow-hidden rounded-2xl ks-chrome border border-[var(--ks-border)] shadow-[var(--ks-shadow-float)]">
+          {/* Subtle integrated page progress track */}
+          {totalPages > 1 && (
+            <div
+              className="absolute top-0 inset-x-0 h-[2px] bg-[var(--ks-border)]/70 pointer-events-none"
+              aria-hidden="true"
+            >
+              <div
+                className="h-full bg-[var(--ks-accent)] transition-[width] duration-200 ease-out"
+                style={{ width: `${Math.min(100, Math.max(0, pageProgressPct))}%` }}
+              />
+            </div>
+          )}
 
-          <div className="flex items-center gap-1">
+          <div className="px-1.5 sm:px-2 py-1 flex items-center justify-between gap-0.5 sm:gap-1.5">
+            {/* Speed quick toggle */}
             <button
               type="button"
-              onClick={() => {
-                triggerHaptic("light");
-                prevSentence();
-              }}
-              aria-label={t(uiLang, "playerPrevSentence")}
-              className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
+              onClick={cycleQuickSpeed}
+              aria-label={`${t(uiLang, "playerSpeed")} ${settings.playbackRate.toFixed(2)}x`}
+              className="min-w-[40px] sm:min-w-[48px] min-h-[44px] px-1.5 sm:px-2 rounded-xl font-mono-tabular text-[11px] sm:text-xs font-semibold text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors shrink-0"
             >
-              <SkipBack className="w-5 h-5 rtl-flip" />
+              {settings.playbackRate.toFixed(settings.playbackRate % 1 === 0 ? 1 : 2)}x
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic("medium");
-                togglePlayPause();
-              }}
-              aria-label={
-                isPlaying ? t(uiLang, "playerPause") : t(uiLang, "playerPlay")
-              }
-              className="min-w-[54px] min-h-[48px] rounded-2xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] flex items-center justify-center shadow-xs active:scale-95 transition-transform"
-            >
-              {isPlaying ? (
-                <Pause className="w-5 h-5 fill-current" />
-              ) : (
-                <Play className="w-5 h-5 fill-current ms-0.5" />
+            {/* Playback transport controls */}
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  prevSentence();
+                }}
+                aria-label={t(uiLang, "playerPrevSentence")}
+                className="w-9 h-11 sm:w-10 flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
+              >
+                <SkipBack className="w-[18px] h-[18px] sm:w-5 sm:h-5 rtl-flip" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("medium");
+                  togglePlayPause();
+                }}
+                aria-label={
+                  isPlaying ? t(uiLang, "playerPause") : t(uiLang, "playerPlay")
+                }
+                className="min-w-[46px] sm:min-w-[54px] min-h-[44px] sm:min-h-[46px] rounded-2xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] flex items-center justify-center shadow-xs active:scale-95 transition-transform"
+              >
+                {isPlaying ? (
+                  <Pause className="w-5 h-5 fill-current" />
+                ) : (
+                  <Play className="w-5 h-5 fill-current ms-0.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  nextSentence();
+                }}
+                aria-label={t(uiLang, "playerNextSentence")}
+                className="w-9 h-11 sm:w-10 flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
+              >
+                <SkipForward className="w-[18px] h-[18px] sm:w-5 sm:h-5 rtl-flip" />
+              </button>
+            </div>
+
+            {/* Inline Page Navigation + Expand */}
+            <div className="flex items-center gap-0 sm:gap-0.5 shrink-0">
+              {totalPages > 1 && (
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    disabled={pageNumber <= 1}
+                    onClick={() => {
+                      triggerHaptic("light");
+                      goToReaderPage(book.id, pageNumber - 1, {
+                        autoPlay: isPlaying,
+                      });
+                    }}
+                    aria-label={t(uiLang, "playerPrevPage")}
+                    className="w-7 h-11 sm:w-8 flex items-center justify-center rounded-lg text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] disabled:opacity-30 transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4 rtl-flip" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic("selection");
+                      setExpanded(true);
+                    }}
+                    aria-label={t(uiLang, "readerPageOf", {
+                      current: pageNumber,
+                      total: totalPages,
+                    })}
+                    className="min-h-[44px] px-1 sm:px-1.5 rounded-lg text-[11px] font-mono-tabular font-medium text-[var(--ks-text-secondary)] hover:text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] whitespace-nowrap transition-colors"
+                  >
+                    {pageNumber}/{totalPages}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={pageNumber >= totalPages}
+                    onClick={() => {
+                      triggerHaptic("light");
+                      goToReaderPage(book.id, pageNumber + 1, {
+                        autoPlay: isPlaying,
+                      });
+                    }}
+                    aria-label={t(uiLang, "playerNextPage")}
+                    className="w-7 h-11 sm:w-8 flex items-center justify-center rounded-lg text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] disabled:opacity-30 transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4 rtl-flip" />
+                  </button>
+                </div>
               )}
-            </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic("light");
-                nextSentence();
-              }}
-              aria-label={t(uiLang, "playerNextSentence")}
-              className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
-            >
-              <SkipForward className="w-5 h-5 rtl-flip" />
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setExpanded(true);
+                }}
+                aria-label={t(uiLang, "playerControlsTitle")}
+                className="min-w-[30px] sm:min-w-[36px] min-h-[44px] px-1 rounded-xl flex items-center justify-center gap-0.5 text-[var(--ks-text-secondary)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
+              >
+                {sleepCountdown && (
+                  <span className="text-[10px] font-mono-tabular text-[var(--ks-accent)] font-semibold">
+                    {sleepCountdown}
+                  </span>
+                )}
+                <ChevronUp className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic("selection");
-              setExpanded(true);
-            }}
-            aria-label={t(uiLang, "playerControlsTitle")}
-            className="min-w-[52px] min-h-[48px] px-2 rounded-xl flex items-center justify-center gap-1 text-[var(--ks-text-secondary)] hover:bg-[var(--ks-bg-subtle)] transition-colors"
-          >
-            {sleepCountdown && (
-              <span className="text-[11px] font-mono-tabular text-[var(--ks-accent)] font-semibold">
-                {sleepCountdown}
-              </span>
-            )}
-            <ChevronUp className="w-5 h-5" />
-          </button>
         </div>
       </div>
 
@@ -195,6 +291,44 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
         closeLabel={t(uiLang, "close")}
       >
         <div className="space-y-5">
+          {/* Page scrubber slider */}
+          {totalPages > 1 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-[var(--ks-text-muted)]">
+                <span className="font-semibold text-[var(--ks-text)]">
+                  {t(uiLang, "readerScrubPage", { page: displayScrubPage })}
+                </span>
+                <div className="flex items-center gap-2">
+                  {cachedScrubThumb?.objectUrl && (
+                    <img
+                      src={cachedScrubThumb.objectUrl}
+                      alt=""
+                      className="w-5 h-7 object-cover rounded border border-[var(--ks-border)]"
+                    />
+                  )}
+                  <span className="font-mono-tabular">
+                    {displayScrubPage} / {totalPages}
+                  </span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={totalPages}
+                value={displayScrubPage}
+                onChange={(e) => setScrubPage(Number(e.target.value))}
+                onMouseUp={commitScrubPage}
+                onTouchEnd={commitScrubPage}
+                onKeyUp={commitScrubPage}
+                aria-label={t(uiLang, "readerPageOf", {
+                  current: pageNumber,
+                  total: totalPages,
+                })}
+                className="w-full accent-[var(--ks-accent)] h-2 cursor-pointer"
+              />
+            </div>
+          )}
+
           {/* Sentence progress timeline on current page */}
           {totalSentences > 0 && (
             <div className="space-y-1.5">

@@ -32,6 +32,7 @@ import {
   decodeTextFileBytes,
   detectLanguage,
   hasUrlOrDomain,
+  inspectPdfTextLayerCorruption,
   isLikelyOcrGibberish,
   isSparseOrWatermarkText,
   joinBrokenLines,
@@ -3203,8 +3204,12 @@ export async function pageHasEmbeddedImage(
 
 async function pageNeedsOcr(
   page: pdfjsLib.PDFPageProxy,
-  extractedText: string
+  extractedText: string,
+  rawItems?: TextItemLike[]
 ): Promise<boolean> {
+  if (rawItems && inspectPdfTextLayerCorruption(rawItems).isCorrupted) {
+    return true;
+  }
   if (isSparseOrWatermarkText(extractedText)) return true;
   if (isLikelyOcrGibberish(extractedText)) return true;
 
@@ -3269,6 +3274,7 @@ interface TextItemLike {
   str: string;
   transform: number[];
   width?: number;
+  fontName?: string;
 }
 
 function reconstructPdfPageLines(items: TextItemLike[]): string {
@@ -3360,11 +3366,17 @@ export async function inspectSinglePdfPageText(
     PDF_PAGE_OP_TIMEOUT_MS,
     `PDF text layer (page ${page.pageNumber})`
   );
-  const extractedText = reconstructPdfPageLines(
-    textContent.items as TextItemLike[]
-  );
+  const rawItems = textContent.items as TextItemLike[];
+  const corruption = inspectPdfTextLayerCorruption(rawItems);
+  if (corruption.isCorrupted) {
+    return {
+      text: "",
+      needsOcr: true,
+    };
+  }
+  const extractedText = reconstructPdfPageLines(rawItems);
   const needsOcr = await withTimeout(
-    pageNeedsOcr(page, extractedText),
+    pageNeedsOcr(page, extractedText, rawItems),
     PDF_PAGE_OP_TIMEOUT_MS,
     `PDF image check (page ${page.pageNumber})`
   );
@@ -3841,10 +3853,14 @@ export async function extractBookFromFile(
           const page = await pdf.getPage(pNum);
           try {
             const textContent = await page.getTextContent();
-            const extractedText = reconstructPdfPageLines(
-              textContent.items as TextItemLike[]
-            );
-            const needsOcr = await pageNeedsOcr(page, extractedText);
+            const rawItems = textContent.items as TextItemLike[];
+            const corruption = inspectPdfTextLayerCorruption(rawItems);
+            const extractedText = corruption.isCorrupted
+              ? ""
+              : reconstructPdfPageLines(rawItems);
+            const needsOcr = corruption.isCorrupted
+              ? true
+              : await pageNeedsOcr(page, extractedText, rawItems);
             pages.push({
               pageNumber: pNum,
               text: needsOcr ? "" : extractedText,

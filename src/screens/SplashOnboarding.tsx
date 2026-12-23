@@ -70,25 +70,19 @@ export const SplashOnboarding: React.FC = () => {
           >
             <button
               type="button"
-              onClick={() => updateSettings({ uiLanguage: "ur" })}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold ${
-                uiLang === "ur"
-                  ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
-                  : "text-[var(--ks-text-secondary)]"
-              }`}
+              onClick={() => updateSettings({ uiLanguage: "en" })}
+              className="min-h-[38px] px-3 rounded-lg text-xs font-semibold bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
             >
-              اردو
+              EN
             </button>
             <button
               type="button"
-              onClick={() => updateSettings({ uiLanguage: "en" })}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold ${
-                uiLang === "en"
-                  ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
-                  : "text-[var(--ks-text-secondary)]"
-              }`}
+              disabled
+              aria-disabled="true"
+              title={t(uiLang, "comingSoon")}
+              className="min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium text-[var(--ks-text-muted)] opacity-60 cursor-not-allowed"
             >
-              EN
+              اردو · {t(uiLang, "comingSoon")}
             </button>
           </div>
 
@@ -152,18 +146,15 @@ export const SplashOnboarding: React.FC = () => {
             </div>
             <div className="ks-card p-5 space-y-3">
               <p
-                dir="rtl"
-                className="font-urdu-nastaliq text-lg text-center text-[var(--ks-text)]"
+                dir="ltr"
+                className="font-prose-en text-lg text-center text-[var(--ks-text)] leading-relaxed"
               >
                 <span className="px-2 py-0.5 rounded-lg bg-[var(--ks-highlight-sentence)]">
-                  کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے
+                  A good book opens quiet rooms inside a busy day.
                 </span>
               </p>
-              <p dir="rtl" className="font-arabic-naskh text-base text-center text-[var(--ks-text-secondary)]">
-                القراءة نافذةٌ واسعةٌ إلى المعرفة والحكمة
-              </p>
-              <p dir="ltr" className="font-prose-en text-sm text-center text-[var(--ks-text-muted)]">
-                Clear synchronized voice across Urdu, Arabic &amp; English
+              <p dir="ltr" className="text-xs text-center text-[var(--ks-text-muted)]">
+                {t(uiLang, "upcomingLangNotice")}
               </p>
             </div>
           </div>
@@ -184,58 +175,53 @@ export const SplashOnboarding: React.FC = () => {
             </div>
 
             <div className="ks-card divide-y divide-[var(--ks-border)]">
-              {[
-                {
-                  label: `${t(uiLang, "langUrdu")} (ur-PK)`,
-                  ok: voiceStatus.hasUrduVoice,
-                  count: voiceStatus.urVoices.length,
-                },
-                {
-                  label: `${t(uiLang, "langArabic")} (ar-SA)`,
-                  ok: voiceStatus.hasArabicVoice,
-                  count: voiceStatus.arVoices.length,
-                },
-                {
-                  label: `${t(uiLang, "langEnglish")} (en-US)`,
-                  ok: voiceStatus.hasEnglishVoice,
-                  count: voiceStatus.enVoices.length,
-                },
-              ].map((row) => (
-                <div
-                  key={row.label}
-                  className="px-4 py-3 flex items-center justify-between gap-2"
+              <div className="px-4 py-3 flex items-center justify-between gap-2">
+                <span className="text-sm font-medium">
+                  {`${t(uiLang, "langEnglish")} (en-US)`}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                    voiceStatus.hasEnglishVoice
+                      ? "text-[var(--ks-success)]"
+                      : "text-[var(--ks-warning)]"
+                  }`}
                 >
-                  <span className="text-sm font-medium">{row.label}</span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                      row.ok
-                        ? "text-[var(--ks-success)]"
-                        : "text-[var(--ks-warning)]"
-                    }`}
-                  >
-                    {row.ok ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{t(uiLang, "voiceReady")}</span>
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="w-4 h-4" />
-                        <span>{t(uiLang, "voiceMissing")}</span>
-                      </>
-                    )}
+                  {voiceStatus.hasEnglishVoice ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{t(uiLang, "voiceReady")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="w-4 h-4" />
+                      <span>{t(uiLang, "voiceMissing")}</span>
+                    </>
+                  )}
+                </span>
+              </div>
+              {[
+                `${t(uiLang, "langUrdu")} (ur-PK)`,
+                `${t(uiLang, "langArabic")} (ar-SA)`,
+              ].map((label) => (
+                <div
+                  key={label}
+                  className="px-4 py-3 flex items-center justify-between gap-2 text-[var(--ks-text-muted)]"
+                >
+                  <span className="text-sm font-medium">{label}</span>
+                  <span className="text-xs font-semibold">
+                    {t(uiLang, "comingSoon")}
                   </span>
                 </div>
               ))}
             </div>
 
-            {!voiceStatus.hasUrduVoice && (
+            {!voiceStatus.hasEnglishVoice && (
               <div className="rounded-2xl border border-[var(--ks-warning)]/35 bg-[var(--ks-warning-soft)] p-4 space-y-3">
                 <div className="text-sm font-bold text-[var(--ks-warning)]">
-                  {t(uiLang, "urduVoiceMissingTitle")}
+                  {t(uiLang, "voiceInstallGuideTitle")}
                 </div>
                 <p className="text-xs leading-relaxed whitespace-pre-line text-[var(--ks-text)]">
-                  {t(uiLang, "urduVoiceMissingSteps")}
+                  {t(uiLang, "voiceInstallGuideBody")}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button

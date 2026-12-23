@@ -53,13 +53,13 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   focusRuler: false,
   reduceMotion: false,
   strictLocalPrivacy: isNativeCapacitorApp(),
-  uiLanguage: "ur",
+  uiLanguage: "en",
   urduFont: "nastaliq",
   playbackRate: 1.0,
   pitch: 1.0,
   volume: 1.0,
   voiceMode: "device",
-  ocrLanguageOverride: "auto",
+  ocrLanguageOverride: "en",
   stripDiacriticsForSpeech: false,
   autoOcr: true,
   skipWatermarksAndUrls: false,
@@ -181,8 +181,8 @@ export function loadSettings(): ReaderSettings {
       strictLocalPrivacy: isNativeCapacitorApp()
         ? true
         : Boolean(parsed.strictLocalPrivacy ?? DEFAULT_SETTINGS.strictLocalPrivacy),
-      uiLanguage: parsed.uiLanguage === "en" ? "en" : "ur",
-      ocrLanguageOverride: parsed.ocrLanguageOverride || "auto",
+      uiLanguage: "en",
+      ocrLanguageOverride: parsed.ocrLanguageOverride || "en",
       stripDiacriticsForSpeech: Boolean(parsed.stripDiacriticsForSpeech),
       autoOcr: parsed.autoOcr !== false,
       skipWatermarksAndUrls: Boolean(parsed.skipWatermarksAndUrls),
@@ -263,71 +263,6 @@ function getSampleBooks(): Book[] {
   const now = Date.now();
   return [
     {
-      id: "sample-urdu-tech",
-      title: "اردو ادب اور جدید ٹیکنالوجی — Urdu & Technology",
-      sourceType: "text",
-      primaryLanguage: "ur",
-      createdAt: now - 3600_000 * 3,
-      updatedAt: now - 3600_000 * 3,
-      isSample: true,
-      pages: [
-        {
-          pageNumber: 1,
-          isScanned: false,
-          ocrStatus: "done",
-          text: [
-            "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ جب ہم کسی تحریر کو غور سے پڑھتے یا سنتے ہیں تو لفظوں کے پیچھے چھپا ہوا مفہوم واضح ہوتا جاتا ہے۔",
-            "آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔ اب آپ سفر کے دوران بھی اردو، عربی اور انگریزی کتابیں آف لائن سن سکتے ہیں۔",
-            "In multilingual documents, seamless switching between Urdu Nastaliq and English helps readers follow every concept without breaking focus.",
-            "کسی بھی لفظ پر ٹیپ کر کے آپ وہیں سے دوبارہ سننا شروع کر سکتے ہیں، اور ایپ آپ کی آخری پڑھی ہوئی جگہ خود بخود محفوظ رکھتی ہے۔",
-          ].join("\n\n"),
-        },
-      ],
-      rawText: [
-        "کتابوں سے دوستی انسان کے ذہن کو روشن کرتی ہے۔ جب ہم کسی تحریر کو غور سے پڑھتے یا سنتے ہیں تو لفظوں کے پیچھے چھپا ہوا مفہوم واضح ہوتا جاتا ہے۔",
-        "آج کے دور میں Digital Reading اور Audio Books نے مطالعے کو بے حد آسان بنا دیا ہے۔ اب آپ سفر کے دوران بھی اردو، عربی اور انگریزی کتابیں آف لائن سن سکتے ہیں۔",
-      ].join("\n\n"),
-      lastRead: {
-        pageIndex: 0,
-        sentenceIndex: 0,
-        wordIndexInSentence: 0,
-        progressPct: 0,
-        updatedAt: now - 3600_000 * 3,
-      },
-    },
-    {
-      id: "sample-arabic-wisdom",
-      title: "في قيمة العلم والقراءة — Arabic Reflections",
-      sourceType: "text",
-      primaryLanguage: "ar",
-      createdAt: now - 3600_000 * 2,
-      updatedAt: now - 3600_000 * 2,
-      isSample: true,
-      pages: [
-        {
-          pageNumber: 1,
-          isScanned: false,
-          ocrStatus: "done",
-          text: [
-            "القراءة نافذةٌ واسعةٌ يطلُّ منها الإنسان على تجارب الأمم وحكمتها عبر العصور.",
-            "إن الاستماع إلى النصوص بتركيزٍ وتأنٍّ يساعد على تثبيت المعاني وتعميق الفهم، كما يمنح العين راحةً أثناء التنقل.",
-            "كل كلمةٍ تُقرأ بوضوحٍ تصبح خطوةً جديدةً في طريق المعرفة والتفكير السليم.",
-          ].join("\n\n"),
-        },
-      ],
-      rawText: [
-        "القراءة نافذةٌ واسعةٌ يطلُّ منها الإنسان على تجارب الأمم وحكمتها عبر العصور.",
-        "إن الاستماع إلى النصوص بتركيزٍ وتأنٍّ يساعد على تثبيت المعاني وتعميق الفهم، كما يمنح العين راحةً أثناء التنقل.",
-      ].join("\n\n"),
-      lastRead: {
-        pageIndex: 0,
-        sentenceIndex: 0,
-        wordIndexInSentence: 0,
-        progressPct: 0,
-        updatedAt: now - 3600_000 * 2,
-      },
-    },
-    {
       id: "sample-english-reading",
       title: "The Art of Deep Reading",
       sourceType: "text",
@@ -342,12 +277,23 @@ function getSampleBooks(): Book[] {
           ocrStatus: "done",
           text: [
             "Deep reading is an unhurried dialogue between the author and the listener. When eyes and ears follow the exact rhythm of each sentence, complex ideas settle naturally into memory.",
-            "Tap any sentence to jump straight to that phrase, adjust playback speed from 0.5x to 3.0x, or open your own PDF, EPUB, DOCX, TXT, or photographed book page completely offline.",
+            "Tap any sentence to jump straight to that phrase, adjust playback speed from 0.5x to 3.0x, or open your own PDF, EPUB, DOCX, TXT, or scanned book pages completely offline.",
+          ].join("\n\n"),
+        },
+        {
+          pageNumber: 2,
+          isScanned: false,
+          ocrStatus: "done",
+          text: [
+            "Use the zoom controls or pinch directly on any page to read comfortably on mobile or desktop. Press Space to play or pause, use the arrow keys to move between sentences, and press +, -, or 0 to zoom.",
+            "Everything stays private on your device—no account, no ads, and no cloud uploads required.",
           ].join("\n\n"),
         },
       ],
       rawText: [
         "Deep reading is an unhurried dialogue between the author and the listener. When eyes and ears follow the exact rhythm of each sentence, complex ideas settle naturally into memory.",
+        "Tap any sentence to jump straight to that phrase, adjust playback speed from 0.5x to 3.0x, or open your own PDF, EPUB, DOCX, TXT, or scanned book pages completely offline.",
+        "Use the zoom controls or pinch directly on any page to read comfortably on mobile or desktop.",
       ].join("\n\n"),
       lastRead: {
         pageIndex: 0,

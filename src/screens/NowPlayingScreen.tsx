@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  ArrowLeft,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -43,19 +44,39 @@ export const NowPlayingScreen: React.FC = () => {
 
   if (!activeBook) {
     return (
-      <div className="min-h-dvh flex flex-col items-center justify-center px-6 text-center pb-32">
-        <BookOpen className="w-12 h-12 text-[var(--ks-text-muted)] mb-3" />
-        <h2 className="text-lg font-bold">{t(uiLang, "nowPlayingEmpty")}</h2>
-        <p className="text-sm text-[var(--ks-text-muted)] mt-1 max-w-xs">
-          {t(uiLang, "nowPlayingEmptyDesc")}
-        </p>
-        <button
-          type="button"
-          onClick={() => setActiveTab("library")}
-          className="mt-5 min-h-[48px] px-5 rounded-2xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-sm font-semibold"
-        >
-          {t(uiLang, "nowPlayingBrowse")}
-        </button>
+      <div className="min-h-dvh flex flex-col pb-32">
+        <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] pt-safe">
+          <div className="max-w-lg mx-auto px-3 h-14 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                setActiveTab("library");
+              }}
+              aria-label={t(uiLang, "back")}
+              className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5 rtl-flip" />
+            </button>
+            <h1 className="text-base sm:text-lg font-bold tracking-tight truncate">
+              {t(uiLang, "tabContinue")}
+            </h1>
+          </div>
+        </header>
+        <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+          <BookOpen className="w-12 h-12 text-[var(--ks-text-muted)] mb-3" />
+          <h2 className="text-lg font-bold">{t(uiLang, "nowPlayingEmpty")}</h2>
+          <p className="text-sm text-[var(--ks-text-muted)] mt-1 max-w-xs">
+            {t(uiLang, "nowPlayingEmptyDesc")}
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveTab("library")}
+            className="mt-5 min-h-[48px] px-5 rounded-2xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-sm font-semibold"
+          >
+            {t(uiLang, "nowPlayingBrowse")}
+          </button>
+        </div>
       </div>
     );
   }
@@ -102,20 +123,37 @@ export const NowPlayingScreen: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-dvh pb-44 min-[900px]:pb-24 px-4 pt-safe">
-      <div className="max-w-lg mx-auto pt-4 space-y-6">
-        {/* Top bar */}
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="text-lg font-bold">{t(uiLang, "tabContinue")}</h1>
+    <div className="min-h-dvh pb-44 min-[900px]:pb-24">
+      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] pt-safe">
+        <div className="max-w-lg mx-auto px-3 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                setActiveTab("library");
+              }}
+              aria-label={t(uiLang, "back")}
+              className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)] transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5 rtl-flip" />
+            </button>
+            <h1 className="text-base sm:text-lg font-bold tracking-tight truncate">
+              {t(uiLang, "tabContinue")}
+            </h1>
+          </div>
           <button
             type="button"
             onClick={() => openBookInReader(activeBook.id, pageNum)}
-            className="min-h-[44px] px-3.5 rounded-xl border border-[var(--ks-border)] text-xs font-semibold flex items-center gap-1.5 text-[var(--ks-accent)]"
+            className="min-h-[40px] px-3 rounded-xl border border-[var(--ks-border)] text-xs font-semibold flex items-center gap-1.5 text-[var(--ks-accent)] shrink-0"
           >
             <BookOpen className="w-4 h-4" />
             {t(uiLang, "playerGoToReader")}
           </button>
         </div>
+      </header>
+
+      <div className="max-w-lg mx-auto px-4 pt-4 space-y-6">
 
         {/* Cover + Book Header */}
         <div className="flex flex-col items-center text-center gap-3">

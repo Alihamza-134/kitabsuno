@@ -30,21 +30,20 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
+          'voxbook-icon.jpg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'og-cover.png',
         ],
         manifest: {
           id: '/',
           lang: 'en',
           dir: 'ltr',
-          name: 'KitabSuno — Multilingual Book & PDF Reader',
-          short_name: 'KitabSuno',
+          name: 'VoxBook — Offline Book & Document Reader',
+          short_name: 'VoxBook',
           description:
-            'Offline-ready Urdu Nastaliq, Arabic & English PDF/book reader with OCR, synchronized word highlighting, and self-learning read-aloud audio.',
+            'Read and listen to PDF, EPUB, DOCX, TXT, and scanned books offline with smooth zoom, sentence highlighting, and natural English voice playback.',
           categories: ['books', 'education', 'productivity', 'utilities'],
           theme_color: '#FAF8F2',
           background_color: '#F6F3EB',
@@ -55,11 +54,11 @@ export default defineConfig(() => {
           scope: '/',
           screenshots: [
             {
-              src: '/og-cover.png',
-              sizes: '1200x630',
-              type: 'image/png',
-              form_factor: 'wide',
-              label: 'KitabSuno Multilingual Book Reader & Audio Sync',
+              src: '/voxbook-icon.jpg',
+              sizes: '1024x1024',
+              type: 'image/jpeg',
+              form_factor: 'narrow',
+              label: 'VoxBook Offline Book & Read-Aloud Reader',
             },
           ],
           shortcuts: [
@@ -69,14 +68,20 @@ export default defineConfig(() => {
               url: '/',
               icons: [
                 {
-                  src: '/pwa-192x192.png',
-                  sizes: '192x192',
-                  type: 'image/png',
+                  src: '/voxbook-icon.jpg',
+                  sizes: '1024x1024',
+                  type: 'image/jpeg',
                 },
               ],
             },
           ],
           icons: [
+            {
+              src: '/voxbook-icon.jpg',
+              sizes: '1024x1024',
+              type: 'image/jpeg',
+              purpose: 'any',
+            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',
@@ -103,15 +108,16 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           globPatterns: [
-            '**/*.{js,css,html,ico,png,svg,ttf,woff,woff2,mjs,wasm,traineddata}',
+            '**/*.{js,css,html,ico,jpg,png,svg,ttf,woff,woff2,mjs,wasm,traineddata}',
           ],
-          navigateFallbackDenylist: [/^\/\.well-known\//],
+          globIgnores: ['assets/aistudio/**', 'src/assets/**'],
+          navigateFallbackDenylist: [/^\/\.well-known\//, /^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /^\/(pdfjs|tesseract|tessdata|fonts)\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'kitabsuno-offline-assets',
+                cacheName: 'voxbook-offline-assets',
                 expiration: {
                   maxEntries: 320,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -132,7 +138,7 @@ export default defineConfig(() => {
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
       {
-        name: 'copy-unbundled-src-assets',
+        name: 'copy-unbundled-src-assets-and-prune-chat-uploads',
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) {
@@ -143,6 +149,11 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          // Remove private uploaded chat attachments from the published bundle
+          const distUploads = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distUploads)) {
+            fs.rmSync(distUploads, {recursive: true, force: true});
           }
         },
       },

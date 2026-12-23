@@ -250,7 +250,7 @@ export function normalizeIndicDigitsToAscii(text: string): string {
 export function repairReversedRtlLine(line: string): string {
   if (!line || !/[\u0600-\u06FF]/.test(line)) return line;
   const tokens = line.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length < 3) return line;
+  if (tokens.length < 2) return line;
 
   let reversedHits = 0;
   let forwardHits = 0;
@@ -273,7 +273,8 @@ export function repairReversedRtlLine(line: string): string {
     }
   }
 
-  if (reversedHits >= 4 && reversedHits > forwardHits * 1.35) {
+  const minReversedHits = tokens.length === 2 ? 2 : 4;
+  if (reversedHits >= minReversedHits && reversedHits > forwardHits * 1.35) {
     // Reverse characters inside each pure RTL token and reverse RTL contiguous runs
     const fixedTokens = tokens.map((tok) => {
       if (
@@ -1632,10 +1633,9 @@ export function isSparseOrWatermarkText(text: string): boolean {
 
 export function cleanPdfExtractedText(raw: string): string {
   if (!raw) return "";
-  const normalized = normalizeArabicPresentationForms(raw).replace(
-    /\r\n/g,
-    "\n"
-  );
+  const normalized = normalizeArabicPresentationForms(raw)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
+    .replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const cleanedLines = lines.map((line) => {
     let out = repairReversedRtlLine(line);
@@ -1795,6 +1795,234 @@ export function isLikelyOcrGibberish(text: string): boolean {
       ) {
         return true;
       }
+    }
+  }
+
+  return false;
+}
+
+export interface PdfTextItemForCorruptionCheck {
+  str?: string;
+  fontName?: string;
+}
+
+export interface PdfTextLayerCorruptionReport {
+  isCorrupted: boolean;
+  corruptedFonts: Set<string>;
+  controlCharCount: number;
+  garbledGlyphCount: number;
+  duplicateRtlActualTextCount: number;
+  hasCleanNativeLatin: boolean;
+  duplicatedRtlRuns: Set<string>;
+  reasons: string[];
+}
+
+const PDF_CTRL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/g;
+// Latin-Extended A/B, IPA extensions, Greek & Coptic, and Private Use Area
+// (excludes normal Latin-1 accented letters \u00C0-\u00FF, Arabic/Urdu, and standard punctuation)
+const PDF_GARBLED_GLYPH_RE = /[\u0100-\u02AF\u0370-\u03FF\uE000-\uF8FF]/g;
+const PDF_ARABIC_RUN_RE = /[\u0600-\u06FF\u0750-\u077F][\u0600-\u06FF\u0750-\u077F\s،۔؟؛]{19,}/g;
+
+function extractLongestRtlRunKey(str: string): string | null {
+  if (!str) return null;
+  const matches = str.match(PDF_ARABIC_RUN_RE);
+  if (!matches) return null;
+  let longest = "";
+  for (const m of matches) {
+    const compact = m.replace(/\s+/g, " ").trim();
+    if (compact.length > longest.length) longest = compact;
+  }
+  return longest.length >= 24 ? longest : null;
+}
+
+/**
+ * Inspects raw pdf.js `getTextContent().items` (before control-char stripping)
+ * to detect broken/corrupted `/ToUnicode` CMaps and buggy duplicated `/ActualText`
+ * chunks commonly produced by WeasyPrint / HarfBuzz Nastaliq Urdu PDFs.
+ */
+export function inspectPdfTextLayerCorruption(
+  items: PdfTextItemForCorruptionCheck[]
+): PdfTextLayerCorruptionReport {
+  const corruptedFonts = new Set<string>();
+  const duplicatedRtlRuns = new Set<string>();
+  const reasons: string[] = [];
+
+  if (!items || items.length === 0) {
+    return {
+      isCorrupted: false,
+      corruptedFonts,
+      controlCharCount: 0,
+      garbledGlyphCount: 0,
+      duplicateRtlActualTextCount: 0,
+      hasCleanNativeLatin: false,
+      duplicatedRtlRuns,
+      reasons,
+    };
+  }
+
+  let controlCharCount = 0;
+  let garbledGlyphCount = 0;
+  let cleanNativeLatinCount = 0;
+
+  const fontStats = new Map<
+    string,
+    {
+      ctrl: number;
+      garbled: number;
+      rtl: number;
+      latin: number;
+      nonWs: number;
+      sampleLatin: string[];
+    }
+  >();
+  const rtlRunCounts = new Map<string, { count: number; fonts: Set<string> }>();
+
+  for (const it of items) {
+    const str = it?.str;
+    if (!str) continue;
+    const fontName = it.fontName || "__unknown__";
+    let st = fontStats.get(fontName);
+    if (!st) {
+      st = { ctrl: 0, garbled: 0, rtl: 0, latin: 0, nonWs: 0, sampleLatin: [] };
+      fontStats.set(fontName, st);
+    }
+
+    const ctrl = (str.match(PDF_CTRL_CHAR_RE) || []).length;
+    const garbled = (str.match(PDF_GARBLED_GLYPH_RE) || []).length;
+    const rtl = (str.match(/[\u0600-\u06FF\u0750-\u077F]/g) || []).length;
+    const latin = (str.match(/[A-Za-z]/g) || []).length;
+    const nonWs = str.replace(/\s/g, "").length;
+
+    controlCharCount += ctrl;
+    garbledGlyphCount += garbled;
+    st.ctrl += ctrl;
+    st.garbled += garbled;
+    st.rtl += rtl;
+    st.latin += latin;
+    st.nonWs += nonWs;
+    if (latin >= 2 && st.sampleLatin.length < 12) {
+      st.sampleLatin.push(str);
+    }
+
+    const runKey = extractLongestRtlRunKey(str);
+    if (runKey) {
+      const entry = rtlRunCounts.get(runKey) || { count: 0, fonts: new Set<string>() };
+      entry.count += 1;
+      entry.fonts.add(fontName);
+      rtlRunCounts.set(runKey, entry);
+    }
+  }
+
+  let duplicateRtlActualTextCount = 0;
+  for (const [runKey, entry] of rtlRunCounts.entries()) {
+    if (entry.count >= 2) {
+      duplicatedRtlRuns.add(runKey);
+      duplicateRtlActualTextCount += entry.count - 1;
+      for (const f of entry.fonts) {
+        corruptedFonts.add(f);
+      }
+    }
+  }
+
+  for (const [fontName, st] of fontStats.entries()) {
+    const hasCommonEnglish =
+      st.sampleLatin.length > 0 &&
+      PDF_COMMON_ENGLISH_WORDS_RE.test(st.sampleLatin.join(" "));
+    const garbledRatio = st.nonWs > 0 ? st.garbled / st.nonWs : 0;
+
+    const fontHasBadCtrl = st.ctrl >= 4 && st.ctrl / Math.max(1, st.nonWs) >= 0.015;
+    const fontHasBadGarbledWithCue =
+      st.garbled >= 5 && (st.ctrl >= 1 || st.rtl >= 1);
+    const fontHasHeavyGarbled =
+      st.garbled >= 12 && garbledRatio >= 0.12 && !hasCommonEnglish;
+
+    if (fontHasBadCtrl || fontHasBadGarbledWithCue || fontHasHeavyGarbled) {
+      corruptedFonts.add(fontName);
+    } else if (!corruptedFonts.has(fontName) && st.ctrl === 0 && st.latin >= 40) {
+      cleanNativeLatinCount += st.latin;
+    }
+  }
+
+  if (corruptedFonts.size > 0) {
+    reasons.push("corrupted_font_tounicode");
+  }
+  if (controlCharCount >= 8) {
+    reasons.push("pdf_control_chars");
+  }
+  if (duplicateRtlActualTextCount >= 1) {
+    reasons.push("duplicate_rtl_actualtext");
+  }
+  if (
+    garbledGlyphCount >= 12 &&
+    (controlCharCount >= 1 ||
+      Array.from(fontStats.values()).some((s) => s.rtl > 0))
+  ) {
+    reasons.push("garbled_glyph_mapping");
+  }
+
+  return {
+    isCorrupted: reasons.length > 0,
+    corruptedFonts,
+    controlCharCount,
+    garbledGlyphCount,
+    duplicateRtlActualTextCount,
+    hasCleanNativeLatin: cleanNativeLatinCount >= 60,
+    duplicatedRtlRuns,
+    reasons,
+  };
+}
+
+/**
+ * Returns true if an individual raw pdf.js text item looks corrupted and must
+ * be excluded from live highlight overlay boxes.
+ */
+export function isCorruptedPdfTextItem(
+  item: PdfTextItemForCorruptionCheck,
+  report: PdfTextLayerCorruptionReport
+): boolean {
+  if (!item?.str) return true;
+  if (item.fontName && report.corruptedFonts.has(item.fontName)) return true;
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/.test(item.str)) {
+    return true;
+  }
+  if (/[\u0100-\u02AF\u0370-\u03FF\uE000-\uF8FF]/.test(item.str)) {
+    const garbledLen = (item.str.match(PDF_GARBLED_GLYPH_RE) || []).length;
+    if (garbledLen >= 1 && report.isCorrupted) return true;
+  }
+  const runKey = extractLongestRtlRunKey(item.str);
+  if (runKey && report.duplicatedRtlRuns.has(runKey)) return true;
+  return false;
+}
+
+/**
+ * Detects previously-imported PDF page text stored in the library that was
+ * corrupted by broken `/ToUnicode` CMaps or duplicated `/ActualText` chunks
+ * so it can automatically heal by re-running OCR.
+ */
+export function hasCorruptedPdfText(text: string): boolean {
+  const src = (text || "").trim();
+  if (!src) return false;
+
+  const ctrlCount = (src.match(PDF_CTRL_CHAR_RE) || []).length;
+  if (ctrlCount >= 6) return true;
+
+  const garbledCount = (src.match(PDF_GARBLED_GLYPH_RE) || []).length;
+  const rtlCount = (src.match(/[\u0600-\u06FF\u0750-\u077F]/g) || []).length;
+  if (garbledCount >= 8 && (rtlCount >= 6 || ctrlCount >= 1)) return true;
+  if (garbledCount >= 18 && garbledCount / Math.max(1, src.length) >= 0.04) {
+    return true;
+  }
+
+  // Repeated long Arabic/Urdu ActualText sentence (>= 36 chars repeated >= 2 times on one page)
+  if (rtlCount >= 72) {
+    const seen = new Map<string, number>();
+    const matches = src.match(PDF_ARABIC_RUN_RE) || [];
+    for (const m of matches) {
+      const compact = m.replace(/\s+/g, " ").trim();
+      if (compact.length < 36) continue;
+      const next = (seen.get(compact) || 0) + 1;
+      if (next >= 2) return true;
+      seen.set(compact, next);
     }
   }
 

@@ -153,7 +153,6 @@ export const LibraryScreen: React.FC = () => {
     { id: "all", label: t(uiLang, "filterAll") },
     { id: "reading", label: t(uiLang, "filterReading") },
     { id: "finished", label: t(uiLang, "filterFinished") },
-    { id: "ur", label: t(uiLang, "filterUrdu") },
     { id: "en", label: t(uiLang, "filterEnglish") },
     { id: "scanned", label: t(uiLang, "filterScanned") },
   ];

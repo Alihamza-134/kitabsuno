@@ -106,14 +106,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   }, [books, currentBook, query, scope]);
 
   return (
-    <div className="min-h-dvh pb-36 pt-safe">
-      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] px-3 py-2 space-y-2.5">
+    <div className="min-h-dvh pb-36">
+      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] pt-safe px-3 py-2 space-y-2.5">
         <div className="max-w-3xl mx-auto flex items-center gap-2">
           <button
             type="button"
             onClick={() => popSubScreen()}
             aria-label={t(uiLang, "back")}
-            className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)]"
+            className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)]"
           >
             <ArrowLeft className="w-5 h-5 rtl-flip" />
           </button>

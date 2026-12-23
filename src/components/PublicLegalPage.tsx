@@ -24,7 +24,7 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
             className="min-h-[38px] px-3 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Back to KitabSuno</span>
+            <span>Back to VoxBook</span>
           </button>
 
           <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-lg text-xs">
@@ -67,8 +67,8 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
             <div>
               <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
                 {isPrivacy
-                  ? "KitabSuno Privacy Policy"
-                  : "KitabSuno Terms of Use"}
+                  ? "VoxBook Privacy Policy"
+                  : "VoxBook Terms of Use"}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Offline-First Book Reader (Android & Web)
@@ -84,7 +84,7 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
                   <span>1. Zero Tracking & 100% On-Device Processing</span>
                 </h2>
                 <p>
-                  KitabSuno requires no account, requests zero unnecessary permissions, collects no analytics or crash telemetry, displays no ads, contains zero third-party tracking SDKs, and makes zero server or cloud network requests. All documents, OCR results, pronunciation rules, bookmarks, and notes reside strictly on your device.
+                  VoxBook requires no account, requests zero unnecessary permissions, collects no analytics or crash telemetry, displays no ads, contains zero third-party tracking SDKs, and makes zero server or cloud network requests. All documents, OCR results, pronunciation rules, bookmarks, and notes reside strictly on your device.
                 </p>
               </section>
 
@@ -93,7 +93,7 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
                   2. In-Place Storage & Reinstall Resilience
                 </h2>
                 <p>
-                  PDF, DOCX, EPUB, TXT, and folder collections opened via Android&apos;s system picker are read directly in place without duplicating your book files. Your reading state, OCR pages (`ocr.jsonl`), and notes persist automatically inside the app&apos;s shared folder (`Android/media/com.kitabsuno.app/KitabSuno/`). Deleting a book removes only KitabSuno data by default unless you explicitly opt to delete an editable file.
+                  PDF, DOCX, EPUB, TXT, and folder collections opened via Android&apos;s system picker are read directly in place without duplicating your book files. Your reading state, OCR pages (`ocr.jsonl`), and notes persist automatically inside the app&apos;s shared folder (`Android/media/com.kitabsuno.app/KitabSuno/`). Deleting a book removes only VoxBook data by default unless you explicitly opt to delete an editable file.
                 </p>
               </section>
 
@@ -113,7 +113,7 @@ export const PublicLegalPage: React.FC<PublicLegalPageProps> = ({
                   1. Personal & Accessible Reading Use
                 </h2>
                 <p>
-                  KitabSuno is an open-source, offline book reader and read-aloud tool. You retain full responsibility for any documents or images you open in the application.
+                  VoxBook is an open-source, offline book reader and read-aloud tool. You retain full responsibility for any documents or images you open in the application.
                 </p>
               </section>
 

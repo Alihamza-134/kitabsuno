@@ -301,12 +301,13 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
   const langOptions: Array<{
     val: OcrLanguageOverride;
     key: "langAuto" | "langUrdu" | "langArabic" | "langEnglish" | "langMixed";
+    comingSoon?: boolean;
   }> = [
-    { val: "auto", key: "langAuto" },
-    { val: "ur", key: "langUrdu" },
-    { val: "ar", key: "langArabic" },
     { val: "en", key: "langEnglish" },
-    { val: "mixed", key: "langMixed" },
+    { val: "auto", key: "langAuto" },
+    { val: "ur", key: "langUrdu", comingSoon: true },
+    { val: "ar", key: "langArabic", comingSoon: true },
+    { val: "mixed", key: "langMixed", comingSoon: true },
   ];
 
   const avgSelfTestCer =
@@ -325,13 +326,13 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
       : null;
 
   return (
-    <div className="min-h-dvh pb-36 pt-safe">
-      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] px-3 py-2 flex items-center gap-1">
+    <div className="min-h-dvh pb-36">
+      <header className="sticky top-0 z-20 ks-chrome border-b border-[var(--ks-border)] pt-safe px-3 py-2 flex items-center gap-1">
         <button
           type="button"
           onClick={() => popSubScreen()}
           aria-label={t(uiLang, "back")}
-          className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)]"
+          className="touch-target flex items-center justify-center rounded-xl text-[var(--ks-text)] hover:bg-[var(--ks-bg-subtle)]"
         >
           <ArrowLeft className="w-5 h-5 rtl-flip" />
         </button>
@@ -377,26 +378,36 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
             </label>
             <div className="flex flex-wrap gap-2">
               {langOptions.map((opt) => {
-                const active = settings.ocrLanguageOverride === opt.val;
+                const active =
+                  !opt.comingSoon && settings.ocrLanguageOverride === opt.val;
                 return (
                   <button
                     key={opt.val}
                     type="button"
+                    disabled={opt.comingSoon}
+                    aria-disabled={opt.comingSoon ? "true" : undefined}
                     onClick={() => {
+                      if (opt.comingSoon) return;
                       triggerHaptic("selection");
                       updateSettings({ ocrLanguageOverride: opt.val });
                     }}
                     className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold ${
-                      active
-                        ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                        : "border-[var(--ks-border)]"
+                      opt.comingSoon
+                        ? "border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] opacity-70 cursor-not-allowed"
+                        : active
+                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                          : "border-[var(--ks-border)]"
                     }`}
                   >
                     {t(uiLang, opt.key)}
+                    {opt.comingSoon ? ` · ${t(uiLang, "comingSoon")}` : ""}
                   </button>
                 );
               })}
             </div>
+            <p className="text-[11px] text-[var(--ks-text-muted)] leading-snug">
+              {t(uiLang, "upcomingLangNotice")}
+            </p>
           </div>
         </section>
 

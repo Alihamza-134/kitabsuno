@@ -47,7 +47,14 @@ function parseJsonResponseText(raw: string): unknown {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "24mb" }));
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+  const ocrJsonParser = express.json({ limit: "24mb" });
+  app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/ocr/status", (_req, res) => {
     const available = Boolean(process.env.GEMINI_API_KEY?.trim());
@@ -58,7 +65,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/ocr", async (req, res) => {
+  app.post("/api/ocr", ocrJsonParser, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -251,6 +258,10 @@ async function startServer() {
     }
   }
 
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "API endpoint not found." });
+  });
+
   const httpServer = http.createServer(app);
 
   if (!IS_PROD) {
@@ -280,7 +291,7 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`KitabSuno local static server running on http://0.0.0.0:${PORT}`);
+    console.log(`VoxBook server running on http://0.0.0.0:${PORT}`);
   });
 }
 
