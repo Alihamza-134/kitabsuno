@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">KitabSuno</string>
-    <string name="title_activity_main">KitabSuno</string>
+    <string name="app_name">VoxBook</string>
+    <string name="title_activity_main">VoxBook</string>
     <string name="package_name">com.kitabsuno.app</string>
     <string name="custom_url_scheme">com.kitabsuno.app</string>
 </resources>

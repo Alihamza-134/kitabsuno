@@ -77,6 +77,9 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
    * See https://goo.gl/S9QRab
    */
   workbox.precacheAndRoute([{
+    "url": "voxbook-icon.jpg",
+    "revision": "2f37eaf6f57025435c3e9f48f42e551a"
+  }, {
     "url": "pwa-maskable-512x512.png",
     "revision": "d7730a5c39c52957158dfaa6d56cbdac"
   }, {
@@ -90,10 +93,13 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "cc24ba16414de7c7fa3e2c9510d915a5"
   }, {
     "url": "index.html",
-    "revision": "f378b246fac02b56700ccab79a92b8a4"
+    "revision": "fd569392694e716d4ee21b82dce45665"
   }, {
     "url": "icon.svg",
     "revision": "dd59ad80e22f058b279c50bd072ed6e4"
+  }, {
+    "url": "favicon.ico",
+    "revision": "da8a7650e6e3ffdb6d03e7a204cb3f47"
   }, {
     "url": "apple-touch-icon.png",
     "revision": "6b50913130b409ecf2306fc96d7a37e8"
@@ -179,10 +185,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/web-CrbF4Bhn.js",
+    "url": "assets/web-9dGJehFK.js",
     "revision": null
   }, {
-    "url": "assets/src-DvP9LdLC.js",
+    "url": "assets/src-Dd6Mj8bI.js",
     "revision": null
   }, {
     "url": "assets/pdf.worker.min-UqOn5EDC.js",
@@ -191,10 +197,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/pdf.worker.min-CIqJB0yW.mjs",
     "revision": null
   }, {
-    "url": "assets/ocrPreprocess.worker-EWxnFxnQ.js",
+    "url": "assets/ocrPreprocess.worker-_0zk0Xox.js",
     "revision": null
   }, {
-    "url": "assets/ocrPreprocess.worker-CFWeHpJV.js",
+    "url": "assets/ocrPreprocess.worker-BeUgIEgF.js",
     "revision": null
   }, {
     "url": "assets/inter-vietnamese-700-normal-DlLaEgI2.woff2",
@@ -365,92 +371,17 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/inter-cyrillic-400-normal-HOLc17fK.woff",
     "revision": null
   }, {
-    "url": "assets/index-CiTJhMUN.css",
+    "url": "assets/index-D0WCQ4Fd.css",
     "revision": null
   }, {
-    "url": "assets/index-BNId36yX.js",
+    "url": "assets/index-CQ58FwKW.js",
     "revision": null
   }, {
-    "url": "assets/aistudio/page30_3609b364.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page29_dba0639b.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page28_36315d3b.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page27_0a3ef546.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page26_50f7e17a.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page25_ae1fc185.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page24_3dad9d06.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page23_9737fc5d.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page22_8a4b146c.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page21_f2520498.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/page20_f696bcae.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_f1d11b1b.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_b229b64e.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_aca18687.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_9e26fc4f.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_915600d5.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_85557dd8.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_7ca056fd.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_7450f244.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_655e63d5.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_387190bc.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_11743bb3.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_0d234c34.png",
-    "revision": null
-  }, {
-    "url": "assets/aistudio/image_0cdbc3a4.png",
+    "url": "assets/app_logo_icon_1798012179591-CLFu1-8H.jpg",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
     "revision": "6b50913130b409ecf2306fc96d7a37e8"
-  }, {
-    "url": "icon.svg",
-    "revision": "dd59ad80e22f058b279c50bd072ed6e4"
-  }, {
-    "url": "og-cover.png",
-    "revision": "cc24ba16414de7c7fa3e2c9510d915a5"
   }, {
     "url": "pwa-192x192.png",
     "revision": "453aa42b35119f695e601f29a5f56a2a"
@@ -461,15 +392,18 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "pwa-maskable-512x512.png",
     "revision": "d7730a5c39c52957158dfaa6d56cbdac"
   }, {
+    "url": "voxbook-icon.jpg",
+    "revision": "2f37eaf6f57025435c3e9f48f42e551a"
+  }, {
     "url": "manifest.webmanifest",
-    "revision": "8d187f2e835d8701fbcafbce4bffcacb"
+    "revision": "bdfa8530f1b1c4aa153bfbcbd21ad71e"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
-    denylist: [/^\/\.well-known\//]
+    denylist: [/^\/\.well-known\//, /^\/api\//]
   }));
   workbox.registerRoute(/^\/(pdfjs|tesseract|tessdata|fonts)\/.*/i, new workbox.CacheFirst({
-    "cacheName": "kitabsuno-offline-assets",
+    "cacheName": "voxbook-offline-assets",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 320,
       maxAgeSeconds: 31536000
