@@ -199,6 +199,7 @@ export function buildAppRouteHash(
     | { type: "annotations"; bookId?: string }
     | { type: "voices" }
     | { type: "ocrManager"; bookId?: string }
+    | { type: "stats" }
     | null
 ): string {
   if (subScreen) {
@@ -219,6 +220,8 @@ export function buildAppRouteHash(
         return subScreen.bookId
           ? `#ocr-manager/${encodeURIComponent(subScreen.bookId)}`
           : "#ocr-manager";
+      case "stats":
+        return "#stats";
     }
   }
   if (activeTab === "nowPlaying") return "#now-playing";

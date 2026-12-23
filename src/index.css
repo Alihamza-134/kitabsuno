@@ -211,6 +211,15 @@ html[dir="rtl"] .rtl-flip {
   border-radius: 9999px;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .word-token,
   .ks-sheet-enter,

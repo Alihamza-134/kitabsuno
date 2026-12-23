@@ -102,7 +102,7 @@ export const NowPlayingScreen: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-dvh pb-44 px-4 pt-safe">
+    <div className="min-h-dvh pb-44 min-[900px]:pb-24 px-4 pt-safe">
       <div className="max-w-lg mx-auto pt-4 space-y-6">
         {/* Top bar */}
         <div className="flex items-center justify-between gap-3">
@@ -124,7 +124,7 @@ export const NowPlayingScreen: React.FC = () => {
             className="w-36 h-48 shadow-[var(--ks-shadow-float)]"
           />
           <div className="space-y-0.5 max-w-sm">
-            <h2 className="text-lg font-bold leading-snug line-clamp-2">
+            <h2 dir="auto" className="text-lg font-bold leading-snug line-clamp-2">
               {activeBook.title}
             </h2>
             <p className="text-xs text-[var(--ks-text-muted)]">

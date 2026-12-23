@@ -229,6 +229,7 @@ export interface Book {
   rawText: string;
   lastRead: ReadingProgress;
   isFinished?: boolean;
+  finishedAt?: number;
   bookmarks?: number[];
   bookmarkItems?: PageBookmark[];
   notes?: BookNote[];

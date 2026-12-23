@@ -110,7 +110,8 @@ export type SubScreen =
   | { type: "search"; bookId?: string; initialQuery?: string }
   | { type: "annotations"; bookId?: string }
   | { type: "voices" }
-  | { type: "ocrManager"; bookId?: string };
+  | { type: "ocrManager"; bookId?: string }
+  | { type: "stats" };
 
 export type SleepTimerMode =
   | "off"
@@ -2512,15 +2513,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!target) return;
       const nextFinished =
         finished !== undefined ? finished : !Boolean(target.isFinished);
+      const now = Date.now();
       const updated: Book = {
         ...target,
         isFinished: nextFinished,
+        finishedAt: nextFinished ? target.finishedAt || now : undefined,
         lastRead: {
           ...target.lastRead,
           progressPct: nextFinished ? 100 : target.lastRead.progressPct,
-          updatedAt: Date.now(),
+          updatedAt: now,
         },
-        updatedAt: Date.now(),
+        updatedAt: now,
       };
       await saveBook(updated);
       const nextBooks = get().books.map((b) => (b.id === bookId ? updated : b));

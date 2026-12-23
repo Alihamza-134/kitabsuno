@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BarChart3,
   ChevronDown,
   ChevronRight,
   Download,
@@ -154,7 +155,7 @@ export const SettingsScreen: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-dvh pb-44 px-4 pt-safe">
+    <div className="min-h-dvh pb-44 min-[900px]:pb-24 px-4 pt-safe">
       <div className="max-w-2xl mx-auto pt-4 space-y-6">
         <h1 className="text-xl font-bold">{t(uiLang, "settingsTitle")}</h1>
 
@@ -476,8 +477,20 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        {/* 3. Tools Navigation Links (Voices, OCR Manager, Annotations) */}
+        {/* 3. Tools Navigation Links (Statistics, Voices, OCR Manager, Annotations) */}
         <section className="ks-card divide-y divide-[var(--ks-border)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => pushSubScreen({ type: "stats" })}
+            className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
+          >
+            <span className="flex items-center gap-3 text-sm font-medium">
+              <BarChart3 className="w-5 h-5 text-[var(--ks-accent)]" />
+              {t(uiLang, "statsTitle")}
+            </span>
+            <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
+          </button>
+
           <button
             type="button"
             onClick={() => pushSubScreen({ type: "voices" })}

@@ -53,6 +53,10 @@ import { learnWordPronunciationRule } from "../lib/adaptiveLearning";
 import { shouldUnderlineLowConfidenceWord } from "../lib/ocrQualityGate";
 import { isRtlLanguage, triggerHaptic } from "../lib/rtl";
 import { checkServerOcrAvailable } from "../lib/apiClient";
+import {
+  recordEncounteredVocabulary,
+  recordReadingSeconds,
+} from "../lib/readingTimer";
 import { t } from "../i18n";
 
 interface ReaderScreenProps {
@@ -216,6 +220,39 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
     ? playback.ttsState.activeSentenceIdx
     : -1;
   const activeWordIdx = activePageMatch ? playback.ttsState.activeWordIdx : -1;
+
+  // Record active silent-reading time (when TTS isn't already counting) & page vocabulary
+  useEffect(() => {
+    if (!book || !currentPage?.text?.trim()) return;
+    if (currentPage.ocrStatus === "error") return;
+    recordEncounteredVocabulary(currentPage.text, book.primaryLanguage);
+  }, [book, currentPage?.pageNumber, currentPage?.text, currentPage?.ocrStatus]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let lastInteractionAt = Date.now();
+    const bump = () => {
+      lastInteractionAt = Date.now();
+    };
+    window.addEventListener("pointerdown", bump, { passive: true });
+    window.addEventListener("wheel", bump, { passive: true });
+    window.addEventListener("keydown", bump, { passive: true });
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (useAppStore.getState().playback.ttsState.isPlaying) return;
+      if (Date.now() - lastInteractionAt <= 90_000) {
+        recordReadingSeconds(15);
+      }
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("pointerdown", bump);
+      window.removeEventListener("wheel", bump);
+      window.removeEventListener("keydown", bump);
+    };
+  }, [bookId]);
 
   // Auto-scroll active sentence to ~35% from top of reader viewport
   useEffect(() => {

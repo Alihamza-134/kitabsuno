@@ -9,13 +9,19 @@ export const MiniPlayer: React.FC = () => {
   const playback = useAppStore((s) => s.playback);
   const books = useAppStore((s) => s.books);
   const uiLang = useAppStore((s) => s.settings.uiLanguage);
+  const activeTab = useAppStore((s) => s.activeTab);
+  const subScreen = useAppStore((s) => s.subScreen);
   const togglePlayPause = useAppStore((s) => s.togglePlayPause);
   const nextSentence = useAppStore((s) => s.nextSentence);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
 
   const touchStartYRef = useRef<number | null>(null);
 
-  if (!playback.hasActiveSession || !playback.activeBookId) {
+  if (
+    !playback.hasActiveSession ||
+    !playback.activeBookId ||
+    (activeTab === "nowPlaying" && !subScreen)
+  ) {
     return null;
   }
 
@@ -40,7 +46,7 @@ export const MiniPlayer: React.FC = () => {
           setActiveTab("nowPlaying");
         }
       }}
-      className="mx-3 mb-2 rounded-[18px] ks-chrome border border-[var(--ks-border)] shadow-[var(--ks-shadow-float)] px-2.5 py-1.5 flex items-center gap-2.5 ks-sheet-enter"
+      className="mx-3 mb-2 min-[900px]:mx-0 min-[900px]:mb-0 rounded-[18px] ks-chrome border border-[var(--ks-border)] shadow-[var(--ks-shadow-float)] px-2.5 py-1.5 flex items-center gap-2.5 ks-sheet-enter"
     >
       <button
         type="button"
@@ -53,7 +59,10 @@ export const MiniPlayer: React.FC = () => {
       >
         <BookCoverThumb book={book} className="w-10 h-12 rounded-lg" />
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold truncate text-[var(--ks-text)]">
+          <div
+            dir="auto"
+            className="text-sm font-semibold truncate text-[var(--ks-text)]"
+          >
             {book.title}
           </div>
           <div

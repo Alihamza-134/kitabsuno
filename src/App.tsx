@@ -19,6 +19,7 @@ import { SearchScreen } from "./screens/SearchScreen";
 import { AnnotationsScreen } from "./screens/AnnotationsScreen";
 import { VoicesDictionaryScreen } from "./screens/VoicesDictionaryScreen";
 import { OcrManagerScreen } from "./screens/OcrManagerScreen";
+import { ReadingStatisticsScreen } from "./screens/ReadingStatisticsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { t } from "./i18n";
 import { formatBytes, triggerHaptic } from "./lib/rtl";
@@ -315,6 +316,8 @@ export default function App() {
           return <VoicesDictionaryScreen />;
         case "ocrManager":
           return <OcrManagerScreen bookId={subScreen.bookId} />;
+        case "stats":
+          return <ReadingStatisticsScreen />;
       }
     }
 
@@ -333,10 +336,7 @@ export default function App() {
 
   return (
     <>
-      <AppShell
-        libraryView={<LibraryScreen />}
-        mainContent={renderMainContent()}
-      />
+      <AppShell mainContent={renderMainContent()} />
 
       <ImageCropModal
         isOpen={Boolean(cropPrompt)}
