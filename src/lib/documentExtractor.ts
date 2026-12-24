@@ -217,7 +217,7 @@ async function createTesseractWorkerInstance(langBundle: TesseractLangBundle) {
       : "";
   return await createWorker(langBundle, OEM.LSTM_ONLY, {
     workerPath: `${baseUrl}/tesseract/worker.min.js`,
-    corePath: `${baseUrl}/tesseract`,
+    corePath: `${baseUrl}/tesseract/tesseract-core-lstm.wasm.js`,
     langPath: `${baseUrl}/tessdata`,
     workerBlobURL: false,
     gzip: false,

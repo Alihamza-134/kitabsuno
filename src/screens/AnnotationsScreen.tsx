@@ -41,7 +41,7 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
 
   const handleExportTxt = async () => {
     const lines: string[] = [
-      `VoxBook Notes & Highlights Export`,
+      `KitabSuno Notes & Highlights Export`,
       `Exported: ${new Date().toISOString().slice(0, 10)}`,
       "----------------------------------------",
       "",
@@ -111,7 +111,7 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
 
     const content = hasItems
       ? `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trim()}\n`
-      : "VoxBook Notes Export (Empty)\n";
+      : "KitabSuno Notes Export (Empty)\n";
     const blob = new Blob(["\uFEFF", content], {
       type: "text/plain;charset=utf-8",
     });

@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  let pkgVersion = '2.1.27';
+  let pkgVersion = '0.0.0';
   try {
     const pkgRaw = fs.readFileSync(
       path.resolve(import.meta.dirname, 'package.json'),
@@ -30,7 +30,6 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'voxbook-icon.jpg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -40,10 +39,10 @@ export default defineConfig(() => {
           id: '/',
           lang: 'en',
           dir: 'ltr',
-          name: 'VoxBook — Offline Book & Document Reader',
-          short_name: 'VoxBook',
+          name: 'KitabSuno — Offline Book & Document Reader',
+          short_name: 'KitabSuno',
           description:
-            'Read and listen to PDF, EPUB, DOCX, TXT, and scanned books offline with smooth zoom, sentence highlighting, and natural English voice playback.',
+            'Read and listen to PDF, EPUB, DOCX, TXT, and scanned English, Urdu, and Arabic books completely offline on your device.',
           categories: ['books', 'education', 'productivity', 'utilities'],
           theme_color: '#FAF8F2',
           background_color: '#F6F3EB',
@@ -54,11 +53,11 @@ export default defineConfig(() => {
           scope: '/',
           screenshots: [
             {
-              src: '/voxbook-icon.jpg',
-              sizes: '1024x1024',
-              type: 'image/jpeg',
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
               form_factor: 'narrow',
-              label: 'VoxBook Offline Book & Read-Aloud Reader',
+              label: 'KitabSuno Offline Book & Read-Aloud Reader',
             },
           ],
           shortcuts: [
@@ -68,20 +67,14 @@ export default defineConfig(() => {
               url: '/',
               icons: [
                 {
-                  src: '/voxbook-icon.jpg',
-                  sizes: '1024x1024',
-                  type: 'image/jpeg',
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
                 },
               ],
             },
           ],
           icons: [
-            {
-              src: '/voxbook-icon.jpg',
-              sizes: '1024x1024',
-              type: 'image/jpeg',
-              purpose: 'any',
-            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',
@@ -110,14 +103,14 @@ export default defineConfig(() => {
           globPatterns: [
             '**/*.{js,css,html,ico,jpg,png,svg,ttf,woff,woff2,mjs,wasm,traineddata}',
           ],
-          globIgnores: ['assets/aistudio/**', 'src/assets/**'],
+          globIgnores: ['assets/aistudio/**', 'src/assets/**', 'pdfjs/pdf.worker*'],
           navigateFallbackDenylist: [/^\/\.well-known\//, /^\/api\//],
           runtimeCaching: [
             {
-              urlPattern: /^\/(pdfjs|tesseract|tessdata|fonts)\/.*/i,
+              urlPattern: /^\/(pdfjs\/(cmaps|iccs|standard_fonts|wasm)|tesseract|tessdata|fonts)\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'voxbook-offline-assets',
+                cacheName: 'kitabsuno-offline-assets-v2',
                 expiration: {
                   maxEntries: 320,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -148,7 +141,21 @@ export default defineConfig(() => {
           const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, {
+              recursive: true,
+              force: true,
+              filter: (srcPath: string) => {
+                const base = path.basename(srcPath);
+                if (
+                  base.startsWith('kitabsuno_app_icon_') ||
+                  base.startsWith('kitabsuno_brand_banner_') ||
+                  base.startsWith('lafzora_')
+                ) {
+                  return false;
+                }
+                return true;
+              },
+            });
           }
           // Remove private uploaded chat attachments from the published bundle
           const distUploads = path.resolve(distDir, 'assets/aistudio');

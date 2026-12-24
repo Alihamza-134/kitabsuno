@@ -7,10 +7,27 @@ android {
         applicationId "com.kitabsuno.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        def pkgVersionName = "0.0.0"
+        def pkgVersionCode = 1
+        try {
+            def pkgFile = file("../../package.json")
+            if (pkgFile.exists()) {
+                def pkgJson = new groovy.json.JsonSlurper().parseText(pkgFile.text)
+                if (pkgJson?.version) {
+                    pkgVersionName = pkgJson.version.toString().trim()
+                    def parts = pkgVersionName.tokenize('.')
+                    if (parts.size() > 0 && parts.last().isInteger()) {
+                        pkgVersionCode = parts.last().toInteger()
+                    }
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("Could not read package.json version: ${e.message}")
+        }
         def envVersionCode = System.getenv("ANDROID_VERSION_CODE")
-        versionCode (envVersionCode != null && envVersionCode.isInteger() ? envVersionCode.toInteger() : 27)
+        versionCode (envVersionCode != null && envVersionCode.isInteger() ? envVersionCode.toInteger() : pkgVersionCode)
         def envVersionName = System.getenv("ANDROID_VERSION_NAME")
-        versionName (envVersionName != null && !envVersionName.trim().isEmpty() ? envVersionName.trim() : "2.1.27")
+        versionName (envVersionName != null && !envVersionName.trim().isEmpty() ? envVersionName.trim() : pkgVersionName)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

@@ -7,6 +7,7 @@ import {
   Download,
   HardDrive,
   HelpCircle,
+  Link2,
   ScanText,
   ShieldCheck,
   StickyNote,
@@ -42,8 +43,13 @@ const OSS_LICENSES = [
   { name: "react / react-dom", version: "19.0.1", license: "MIT" },
   { name: "@capacitor/core & android", version: "8.6.2", license: "MIT" },
   { name: "pdfjs-dist", version: "6.5.438", license: "Apache-2.0" },
+  { name: "pdf-lib", version: "1.17.1", license: "MIT" },
   { name: "tesseract.js", version: "7.0.0", license: "Apache-2.0" },
   { name: "mammoth", version: "1.13.0", license: "BSD-2-Clause" },
+  { name: "docx", version: "9.20.0", license: "MIT" },
+  { name: "SheetJS (xlsx)", version: "0.20.3", license: "Apache-2.0" },
+  { name: "pptxgenjs", version: "3.12.0", license: "MIT" },
+  { name: "docx-preview", version: "0.4.1", license: "Apache-2.0" },
   { name: "jszip", version: "3.10.2", license: "MIT / GPLv3" },
   { name: "zustand", version: "5.1.0", license: "MIT" },
   { name: "lucide-react", version: "0.546.0", license: "ISC" },
@@ -180,10 +186,10 @@ export const SettingsScreen: React.FC = () => {
 
       <div className="max-w-2xl mx-auto px-4 pt-4 space-y-6">
 
-        {/* 1. Appearance */}
+        {/* 1. Reading (Appearance + Reading Preferences + Shortcuts) */}
         <section className="space-y-2">
           <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
-            {t(uiLang, "settingsAppearance")}
+            {t(uiLang, "settingsGroupReading")}
           </h2>
           <div className="ks-card p-4 space-y-4">
             {/* UI Language */}
@@ -191,38 +197,34 @@ export const SettingsScreen: React.FC = () => {
               <label className="text-xs font-semibold block">
                 {t(uiLang, "uiLanguageLabel")}
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     triggerHaptic("selection");
                     updateSettings({ uiLanguage: "en" as UiLanguage });
                   }}
-                  className="min-h-[48px] px-3 rounded-xl border text-sm font-semibold bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                  className={`min-h-[48px] px-3 rounded-xl border text-sm font-semibold transition-colors ${
+                    uiLang === "en"
+                      ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                      : "border-[var(--ks-border)] text-[var(--ks-text)]"
+                  }`}
                 >
                   English (LTR)
                 </button>
                 <button
                   type="button"
-                  disabled
-                  aria-disabled="true"
-                  className="min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] text-xs font-semibold opacity-75 cursor-not-allowed flex flex-col items-center justify-center leading-tight"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    updateSettings({ uiLanguage: "ur" as UiLanguage });
+                  }}
+                  className={`min-h-[48px] px-3 rounded-xl border text-sm font-semibold transition-colors ${
+                    uiLang === "ur"
+                      ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                      : "border-[var(--ks-border)] text-[var(--ks-text)]"
+                  }`}
                 >
-                  <span>اردو (Urdu)</span>
-                  <span className="text-[10px] font-medium mt-0.5">
-                    {t(uiLang, "comingSoon")}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  className="min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] text-xs font-semibold opacity-75 cursor-not-allowed flex flex-col items-center justify-center leading-tight"
-                >
-                  <span>العربية (Arabic)</span>
-                  <span className="text-[10px] font-medium mt-0.5">
-                    {t(uiLang, "comingSoon")}
-                  </span>
+                  اردو (RTL)
                 </button>
               </div>
               <p className="text-[11px] text-[var(--ks-text-muted)] leading-snug">
@@ -282,34 +284,8 @@ export const SettingsScreen: React.FC = () => {
             </div>
 
           </div>
-        </section>
 
-        {/* 2. Reading & Playback */}
-        <section className="space-y-2">
-          <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
-            {t(uiLang, "settingsReading")}
-          </h2>
           <div className="ks-card p-4 space-y-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold">{t(uiLang, "playerSpeed")}</span>
-                <span className="font-mono-tabular font-semibold text-[var(--ks-accent)]">
-                  {settings.playbackRate.toFixed(2)}x
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.5}
-                max={3.0}
-                step={0.05}
-                value={settings.playbackRate}
-                onChange={(e) =>
-                  updateSettings({ playbackRate: Number(e.target.value) })
-                }
-                aria-label={t(uiLang, "playerSpeed")}
-                className="w-full accent-[var(--ks-accent)]"
-              />
-            </div>
 
             <div className="space-y-2">
               <label className="text-xs font-semibold block">
@@ -377,65 +353,123 @@ export const SettingsScreen: React.FC = () => {
               />
             </label>
           </div>
+
+          <div className="ks-card divide-y divide-[var(--ks-border)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => pushSubScreen({ type: "stats" })}
+              className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium">
+                <BarChart3 className="w-5 h-5 text-[var(--ks-accent)]" />
+                {t(uiLang, "statsTitle")}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => pushSubScreen({ type: "ocrManager" })}
+              className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium">
+                <ScanText className="w-5 h-5 text-[var(--ks-accent)]" />
+                {t(uiLang, "manageOcrLink")}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => pushSubScreen({ type: "annotations" })}
+              className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium">
+                <StickyNote className="w-5 h-5 text-[var(--ks-accent)]" />
+                {t(uiLang, "manageAnnotationsLink")}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
+            </button>
+          </div>
         </section>
 
-        {/* 3. Tools Navigation Links (Statistics, Voices, OCR Manager, Annotations) */}
-        <section className="ks-card divide-y divide-[var(--ks-border)] overflow-hidden">
-          <button
-            type="button"
-            onClick={() => pushSubScreen({ type: "stats" })}
-            className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
-          >
-            <span className="flex items-center gap-3 text-sm font-medium">
-              <BarChart3 className="w-5 h-5 text-[var(--ks-accent)]" />
-              {t(uiLang, "statsTitle")}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => pushSubScreen({ type: "voices" })}
-            className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
-          >
-            <span className="flex items-center gap-3 text-sm font-medium">
-              <Volume2 className="w-5 h-5 text-[var(--ks-accent)]" />
-              {t(uiLang, "manageVoicesLink")}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => pushSubScreen({ type: "ocrManager" })}
-            className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
-          >
-            <span className="flex items-center gap-3 text-sm font-medium">
-              <ScanText className="w-5 h-5 text-[var(--ks-accent)]" />
-              {t(uiLang, "manageOcrLink")}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => pushSubScreen({ type: "annotations" })}
-            className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
-          >
-            <span className="flex items-center gap-3 text-sm font-medium">
-              <StickyNote className="w-5 h-5 text-[var(--ks-accent)]" />
-              {t(uiLang, "manageAnnotationsLink")}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
-          </button>
-        </section>
-
-        {/* 4. Storage & Backup */}
+        {/* 2. Voice */}
         <section className="space-y-2">
           <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
-            {t(uiLang, "settingsStorage")} · {t(uiLang, "settingsBackup")}
+            {t(uiLang, "settingsGroupVoice")}
+          </h2>
+          <div className="ks-card p-4 space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold">{t(uiLang, "playerSpeed")}</span>
+                <span className="font-mono-tabular font-semibold text-[var(--ks-accent)]">
+                  {settings.playbackRate.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={3.0}
+                step={0.05}
+                value={settings.playbackRate}
+                onChange={(e) =>
+                  updateSettings({ playbackRate: Number(e.target.value) })
+                }
+                aria-label={t(uiLang, "playerSpeed")}
+                className="w-full accent-[var(--ks-accent)]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => pushSubScreen({ type: "voices" })}
+              className="w-full min-h-[52px] px-3 rounded-xl border border-[var(--ks-border)] flex items-center justify-between gap-3 text-start hover:bg-[var(--ks-bg-subtle)]"
+            >
+              <span className="flex items-center gap-2.5 text-sm font-medium">
+                <Volume2 className="w-5 h-5 text-[var(--ks-accent)]" />
+                {t(uiLang, "manageVoicesLink")}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--ks-text-muted)] rtl-flip" />
+            </button>
+
+            <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ks-text-secondary)]">
+              <span className="font-semibold text-[var(--ks-text)]">
+                {t(uiLang, "langUrdu")}:{" "}
+              </span>
+              {t(uiLang, "comingSoon")} — {t(uiLang, "urduVoiceComingSoonBody")}
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Storage & Backup */}
+        <section className="space-y-2">
+          <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
+            {t(uiLang, "settingsGroupStorage")}
           </h2>
           <div className="ks-card p-4 space-y-3">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("selection");
+                const okCount = books.filter(
+                  (b) => !b.isSample && b.sourceUriAccess !== "missing"
+                ).length;
+                const missingCount = books.filter(
+                  (b) => !b.isSample && b.sourceUriAccess === "missing"
+                ).length;
+                showToast(
+                  t(uiLang, "checkFileLinksSummary", {
+                    ok: okCount,
+                    missing: missingCount,
+                  }),
+                  missingCount > 0 ? "error" : "success"
+                );
+              }}
+              className="w-full min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[var(--ks-bg-subtle)]"
+            >
+              <Link2 className="w-4 h-4 text-[var(--ks-accent)]" />
+              <span>{t(uiLang, "checkFileLinksBtn")}</span>
+            </button>
             <button
               type="button"
               onClick={() => setStorageOpen((o) => !o)}
@@ -700,19 +734,19 @@ export const SettingsScreen: React.FC = () => {
           )}
         </section>
 
-        {/* 6. Help & FAQ */}
+        {/* 4. Help (FAQ, About, Licenses & Advanced) */}
         <section className="space-y-2">
           <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
-            {t(uiLang, "settingsHelp")}
+            {t(uiLang, "settingsGroupHelp")}
           </h2>
           <div className="ks-card p-4 space-y-3">
             <div className="space-y-1.5">
               <div className="text-sm font-semibold flex items-center gap-2">
                 <HelpCircle className="w-4 h-4 text-[var(--ks-accent)]" />
-                {t(uiLang, "helpUrduVoiceTitle")}
+                {t(uiLang, "urduVoiceComingSoonTitle")}
               </div>
-              <p className="text-xs text-[var(--ks-text-secondary)] whitespace-pre-line leading-relaxed">
-                {t(uiLang, "urduVoiceMissingSteps")}
+              <p className="text-xs text-[var(--ks-text-secondary)] leading-relaxed">
+                {t(uiLang, "urduVoiceComingSoonBody")}
               </p>
             </div>
 
@@ -743,13 +777,6 @@ export const SettingsScreen: React.FC = () => {
               ))}
             </div>
           </div>
-        </section>
-
-        {/* 6. About & Open-Source Licenses */}
-        <section className="space-y-2">
-          <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
-            {t(uiLang, "settingsAbout")}
-          </h2>
           <div className="ks-card p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold flex items-center gap-2">

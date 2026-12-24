@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   Search,
+  X,
 } from "lucide-react";
 import {
   Area,
@@ -130,26 +131,38 @@ export const ReadingStatisticsScreen: React.FC = () => {
     <div className="min-h-dvh pb-36 min-[900px]:pb-24">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 ks-chrome border-b border-[var(--ks-border)] pt-safe">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 sm:h-14 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={popSubScreen}
+                aria-label={t(uiLang, "back")}
+                className="touch-target flex items-center justify-center rounded-xl hover:bg-[var(--ks-bg-subtle)] shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5 rtl-flip" />
+              </button>
+              <h1 className="text-base sm:text-lg font-bold tracking-tight leading-snug">
+                {t(uiLang, "statsTitle")}
+              </h1>
+            </div>
+
             <button
               type="button"
-              onClick={popSubScreen}
-              aria-label={t(uiLang, "back")}
-              className="touch-target flex items-center justify-center rounded-xl hover:bg-[var(--ks-bg-subtle)] shrink-0"
+              onClick={() => void handleExportCsv()}
+              aria-label={t(uiLang, "statsExportCsv")}
+              className="sm:hidden min-h-[40px] px-3 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-[var(--ks-bg-subtle)] transition-colors"
             >
-              <ArrowLeft className="w-5 h-5 rtl-flip" />
+              <Download className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
+              <span>CSV</span>
             </button>
-            <h1 className="text-base sm:text-lg font-bold tracking-tight truncate">
-              {t(uiLang, "statsTitle")}
-            </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <div
               role="group"
               aria-label={t(uiLang, "statsTimeframeLabel")}
-              className="flex items-center gap-0.5 p-1 rounded-lg bg-[var(--ks-bg-subtle)] border border-[var(--ks-border)]"
+              className="flex-1 sm:flex-none grid grid-cols-4 sm:flex items-center gap-0.5 p-1 rounded-lg bg-[var(--ks-bg-subtle)] border border-[var(--ks-border)]"
             >
               {TIMEFRAMES.map((tf) => {
                 const active = timeframe === tf.id;
@@ -161,7 +174,7 @@ export const ReadingStatisticsScreen: React.FC = () => {
                       triggerHaptic("selection");
                       setTimeframe(tf.id);
                     }}
-                    className={`min-h-[32px] px-2.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    className={`min-h-[34px] sm:min-h-[32px] px-2.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       active
                         ? "bg-[var(--ks-bg-elevated)] text-[var(--ks-text)] shadow-xs"
                         : "text-[var(--ks-text-muted)] hover:text-[var(--ks-text)]"
@@ -176,10 +189,10 @@ export const ReadingStatisticsScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleExportCsv()}
-              className="min-h-[40px] px-3 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-[var(--ks-bg-subtle)] transition-colors"
+              className="hidden sm:inline-flex min-h-[40px] px-3 rounded-lg border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-[var(--ks-bg-subtle)] transition-colors"
             >
               <Download className="w-3.5 h-3.5 text-[var(--ks-accent)]" />
-              <span className="hidden sm:inline">{t(uiLang, "statsExportCsv")}</span>
+              <span>{t(uiLang, "statsExportCsv")}</span>
             </button>
           </div>
         </div>
@@ -254,6 +267,11 @@ export const ReadingStatisticsScreen: React.FC = () => {
                 })}
               </span>
             </div>
+            {data.completedWithoutTime && (
+              <div className="text-[11px] font-medium text-[var(--ks-warning)]">
+                {t(uiLang, "statsCompletedZeroTimeNote")}
+              </div>
+            )}
           </div>
 
           <div className="rounded-[14px] border border-[var(--ks-border)] bg-[var(--ks-bg-elevated)] p-4 space-y-1.5">
@@ -702,12 +720,23 @@ export const ReadingStatisticsScreen: React.FC = () => {
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[var(--ks-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
               <input
-                type="search"
+                type="text"
+                inputMode="search"
                 value={bookQuery}
                 onChange={(e) => setBookQuery(e.target.value)}
                 placeholder={t(uiLang, "statsSearchBooksPlaceholder")}
-                className="w-full min-h-[38px] ps-8 pe-3 rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-xs focus:outline-none focus:border-[var(--ks-accent)]"
+                className="w-full min-h-[40px] ps-8 pe-9 rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-xs focus:outline-none focus:border-[var(--ks-accent)]"
               />
+              {bookQuery && (
+                <button
+                  type="button"
+                  onClick={() => setBookQuery("")}
+                  aria-label={t(uiLang, "close")}
+                  className="w-8 h-8 absolute top-1/2 -translate-y-1/2 end-1 flex items-center justify-center rounded-md text-[var(--ks-text-muted)] hover:text-[var(--ks-text)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {filteredBookRows.length === 0 ? (
@@ -747,6 +776,11 @@ export const ReadingStatisticsScreen: React.FC = () => {
                           >
                             {row.title}
                           </button>
+                          {row.noReadingTimeLogged && (
+                            <span className="text-[10px] text-[var(--ks-warning)] block truncate">
+                              {t(uiLang, "statsMarkedFinishedNoTime")}
+                            </span>
+                          )}
                         </td>
                         <td className="py-2 px-2 text-end font-mono-tabular text-[var(--ks-text-secondary)]">
                           {row.uniqueVocabCount.toLocaleString()}

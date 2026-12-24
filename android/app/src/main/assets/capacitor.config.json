@@ -1,6 +1,6 @@
 {
 	"appId": "com.kitabsuno.app",
-	"appName": "VoxBook",
+	"appName": "KitabSuno",
 	"webDir": "dist",
 	"server": {
 		"androidScheme": "https",

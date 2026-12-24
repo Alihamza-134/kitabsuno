@@ -1,1 +1,0 @@
-function e(e){return new Worker(`/assets/ocrPreprocess.worker-_0zk0Xox.js`,{name:e?.name})}export{e as default};

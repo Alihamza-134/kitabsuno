@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
+  ExternalLink,
   Pause,
   Play,
   SkipBack,
@@ -14,6 +16,7 @@ import type { Book, MonolingualCode } from "../types/book";
 import { useAppStore, type SleepTimerMode } from "../store/useAppStore";
 import { useDeviceVoices } from "../hooks/useDeviceVoices";
 import { getCachedPageEntry } from "../lib/pageImageCache";
+import { openDeviceTtsSettings } from "../lib/ttsEngine";
 import { BottomSheet } from "./BottomSheet";
 import { t } from "../i18n";
 import { triggerHaptic } from "../lib/rtl";
@@ -49,6 +52,7 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
   const goToReaderPage = useAppStore((s) => s.goToReaderPage);
   const playSentenceAt = useAppStore((s) => s.playSentenceAt);
   const setSleepTimer = useAppStore((s) => s.setSleepTimer);
+  const showToast = useAppStore((s) => s.showToast);
 
   const { voiceStatus } = useDeviceVoices();
   const [expanded, setExpanded] = useState(false);
@@ -112,11 +116,11 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
     {
       code: "ur",
       label: `${t(uiLang, "langUrdu")} (${t(uiLang, "comingSoon")})`,
-      voices: voiceStatus.urVoices,
+      voices: [],
     },
     {
       code: "ar",
-      label: `${t(uiLang, "langArabic")} (${t(uiLang, "comingSoon")})`,
+      label: t(uiLang, "langArabic"),
       voices: voiceStatus.arVoices,
     },
   ];
@@ -152,6 +156,36 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
                 className="h-full bg-[var(--ks-accent)] transition-[width] duration-200 ease-out"
                 style={{ width: `${Math.min(100, Math.max(0, pageProgressPct))}%` }}
               />
+            </div>
+          )}
+
+          {playback.ttsState.fallbackNotice && (
+            <div
+              role="alert"
+              className="px-3 py-2 border-b border-[var(--ks-warning)]/35 bg-[var(--ks-warning-soft)] flex items-center justify-between gap-2"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[var(--ks-warning)] shrink-0 mt-0.5" />
+                <p className="text-[11px] leading-snug text-[var(--ks-text)]">
+                  {playback.ttsState.fallbackNotice}
+                </p>
+              </div>
+              {playback.ttsState.errorRequiresVoiceInstall && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    const opened = openDeviceTtsSettings();
+                    if (!opened) {
+                      showToast(t(uiLang, "voiceInstallWebHint"), "info");
+                    }
+                  }}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <span>{t(uiLang, "installVoiceBtn")}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
             </div>
           )}
 
@@ -528,8 +562,14 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
               {t(uiLang, "playerVoice")} · {activeGroup.label}
             </label>
             <select
-              value={settings.preferredVoices[activeVoiceLang] || ""}
+              disabled={activeVoiceLang === "ur"}
+              value={
+                activeVoiceLang === "ur"
+                  ? ""
+                  : settings.preferredVoices[activeVoiceLang] || ""
+              }
               onChange={(e) => {
+                if (activeVoiceLang === "ur") return;
                 updateSettings({
                   preferredVoices: {
                     ...settings.preferredVoices,
@@ -538,15 +578,24 @@ export const ReaderPlayerSheet: React.FC<ReaderPlayerSheetProps> = ({
                 });
               }}
               aria-label={t(uiLang, "playerVoice")}
-              className="w-full min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-sm text-[var(--ks-text)]"
+              className="w-full min-h-[48px] px-3 rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-sm text-[var(--ks-text)] disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <option value="">{t(uiLang, "voiceAutoDevice")}</option>
+              <option value="">
+                {activeVoiceLang === "ur"
+                  ? t(uiLang, "comingSoon")
+                  : t(uiLang, "voiceAutoDevice")}
+              </option>
               {activeGroup.voices.map((v) => (
                 <option key={v.name} value={v.name}>
                   {v.name} ({v.lang})
                 </option>
               ))}
             </select>
+            {activeVoiceLang === "ur" && (
+              <p className="text-[11px] text-[var(--ks-text-muted)]">
+                {t(uiLang, "urduVoiceComingSoonBody")}
+              </p>
+            )}
           </div>
 
           {/* Sleep Timer */}

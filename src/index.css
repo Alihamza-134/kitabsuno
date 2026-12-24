@@ -237,3 +237,37 @@ html[dir="rtl"] .rtl-flip {
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
+
+/* Word -> PDF web print isolation (prints only the docx-preview container) */
+#ks-docx-print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 10mm;
+  }
+  body > *:not(#ks-docx-print-root) {
+    display: none !important;
+  }
+  #ks-docx-print-root {
+    display: block !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+  #ks-docx-print-root .docx-wrapper {
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+  #ks-docx-print-root .docx-wrapper > section.docx {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    page-break-after: always;
+  }
+  #ks-docx-print-root .docx-wrapper > section.docx:last-child {
+    page-break-after: auto;
+  }
+}

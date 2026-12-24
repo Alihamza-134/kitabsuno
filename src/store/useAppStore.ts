@@ -105,7 +105,7 @@ import {
   type TransactionalDeleteDeps,
 } from "../lib/folderStorage";
 
-export type MainTab = "library" | "nowPlaying" | "settings";
+export type MainTab = "library" | "tools" | "nowPlaying" | "settings";
 
 export type SubScreen =
   | { type: "reader"; bookId: string; pageNumber?: number }
@@ -680,7 +680,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }));
   };
 
-  const runRestoreFromCurrentDriver = async () => {
+  const runRestoreFromCurrentDriver = async (isFirstLaunch = false) => {
     const res = await restoreLibraryFromFolder();
 
     const currentSettings = get().settings;
@@ -724,14 +724,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }
 
     const freshBooks = await getAllBooks();
+    const shouldShowRestoreSummary =
+      res.restoredBooks > 0 ||
+      res.restoredOcrPages > 0 ||
+      (res.skippedItems.length > 0 && !isFirstLaunch);
     set({
       books: freshBooks,
-      restoreSummary: {
-        books: res.restoredBooks,
-        ocrPages: res.restoredOcrPages,
-        skippedItems: res.skippedItems,
-        rebuiltFromScan: res.rebuiltFromScan,
-      },
+      restoreSummary: shouldShowRestoreSummary
+        ? {
+            books: res.restoredBooks,
+            ocrPages: res.restoredOcrPages,
+            skippedItems: res.skippedItems,
+            rebuiltFromScan: res.rebuiltFromScan,
+          }
+        : null,
     });
   };
 
@@ -1009,7 +1015,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     initApp: async () => {
       try {
-        // Silently initialize invisible persistent storage in Android/media/com.kitabsuno.app/KitabSuno
+        let wasSeededBefore = false;
+        try {
+          wasSeededBefore = localStorage.getItem("kitabsuno_seeded_v1") === "1";
+        } catch {
+          wasSeededBefore = false;
+        }
+
+        // 1. Load & fully seed starter sample book BEFORE any folder restore/integrity check runs
+        const pendingIds = new Set(
+          loadPendingDeletesLocal().flatMap((b) => b.bookIds)
+        );
+        let books = (await getAllBooks()).filter((b) => !pendingIds.has(b.id));
+
+        // 2. Silently initialize persistent storage in Android/media/com.kitabsuno.app/KitabSuno
         const initRes = await ensurePersistentLibraryInitialized().catch(
           () => null
         );
@@ -1029,17 +1048,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           savePendingDeletesLocal([]);
         }
 
-        const pendingIds = new Set(
+        const refreshedPendingIds = new Set(
           loadPendingDeletesLocal().flatMap((b) => b.bookIds)
         );
-        let books = (await getAllBooks()).filter((b) => !pendingIds.has(b.id));
+        books = books.filter((b) => !refreshedPendingIds.has(b.id));
 
         if (
           initRes?.hasExistingLibrary &&
           (books.length === 0 || books.every((b) => b.isSample))
         ) {
-          await runRestoreFromCurrentDriver().catch(() => {});
-          books = (await getAllBooks()).filter((b) => !pendingIds.has(b.id));
+          await runRestoreFromCurrentDriver(!wasSeededBefore).catch(() => {});
+          books = (await getAllBooks()).filter(
+            (b) => !refreshedPendingIds.has(b.id)
+          );
         }
 
         // Register all existing linked book URIs with native HTTP Range stream server immediately
@@ -1113,7 +1134,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           }
           if (
             hasPersistentStorageDriver() &&
-            refreshedBooks.length > 0 &&
+            refreshedBooks.some((b) => !b.isSample) &&
             !initRes?.hasExistingLibrary
           ) {
             await syncLibraryManifestToFolder(
@@ -1129,10 +1150,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!mediaActionUnsub) {
         mediaActionUnsub = registerMediaActionHandler((action) => {
           const st = get();
-          if (action === "play" || action === "pause") st.togglePlayPause();
-          else if (action === "next") st.nextSentence();
-          else if (action === "prev") st.prevSentence();
-          else if (action === "stop") st.stopPlayback();
+          if (action === "play") {
+            if (!st.playback.ttsState.isPlaying) st.togglePlayPause();
+          } else if (action === "pause") {
+            if (st.playback.ttsState.isPlaying) st.togglePlayPause();
+          } else if (action === "next") {
+            st.nextSentence();
+          } else if (action === "prev") {
+            st.prevSentence();
+          } else if (action === "stop") {
+            st.stopPlayback();
+          }
         });
       }
 

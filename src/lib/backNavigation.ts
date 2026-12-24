@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 
 export interface BackDismissEntry {
@@ -55,7 +56,7 @@ export interface BackNavigationSnapshot {
   addSheetOpen: boolean;
   hasLegalRoute: boolean;
   hasSubScreen: boolean;
-  activeTab: "library" | "nowPlaying" | "settings";
+  activeTab: "library" | "tools" | "nowPlaying" | "settings";
 }
 
 export interface BackNavigationActions {
@@ -185,14 +186,12 @@ export function minimizeApplication(): void {
     // Fallback to Capacitor App.minimizeApp
   }
   if (Capacitor.isNativePlatform()) {
-    void import("@capacitor/app")
-      .then(({ App }) => App.minimizeApp())
-      .catch(() => {});
+    void App.minimizeApp().catch(() => {});
   }
 }
 
 export function buildAppRouteHash(
-  activeTab: "library" | "nowPlaying" | "settings",
+  activeTab: "library" | "tools" | "nowPlaying" | "settings",
   subScreen:
     | { type: "reader"; bookId: string; pageNumber?: number }
     | { type: "search"; bookId?: string }
@@ -224,6 +223,7 @@ export function buildAppRouteHash(
         return "#stats";
     }
   }
+  if (activeTab === "tools") return "#tools";
   if (activeTab === "nowPlaying") return "#now-playing";
   if (activeTab === "settings") return "#settings";
   return "#library";

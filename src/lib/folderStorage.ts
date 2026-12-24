@@ -1495,7 +1495,7 @@ export async function syncLibraryManifestToFolder(
     appVersion: LIBRARY_APP_VERSION,
     updatedAt: Date.now(),
     books: books
-      .filter((b) => !pendingIds.has(b.id))
+      .filter((b) => !pendingIds.has(b.id) && !b.isSample && b.id !== "sample-english-reading")
       .map((b) => ({
         id: b.id,
         title: b.title,
@@ -2019,6 +2019,9 @@ export async function restoreLibraryFromFolder(
 
   for (let i = 0; i < ids.length; i++) {
     const bookId = ids[i];
+    if (bookId === "sample-english-reading" || bookId.startsWith("sample-")) {
+      continue;
+    }
     onProgress?.({
       current: i + 1,
       total: Math.max(1, ids.length),
@@ -2037,6 +2040,9 @@ export async function restoreLibraryFromFolder(
       }
 
       const manifestFallback = manifest?.books.find((m) => m.id === bookId);
+      if (meta?.isSample || manifestFallback?.isSample) {
+        continue;
+      }
       const title = meta?.title || manifestFallback?.title || "";
       const sourceType: BookSourceType =
         meta?.sourceType || manifestFallback?.sourceType || "pdf";

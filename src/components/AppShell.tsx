@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Wrench,
   X,
 } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
@@ -68,6 +69,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     : extractionProgress;
 
   const isLibraryActive = activeTab === "library" && !subScreen;
+  const isToolsActive = activeTab === "tools" && !subScreen;
   const isPlayingActive = activeTab === "nowPlaying" && !subScreen;
   const isStatsActive = subScreen?.type === "stats";
   const isSettingsActive = activeTab === "settings" && !subScreen;
@@ -195,6 +197,23 @@ export const AppShell: React.FC<AppShellProps> = ({
               >
                 <BookOpen className="w-[18px] h-[18px] shrink-0" />
                 <span className="truncate">{t(uiLang, "tabLibrary")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setActiveTab("tools");
+                }}
+                aria-current={isToolsActive ? "page" : undefined}
+                className={`w-full min-h-[48px] px-3 rounded-xl flex items-center gap-3 text-sm whitespace-nowrap shrink-0 transition-colors ${
+                  isToolsActive
+                    ? "bg-[var(--ks-accent-soft)] text-[var(--ks-accent)] font-semibold"
+                    : "text-[var(--ks-text-secondary)] hover:bg-[var(--ks-bg-subtle)] hover:text-[var(--ks-text)] font-medium"
+                }`}
+              >
+                <Wrench className="w-[18px] h-[18px] shrink-0" />
+                <span className="truncate">{t(uiLang, "tabTools")}</span>
               </button>
 
               <button
@@ -358,7 +377,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               aria-label="Primary Navigation"
               className="ks-chrome border-t border-[var(--ks-border)] pb-safe"
             >
-              <div className="grid grid-cols-4 items-center h-16 px-1">
+              <div className="grid grid-cols-5 items-center h-16 px-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -375,6 +394,25 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <BookOpen className="w-5 h-5" />
                   <span className="text-[11px] leading-tight">
                     {t(uiLang, "tabLibrary")}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setActiveTab("tools");
+                  }}
+                  aria-current={isToolsActive ? "page" : undefined}
+                  className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+                    isToolsActive
+                      ? "text-[var(--ks-accent)] font-semibold"
+                      : "text-[var(--ks-text-muted)]"
+                  }`}
+                >
+                  <Wrench className="w-5 h-5" />
+                  <span className="text-[11px] leading-tight">
+                    {t(uiLang, "tabTools")}
                   </span>
                 </button>
 

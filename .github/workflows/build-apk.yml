@@ -38,38 +38,51 @@ jobs:
       - name: Install NPM Dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Run TypeScript & Add-on Verification
+      - name: Run TypeScript & Automated Verification
         run: |
           npm run lint
           npx tsx scripts/verifyAddons.ts
+          npx tsx scripts/verifyTools.ts
 
       - name: Build 100% Offline Web Bundle
         run: npm run build
 
       - name: Sync Capacitor Android Project
-        run: npx cap sync android
+        run: |
+          npx cap sync android
+          rm -f android/app/src/main/assets/public/og-cover.png
+          rm -rf android/app/src/main/assets/public/assets/aistudio
 
       - name: Make Gradle Wrapper Executable
         run: chmod +x android/gradlew
 
-      - name: Compute Increasing Android Version
+      - name: Compute Android Version From package.json
         id: ver
         run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          PATCH=$(echo "$PKG_VER" | awk -F. '{print $NF}')
           VC=$((GITHUB_RUN_NUMBER + 10))
+          case "$PATCH" in
+            ''|*[!0-9]*) ;;
+            *) if [ "$PATCH" -gt "$VC" ]; then VC=$PATCH; fi ;;
+          esac
           echo "version_code=$VC" >> "$GITHUB_OUTPUT"
-          echo "version_name=2.1.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "version_name=$PKG_VER" >> "$GITHUB_OUTPUT"
 
-      - name: Decode Fixed App Signing Keystore (Required for Update Without Uninstall)
+      - name: Decode Fixed App Signing Keystore (Required for Release APK & AAB)
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/android/release-keystore.jks"
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
             echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/android/release-keystore.jks" >> "$GITHUB_ENV"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Debug APKs will fall back to runner ephemeral keystore and will NOT update cleanly over future CI builds until secrets are configured."
+            echo "::warning::One or more signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing. Skipping signed release APK & AAB."
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 

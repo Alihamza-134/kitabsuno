@@ -35,9 +35,9 @@ import { triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
 
 function previewSampleText(code: MonolingualCode | "other"): string {
-  if (code === "ur") return "کتاب سنو آپ کی کتابیں آف لائن پڑھتا ہے۔";
+  if (code === "ur") return "Urdu voice audio is coming soon in KitabSuno.";
   if (code === "ar") return "كتاب سنو يقرأ كتبك بصوت واضح.";
-  return "VoxBook reads your books aloud offline.";
+  return "KitabSuno reads your books aloud offline.";
 }
 
 function speakSampleDirect(
@@ -279,30 +279,38 @@ export const VoicesDictionaryScreen: React.FC = () => {
             )}
           </div>
 
-          {/* English Voice Check + Upcoming Languages */}
+          {/* Installed Language Voice Status */}
           <div className="ks-card p-3.5 space-y-2.5 border-[var(--ks-border-strong)]">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-              <span
-                className={`px-2.5 py-1 rounded-lg border ${
-                  voiceStatus.hasEnglishVoice
-                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                    : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                }`}
-              >
-                {t(uiLang, "langEnglish")}:{" "}
-                {voiceStatus.hasEnglishVoice
-                  ? t(uiLang, "voiceReady")
-                  : t(uiLang, "voiceMissing")}
-              </span>
+              {(
+                [
+                  {
+                    label: t(uiLang, "langEnglish"),
+                    ready: voiceStatus.hasEnglishVoice,
+                  },
+                  {
+                    label: t(uiLang, "langArabic"),
+                    ready: voiceStatus.hasArabicVoice,
+                  },
+                ] as const
+              ).map(({ label, ready }) => (
+                <span
+                  key={label}
+                  className={`px-2.5 py-1 rounded-lg border ${
+                    ready
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                  }`}
+                >
+                  {label}: {ready ? t(uiLang, "voiceReady") : t(uiLang, "voiceMissing")}
+                </span>
+              ))}
               <span className="px-2.5 py-1 rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)]">
                 {t(uiLang, "langUrdu")}: {t(uiLang, "comingSoon")}
               </span>
-              <span className="px-2.5 py-1 rounded-lg border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)]">
-                {t(uiLang, "langArabic")}: {t(uiLang, "comingSoon")}
-              </span>
             </div>
 
-            {!voiceStatus.hasEnglishVoice && (
+            {(!voiceStatus.hasEnglishVoice || !voiceStatus.hasArabicVoice) && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5">
                 <div className="text-xs font-bold">
                   {t(uiLang, "voiceInstallGuideTitle")}
@@ -335,19 +343,25 @@ export const VoicesDictionaryScreen: React.FC = () => {
             <div className="space-y-2">
               {voiceStatus.voices.slice(0, 30).map((voice) => {
                 const langKey = voice.languageCode;
+                const isUrduVoice = langKey === "ur";
                 const isSelected =
+                  !isUrduVoice &&
                   langKey !== "other" &&
                   settings.preferredVoices[langKey] === voice.name;
 
                 return (
                   <div
                     key={`${voice.name}-${voice.lang}`}
-                    className="ks-card p-3 flex items-center justify-between gap-3"
+                    className={`ks-card p-3 flex items-center justify-between gap-3 ${
+                      isUrduVoice ? "opacity-65" : ""
+                    }`}
                   >
                     <button
                       type="button"
+                      disabled={isUrduVoice}
+                      aria-disabled={isUrduVoice ? "true" : undefined}
                       onClick={() => {
-                        if (langKey === "other") return;
+                        if (isUrduVoice || langKey === "other") return;
                         triggerHaptic("selection");
                         updateSettings({
                           preferredVoices: {
@@ -356,7 +370,7 @@ export const VoicesDictionaryScreen: React.FC = () => {
                           },
                         });
                       }}
-                      className="flex-1 min-w-0 text-start flex items-center gap-2.5"
+                      className="flex-1 min-w-0 text-start flex items-center gap-2.5 disabled:cursor-not-allowed"
                     >
                       <span
                         className={`w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 ${
@@ -373,8 +387,14 @@ export const VoicesDictionaryScreen: React.FC = () => {
                         </div>
                         <div className="text-xs text-[var(--ks-text-muted)]">
                           {voice.lang}
-                          {voice.isLocal ? " · Offline" : ""}
-                          {typeof voice.quality === "number" && voice.quality >= 400
+                          {isUrduVoice
+                            ? ` · ${t(uiLang, "comingSoon")}`
+                            : voice.isLocal
+                              ? " · Offline"
+                              : ""}
+                          {!isUrduVoice &&
+                          typeof voice.quality === "number" &&
+                          voice.quality >= 400
                             ? " · HD"
                             : ""}
                         </div>
@@ -383,11 +403,20 @@ export const VoicesDictionaryScreen: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => handlePreviewVoice(voice)}
-                      className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border)] text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                      disabled={isUrduVoice}
+                      aria-disabled={isUrduVoice ? "true" : undefined}
+                      onClick={() => {
+                        if (isUrduVoice) return;
+                        handlePreviewVoice(voice);
+                      }}
+                      className="min-h-[44px] px-3 rounded-xl border border-[var(--ks-border)] text-xs font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       <Volume2 className="w-4 h-4 text-[var(--ks-accent)]" />
-                      <span>{t(uiLang, "previewVoice")}</span>
+                      <span>
+                        {isUrduVoice
+                          ? t(uiLang, "comingSoon")
+                          : t(uiLang, "previewVoice")}
+                      </span>
                     </button>
                   </div>
                 );
@@ -433,30 +462,30 @@ export const VoicesDictionaryScreen: React.FC = () => {
               <div className="flex flex-wrap gap-1.5">
                 {(
                   [
-                    { code: "en", key: "langEnglish", comingSoon: false },
-                    { code: "ur", key: "langUrdu", comingSoon: true },
-                    { code: "ar", key: "langArabic", comingSoon: true },
+                    { code: "en", key: "langEnglish", disabled: false },
+                    { code: "ar", key: "langArabic", disabled: false },
+                    { code: "ur", key: "langUrdu", disabled: true },
                   ] as const
-                ).map(({ code, key, comingSoon }) => (
+                ).map(({ code, key, disabled }) => (
                   <button
                     key={code}
                     type="button"
-                    disabled={comingSoon}
-                    aria-disabled={comingSoon ? "true" : undefined}
+                    disabled={disabled}
+                    aria-disabled={disabled ? "true" : undefined}
                     onClick={() => {
-                      if (comingSoon) return;
+                      if (disabled) return;
                       setForcedScript(code);
                     }}
                     className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold ${
-                      comingSoon
-                        ? "border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] opacity-70 cursor-not-allowed"
+                      disabled
+                        ? "border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] opacity-65 cursor-not-allowed"
                         : forcedScript === code
                           ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
                           : "border-[var(--ks-border)]"
                     }`}
                   >
                     {t(uiLang, key)}
-                    {comingSoon ? ` · ${t(uiLang, "comingSoon")}` : ""}
+                    {disabled ? ` · ${t(uiLang, "comingSoon")}` : ""}
                   </button>
                 ))}
               </div>

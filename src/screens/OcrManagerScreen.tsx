@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   CheckCircle2,
+  Eye,
   FlaskConical,
   Loader2,
   Pause,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import type { OcrLanguageOverride, OcrQualityMode } from "../types/book";
 import { useAppStore } from "../store/useAppStore";
+import { OcrReviewModal } from "../components/OcrReviewModal";
 import { runOnDeviceTesseractOcr } from "../lib/documentExtractor";
 import { formatBytes, triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
@@ -135,6 +137,7 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
   const resumeOcr = useAppStore((s) => s.resumeOcr);
   const cancelOcr = useAppStore((s) => s.cancelOcr);
   const clearBookOcrCache = useAppStore((s) => s.clearBookOcrCache);
+  const updatePageText = useAppStore((s) => s.updatePageText);
   const clearImportErrorLogsAction = useAppStore(
     (s) => s.clearImportErrorLogsAction
   );
@@ -144,6 +147,10 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
     bookId || ""
   );
   const [selectedDiagPageNum, setSelectedDiagPageNum] = useState<number>(1);
+  const [reviewTarget, setReviewTarget] = useState<{
+    bookId: string;
+    pageNumber: number;
+  } | null>(null);
   const [selfTestRunning, setSelfTestRunning] = useState(false);
   const [selfTestResults, setSelfTestResults] = useState<SelfTestCaseResult[] | null>(
     null
@@ -301,13 +308,12 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
   const langOptions: Array<{
     val: OcrLanguageOverride;
     key: "langAuto" | "langUrdu" | "langArabic" | "langEnglish" | "langMixed";
-    comingSoon?: boolean;
   }> = [
-    { val: "en", key: "langEnglish" },
     { val: "auto", key: "langAuto" },
-    { val: "ur", key: "langUrdu", comingSoon: true },
-    { val: "ar", key: "langArabic", comingSoon: true },
-    { val: "mixed", key: "langMixed", comingSoon: true },
+    { val: "en", key: "langEnglish" },
+    { val: "ur", key: "langUrdu" },
+    { val: "ar", key: "langArabic" },
+    { val: "mixed", key: "langMixed" },
   ];
 
   const avgSelfTestCer =
@@ -378,35 +384,28 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
             </label>
             <div className="flex flex-wrap gap-2">
               {langOptions.map((opt) => {
-                const active =
-                  !opt.comingSoon && settings.ocrLanguageOverride === opt.val;
+                const active = settings.ocrLanguageOverride === opt.val;
                 return (
                   <button
                     key={opt.val}
                     type="button"
-                    disabled={opt.comingSoon}
-                    aria-disabled={opt.comingSoon ? "true" : undefined}
                     onClick={() => {
-                      if (opt.comingSoon) return;
                       triggerHaptic("selection");
                       updateSettings({ ocrLanguageOverride: opt.val });
                     }}
                     className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold ${
-                      opt.comingSoon
-                        ? "border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] text-[var(--ks-text-muted)] opacity-70 cursor-not-allowed"
-                        : active
-                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
-                          : "border-[var(--ks-border)]"
+                      active
+                        ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-[var(--ks-accent)]"
+                        : "border-[var(--ks-border)]"
                     }`}
                   >
                     {t(uiLang, opt.key)}
-                    {opt.comingSoon ? ` · ${t(uiLang, "comingSoon")}` : ""}
                   </button>
                 );
               })}
             </div>
             <p className="text-[11px] text-[var(--ks-text-muted)] leading-snug">
-              {t(uiLang, "upcomingLangNotice")}
+              {t(uiLang, "ocrLanguageHonestNotice")}
             </p>
           </div>
         </section>
@@ -514,6 +513,27 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
                           </button>
                         )}
                       </>
+                    )}
+
+                    {donePages > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const firstReady =
+                            scannedPages.find((p) => p.ocrStatus === "done") ||
+                            scannedPages[0];
+                          if (firstReady) {
+                            setReviewTarget({
+                              bookId: book.id,
+                              pageNumber: firstReady.pageNumber,
+                            });
+                          }
+                        }}
+                        className="min-h-[48px] px-3.5 rounded-xl border border-[var(--ks-border-strong)] text-xs font-semibold flex items-center gap-1.5 text-[var(--ks-accent)]"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{t(uiLang, "ocrReviewOpenBtn")}</span>
+                      </button>
                     )}
 
                     {donePages > 0 && (
@@ -947,6 +967,34 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
           )}
         </section>
       </div>
+
+      {reviewTarget && (() => {
+        const rb = books.find((b) => b.id === reviewTarget.bookId);
+        const rp = rb?.pages.find((p) => p.pageNumber === reviewTarget.pageNumber);
+        if (!rb || !rp) return null;
+        return (
+          <OcrReviewModal
+            isOpen={true}
+            bookId={rb.id}
+            bookTitle={rb.title}
+            pageNumber={rp.pageNumber}
+            initialText={rp.text || ""}
+            diagnostics={rp.ocrDiagnostics}
+            isRtlScript={
+              rb.primaryLanguage === "ur" ||
+              rb.primaryLanguage === "ar" ||
+              /[\u0600-\u06FF]/.test(rp.text || "")
+            }
+            uiLanguage={uiLang}
+            onSave={async (reviewedText) => {
+              await updatePageText(rb.id, rp.pageNumber, reviewedText);
+              setReviewTarget(null);
+              showToast(t(uiLang, "readerPageTextSaved"), "success");
+            }}
+            onClose={() => setReviewTarget(null)}
+          />
+        );
+      })()}
     </div>
   );
 };

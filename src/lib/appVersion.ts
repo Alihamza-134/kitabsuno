@@ -1,3 +1,4 @@
+import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 
 export interface RuntimeAppInfo {
@@ -23,7 +24,13 @@ function getBuildVersionFallback(): string {
   } catch {
     // Running outside Vite (e.g., tsx CLI verification script)
   }
-  return "2.1.27";
+  return "0.0.0";
+}
+
+function deriveVersionCodeFromName(versionName: string): string {
+  const parts = versionName.split(".");
+  const last = parts[parts.length - 1];
+  return /^\d+$/.test(last || "") ? String(Number(last)) : "1";
 }
 
 let cachedRuntimeInfo: RuntimeAppInfo | null = null;
@@ -37,7 +44,7 @@ export function getRuntimeAppInfo(): RuntimeAppInfo {
   const fallbackVersion = getBuildVersionFallback();
   let info: RuntimeAppInfo = {
     versionName: fallbackVersion,
-    versionCode: "27",
+    versionCode: deriveVersionCodeFromName(fallbackVersion),
     packageName: "com.kitabsuno.app",
   };
 
@@ -77,7 +84,6 @@ export async function refreshRuntimeAppInfo(): Promise<RuntimeAppInfo> {
     return current;
   }
   try {
-    const { App } = await import("@capacitor/app");
     const capInfo = await App.getInfo();
     if (capInfo?.version && capInfo.version.trim()) {
       const next: RuntimeAppInfo = {

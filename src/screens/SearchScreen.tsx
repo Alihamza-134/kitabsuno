@@ -121,12 +121,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           <div className="flex-1 relative flex items-center">
             <Search className="w-4 h-4 text-[var(--ks-text-muted)] absolute start-3.5 pointer-events-none" />
             <input
-              type="search"
+              type="text"
+              inputMode="search"
+              enterKeyHint="search"
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t(uiLang, "searchPlaceholder")}
-              className="w-full min-h-[48px] ps-10 pe-10 rounded-2xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-sm text-[var(--ks-text)]"
+              className="w-full min-h-[48px] ps-10 pe-11 rounded-2xl border border-[var(--ks-border)] bg-[var(--ks-bg)] text-sm text-[var(--ks-text)]"
             />
             {query && (
               <button
@@ -170,7 +172,60 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-4 space-y-2.5">
-        {query.trim().length > 0 && hits.length === 0 ? (
+        {query.trim().length === 0 ? (
+          <div className="space-y-4">
+            <div className="ks-card p-4 text-sm text-[var(--ks-text-secondary)]">
+              {t(uiLang, "searchStartHint")}
+            </div>
+
+            {books.length > 0 && (
+              <div className="space-y-2">
+                <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ks-text-muted)] px-1">
+                  {t(uiLang, "searchQuickBooks")}
+                </h2>
+                <div className="space-y-2">
+                  {(scope === "book" && currentBook
+                    ? [currentBook]
+                    : books.slice(0, 6)
+                  ).map((book) => (
+                    <button
+                      key={book.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        openBookInReader(
+                          book.id,
+                          (book.lastRead?.pageIndex ?? 0) + 1
+                        );
+                      }}
+                      className="w-full ks-card p-3.5 text-start flex items-center justify-between gap-3 hover:bg-[var(--ks-bg-subtle)] transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div
+                          dir="auto"
+                          className="text-sm font-semibold text-[var(--ks-text)] truncate"
+                        >
+                          {book.title}
+                        </div>
+                        <div className="text-xs text-[var(--ks-text-muted)] truncate">
+                          {book.author ? `${book.author} · ` : ""}
+                          {t(
+                            uiLang,
+                            book.pages.length === 1
+                              ? "pageLabelSingular"
+                              : "pagesLabel",
+                            { count: book.pages.length }
+                          )}
+                        </div>
+                      </div>
+                      <BookOpen className="w-4 h-4 text-[var(--ks-accent)] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : hits.length === 0 ? (
           <div className="ks-card p-8 text-center text-sm text-[var(--ks-text-muted)]">
             {t(uiLang, "searchNoResults")}
           </div>

@@ -1,4 +1,5 @@
 import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { Book } from "../types/book";
 import {
   fetchBookStreamArrayBuffer,
@@ -12,24 +13,20 @@ import {
   registerBookUriNative,
 } from "./folderStorage";
 
-let workerInitPromise: Promise<void> | null = null;
-async function ensurePdfWorker(): Promise<void> {
-  if (typeof window === "undefined" || pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    return;
-  }
-  if (!workerInitPromise) {
-    workerInitPromise = import("pdfjs-dist/build/pdf.worker.min.mjs?url")
-      .then((mod) => {
-        if (mod?.default) {
-          pdfjsLib.GlobalWorkerOptions.workerSrc = mod.default;
-        }
-      })
-      .catch(() => {});
-  }
-  await workerInitPromise;
+// Single shared worker setup: Vite bundles the exact matching pdfjs-dist worker
+// with a content hash into dist/assets/pdf.worker.min-<hash>.mjs.
+if (typeof window !== "undefined" && pdfWorkerUrl) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 }
 
-export { pdfjsLib };
+export async function ensurePdfWorker(): Promise<void> {
+  if (typeof window === "undefined") return;
+  if (!pdfjsLib.GlobalWorkerOptions.workerSrc && pdfWorkerUrl) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  }
+}
+
+export { pdfjsLib, pdfWorkerUrl };
 
 const RANGE_CHUNK_BYTES = 64 * 1024;
 const DIRECT_BUFFER_THRESHOLD_BYTES = 4 * 1024 * 1024;

@@ -39,6 +39,7 @@ import { getHighlightSwatchColor, useAppStore } from "../store/useAppStore";
 import { OriginalPageViewer } from "../components/OriginalPageViewer";
 import { BackgroundPageCanvas } from "../components/BackgroundPageCanvas";
 import { ImageCropModal } from "../components/ImageCropModal";
+import { OcrReviewModal } from "../components/OcrReviewModal";
 import { ReaderPlayerSheet } from "../components/ReaderPlayerSheet";
 import { BottomSheet } from "../components/BottomSheet";
 import { hasSessionFileBlob, openPdfForBook } from "../lib/pdfConfig";
@@ -1769,54 +1770,28 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ bookId }) => {
         </div>
       </BottomSheet>
 
-      {/* Edit Page Text Bottom Sheet */}
-      <BottomSheet
+      {/* Side-by-Side OCR Review & Edit Modal */}
+      <OcrReviewModal
         isOpen={editPageOpen}
+        bookId={book.id}
+        bookTitle={book.title}
+        pageNumber={currentPageNumber}
+        initialText={editPageText}
+        diagnostics={currentPage.ocrDiagnostics}
+        isRtlScript={
+          book.primaryLanguage === "ur" ||
+          book.primaryLanguage === "ar" ||
+          /[\u0600-\u06FF]/.test(editPageText || "")
+        }
+        uiLanguage={uiLang}
+        onSave={async (reviewedText) => {
+          await updatePageText(book.id, currentPageNumber, reviewedText);
+          setEditPageText(reviewedText);
+          setEditPageOpen(false);
+          showToast(t(uiLang, "readerPageTextSaved"), "success");
+        }}
         onClose={() => setEditPageOpen(false)}
-        title={t(uiLang, "readerEditPageText")}
-        closeLabel={t(uiLang, "close")}
-      >
-        <div className="space-y-4">
-          {currentPage.ocrDiagnostics && (
-            <div className="rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg-subtle)] p-2.5 text-[11px] font-mono-tabular text-[var(--ks-text-secondary)] flex flex-wrap gap-x-3 gap-y-1">
-              <span>
-                {t(uiLang, "ocrDebugEngine")}: {currentPage.ocrDiagnostics.chosenEngine}
-              </span>
-              <span>
-                {t(uiLang, "ocrDebugScore")}: {currentPage.ocrDiagnostics.qualityScore}
-              </span>
-              <span>
-                {t(uiLang, "ocrDebugConfidence")}:{" "}
-                {Math.round(
-                  currentPage.ocrDiagnostics.meanConfidence <= 1
-                    ? currentPage.ocrDiagnostics.meanConfidence * 100
-                    : currentPage.ocrDiagnostics.meanConfidence
-                )}
-                %
-              </span>
-            </div>
-          )}
-          <textarea
-            rows={10}
-            dir="auto"
-            value={editPageText}
-            onChange={(e) => setEditPageText(e.target.value)}
-            className="w-full rounded-xl border border-[var(--ks-border)] bg-[var(--ks-bg)] p-3 text-sm text-[var(--ks-text)] leading-relaxed"
-          />
-          <button
-            type="button"
-            onClick={async () => {
-              await updatePageText(book.id, currentPageNumber, editPageText);
-              setEditPageOpen(false);
-              showToast(t(uiLang, "readerPageTextSaved"), "success");
-            }}
-            className="w-full min-h-[50px] rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] font-semibold text-sm flex items-center justify-center gap-2"
-          >
-            <Check className="w-4 h-4" />
-            {t(uiLang, "save")}
-          </button>
-        </div>
-      </BottomSheet>
+      />
 
       <ImageCropModal
         isOpen={Boolean(readerCropUrl)}

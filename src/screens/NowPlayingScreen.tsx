@@ -1,18 +1,22 @@
 import React, { useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   Pause,
   Play,
   SkipBack,
   SkipForward,
+  Volume2,
 } from "lucide-react";
 import { useAppStore, type SleepTimerMode } from "../store/useAppStore";
 import { BookCoverThumb } from "../components/BookCoverThumb";
 import { BottomSheet } from "../components/BottomSheet";
+import { openDeviceTtsSettings } from "../lib/ttsEngine";
 import { t } from "../i18n";
 import { triggerHaptic } from "../lib/rtl";
 
@@ -25,6 +29,7 @@ export const NowPlayingScreen: React.FC = () => {
   const uiLang = settings.uiLanguage;
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const pushSubScreen = useAppStore((s) => s.pushSubScreen);
   const openBookInReader = useAppStore((s) => s.openBookInReader);
   const togglePlayPause = useAppStore((s) => s.togglePlayPause);
   const nextSentence = useAppStore((s) => s.nextSentence);
@@ -33,6 +38,7 @@ export const NowPlayingScreen: React.FC = () => {
   const playSentenceAt = useAppStore((s) => s.playSentenceAt);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSleepTimer = useAppStore((s) => s.setSleepTimer);
+  const showToast = useAppStore((s) => s.showToast);
 
   const [sleepSheetOpen, setSleepSheetOpen] = useState(false);
 
@@ -241,6 +247,37 @@ export const NowPlayingScreen: React.FC = () => {
           </div>
         )}
 
+        {/* TTS Voice Error / Install Voice Banner */}
+        {playback.activeBookId === activeBook.id && playback.ttsState.fallbackNotice && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-[var(--ks-warning)]/40 bg-[var(--ks-warning-soft)] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-[var(--ks-warning)] shrink-0 mt-0.5" />
+              <p className="text-xs leading-relaxed text-[var(--ks-text)]">
+                {playback.ttsState.fallbackNotice}
+              </p>
+            </div>
+            {playback.ttsState.errorRequiresVoiceInstall && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("selection");
+                  const opened = openDeviceTtsSettings();
+                  if (!opened) {
+                    showToast(t(uiLang, "voiceInstallWebHint"), "info");
+                  }
+                }}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <span>{t(uiLang, "installVoiceBtn")}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Primary Transport Controls */}
         <div className="flex items-center justify-center gap-3">
           <button
@@ -354,6 +391,31 @@ export const NowPlayingScreen: React.FC = () => {
             </span>
           </button>
         </div>
+
+        {/* Active Voice Selector */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic("selection");
+            pushSubScreen({ type: "voices" });
+          }}
+          className="w-full min-h-[52px] rounded-2xl border border-[var(--ks-border)] bg-[var(--ks-bg-elevated)] px-4 flex items-center justify-between gap-3 text-sm font-medium hover:bg-[var(--ks-bg-subtle)] transition-colors"
+        >
+          <span className="flex items-center gap-2 min-w-0 text-[var(--ks-text-muted)]">
+            <Volume2 className="w-4 h-4 text-[var(--ks-accent)] shrink-0" />
+            <span className="shrink-0">{t(uiLang, "activeVoiceLabel")}</span>
+            <span className="text-[var(--ks-text)] font-semibold truncate">
+              {activeBook.primaryLanguage === "ur"
+                ? `${t(uiLang, "langUrdu")} · ${t(uiLang, "comingSoon")}`
+                : settings.preferredVoices?.[
+                    activeBook.primaryLanguage === "ar" ? "ar" : "en"
+                  ] || t(uiLang, "voiceAutoDevice")}
+            </span>
+          </span>
+          <span className="text-xs font-semibold text-[var(--ks-accent)] shrink-0">
+            {t(uiLang, "changeVoiceBtn")}
+          </span>
+        </button>
       </div>
 
       <BottomSheet

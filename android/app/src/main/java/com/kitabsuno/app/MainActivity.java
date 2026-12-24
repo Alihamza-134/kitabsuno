@@ -15,6 +15,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -33,6 +36,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -67,6 +71,7 @@ public class MainActivity extends BridgeActivity {
     private volatile float lastAppliedPitch = -1f;
     private volatile boolean volumeButtonTurnEnabled = false;
     private boolean mediaReceiverRegistered = false;
+    private WebView activePrintWebView = null;
 
     private final BroadcastReceiver mediaActionReceiver = new BroadcastReceiver() {
         @Override
@@ -234,6 +239,7 @@ public class MainActivity extends BridgeActivity {
             webView.addJavascriptInterface(new MediaBridge(), "KitabSunoMedia");
             webView.addJavascriptInterface(new FileSaverBridge(), "KitabSunoFileSaver");
             webView.addJavascriptInterface(new AppBridge(), "KitabSunoAppBridge");
+            webView.addJavascriptInterface(new PrintBridge(), "KitabSunoPrint");
 
             getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
                 @Override
@@ -661,9 +667,16 @@ public class MainActivity extends BridgeActivity {
 
                 if (!appliedVoice) {
                     Locale targetLocale = resolveBestLocale(langTag);
+                    int avail = nativeTts.isLanguageAvailable(targetLocale);
+                    if (avail == TextToSpeech.LANG_MISSING_DATA || avail == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        return false;
+                    }
                     String targetTag = targetLocale.toLanguageTag();
                     if (!targetTag.equals(lastAppliedLangTag) || !lastAppliedVoiceName.isEmpty()) {
-                        nativeTts.setLanguage(targetLocale);
+                        int langRes = nativeTts.setLanguage(targetLocale);
+                        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            return false;
+                        }
                         lastAppliedLangTag = targetTag;
                         lastAppliedVoiceName = "";
                     }
@@ -796,7 +809,7 @@ public class MainActivity extends BridgeActivity {
                     ? info.getLongVersionCode()
                     : info.versionCode;
                 obj.put("packageName", pkg);
-                obj.put("versionName", info.versionName != null ? info.versionName : "2.1.27");
+                obj.put("versionName", info.versionName != null ? info.versionName : "");
                 obj.put("versionCode", versionCode);
             } catch (Exception ignored) {
             }
@@ -807,6 +820,96 @@ public class MainActivity extends BridgeActivity {
         public boolean minimizeApp() {
             try {
                 runOnUiThread(() -> moveTaskToBack(true));
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    private class PrintBridge {
+        @JavascriptInterface
+        public boolean isSupported() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean printHtml(String jobName, String htmlContent) {
+            if (htmlContent == null || htmlContent.trim().isEmpty()) {
+                return false;
+            }
+            final String safeJobName = (jobName == null || jobName.trim().isEmpty())
+                ? "KitabSuno-Document"
+                : jobName.replaceAll("[\\\\/:*?\"<>|]+", "_").trim();
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        if (activePrintWebView != null) {
+                            try {
+                                activePrintWebView.destroy();
+                            } catch (Exception ignored) {
+                            }
+                            activePrintWebView = null;
+                        }
+                        final WebView printWebView = new WebView(MainActivity.this);
+                        activePrintWebView = printWebView;
+                        WebSettings ps = printWebView.getSettings();
+                        ps.setJavaScriptEnabled(false);
+                        ps.setAllowFileAccess(false);
+                        ps.setAllowContentAccess(false);
+                        ps.setLoadWithOverviewMode(true);
+                        ps.setUseWideViewPort(true);
+                        ps.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+
+                        final String localBase = (getBridge() != null && getBridge().getLocalUrl() != null)
+                            ? getBridge().getLocalUrl() + "/"
+                            : "https://localhost/";
+
+                        printWebView.setWebViewClient(new WebViewClient() {
+                            private boolean printed = false;
+
+                            @Override
+                            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                                try {
+                                    if (getBridge() != null && getBridge().getLocalServer() != null) {
+                                        return getBridge().getLocalServer().shouldInterceptRequest(request);
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                                return super.shouldInterceptRequest(view, request);
+                            }
+
+                            @Override
+                            public void onPageFinished(WebView view, String url) {
+                                if (printed) return;
+                                printed = true;
+                                view.postDelayed(() -> {
+                                    try {
+                                        PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                                        if (pm == null) return;
+                                        PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeJobName);
+                                        PrintAttributes attrs = new PrintAttributes.Builder()
+                                            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                                            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                                            .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                                            .build();
+                                        pm.print(safeJobName, adapter, attrs);
+                                    } catch (Exception ignored) {
+                                    }
+                                }, 350);
+                            }
+                        });
+
+                        printWebView.loadDataWithBaseURL(
+                            localBase,
+                            htmlContent,
+                            "text/html",
+                            "UTF-8",
+                            null
+                        );
+                    } catch (Exception ignored) {
+                    }
+                });
                 return true;
             } catch (Exception ignored) {
                 return false;
@@ -830,6 +933,13 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {
             }
             nativeTts = null;
+        }
+        if (activePrintWebView != null) {
+            try {
+                activePrintWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            activePrintWebView = null;
         }
         ttsReady = false;
         super.onDestroy();

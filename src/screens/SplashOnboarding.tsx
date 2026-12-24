@@ -4,13 +4,14 @@ import {
   CheckCircle2,
   ExternalLink,
   Languages,
+  Play,
   RefreshCw,
   Volume2,
   XCircle,
 } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
 import { useDeviceVoices } from "../hooks/useDeviceVoices";
-import { openDeviceTtsSettings } from "../lib/ttsEngine";
+import { hasNativeAndroidTts, openDeviceTtsSettings } from "../lib/ttsEngine";
 import { BrandMark } from "../components/BrandMark";
 import { t } from "../i18n";
 import { triggerHaptic } from "../lib/rtl";
@@ -22,9 +23,113 @@ export const SplashOnboarding: React.FC = () => {
   const { voiceStatus, checkingVoices, recheckVoices } = useDeviceVoices();
 
   const [step, setStep] = useState(0);
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [voiceTestMessage, setVoiceTestMessage] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
   const touchStartXRef = useRef<number | null>(null);
 
   const isRtl = uiLang === "ur";
+
+  const handleTestEnglishVoice = () => {
+    triggerHaptic("selection");
+    setVoiceTestMessage(null);
+    const sample = t(uiLang, "testVoiceSample");
+    const bridge = (
+      window as unknown as {
+        KitabSunoNativeTts?: {
+          speak?: (
+            id: string,
+            text: string,
+            lang: string,
+            voice: string,
+            rate: number,
+            pitch: number,
+            volume: number,
+            mode: number
+          ) => boolean;
+        };
+      }
+    ).KitabSunoNativeTts;
+
+    if (hasNativeAndroidTts() && bridge?.speak) {
+      setTestingVoice(true);
+      try {
+        const started = bridge.speak(
+          `onboarding_test_${Date.now()}`,
+          sample,
+          "en-US",
+          "",
+          1.0,
+          1.0,
+          1.0,
+          0
+        );
+        if (started) {
+          setVoiceTestMessage({ tone: "ok", text: t(uiLang, "testVoiceOk") });
+        } else {
+          setVoiceTestMessage({
+            tone: "error",
+            text: t(uiLang, "testVoiceFailed"),
+          });
+        }
+      } catch {
+        setVoiceTestMessage({
+          tone: "error",
+          text: t(uiLang, "testVoiceFailed"),
+        });
+      } finally {
+        window.setTimeout(() => setTestingVoice(false), 1200);
+      }
+      return;
+    }
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      const voices = window.speechSynthesis.getVoices();
+      const enVoice = voices.find((v) =>
+        (v.lang || "").toLowerCase().startsWith("en")
+      );
+      if (!enVoice && voices.length === 0) {
+        setVoiceTestMessage({
+          tone: "error",
+          text: t(uiLang, "testVoiceFailed"),
+        });
+        return;
+      }
+      setTestingVoice(true);
+      try {
+        window.speechSynthesis.cancel();
+        const utt = new SpeechSynthesisUtterance(sample);
+        utt.lang = enVoice?.lang || "en-US";
+        if (enVoice) utt.voice = enVoice;
+        utt.onend = () => {
+          setTestingVoice(false);
+          setVoiceTestMessage({ tone: "ok", text: t(uiLang, "testVoiceOk") });
+        };
+        utt.onerror = () => {
+          setTestingVoice(false);
+          setVoiceTestMessage({
+            tone: "error",
+            text: t(uiLang, "testVoiceFailed"),
+          });
+        };
+        window.speechSynthesis.speak(utt);
+      } catch {
+        setTestingVoice(false);
+        setVoiceTestMessage({
+          tone: "error",
+          text: t(uiLang, "testVoiceFailed"),
+        });
+      }
+      return;
+    }
+
+    setVoiceTestMessage({
+      tone: "error",
+      text: t(uiLang, "testVoiceFailed"),
+    });
+  };
 
   const goNext = () => {
     triggerHaptic("selection");
@@ -71,18 +176,24 @@ export const SplashOnboarding: React.FC = () => {
             <button
               type="button"
               onClick={() => updateSettings({ uiLanguage: "en" })}
-              className="min-h-[38px] px-3 rounded-lg text-xs font-semibold bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                uiLang === "en"
+                  ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
+                  : "text-[var(--ks-text-secondary)] hover:text-[var(--ks-text)]"
+              }`}
             >
               EN
             </button>
             <button
               type="button"
-              disabled
-              aria-disabled="true"
-              title={t(uiLang, "comingSoon")}
-              className="min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium text-[var(--ks-text-muted)] opacity-60 cursor-not-allowed"
+              onClick={() => updateSettings({ uiLanguage: "ur" })}
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                uiLang === "ur"
+                  ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)]"
+                  : "text-[var(--ks-text-secondary)] hover:text-[var(--ks-text)]"
+              }`}
             >
-              اردو · {t(uiLang, "comingSoon")}
+              اردو
             </button>
           </div>
 
@@ -175,47 +286,95 @@ export const SplashOnboarding: React.FC = () => {
             </div>
 
             <div className="ks-card divide-y divide-[var(--ks-border)]">
-              <div className="px-4 py-3 flex items-center justify-between gap-2">
-                <span className="text-sm font-medium">
-                  {`${t(uiLang, "langEnglish")} (en-US)`}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                    voiceStatus.hasEnglishVoice
-                      ? "text-[var(--ks-success)]"
-                      : "text-[var(--ks-warning)]"
-                  }`}
-                >
-                  {voiceStatus.hasEnglishVoice ? (
-                    <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{t(uiLang, "voiceReady")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <XCircle className="w-4 h-4" />
-                      <span>{t(uiLang, "voiceMissing")}</span>
-                    </>
-                  )}
-                </span>
-              </div>
-              {[
-                `${t(uiLang, "langUrdu")} (ur-PK)`,
-                `${t(uiLang, "langArabic")} (ar-SA)`,
-              ].map((label) => (
+              {(
+                [
+                  {
+                    label: `${t(uiLang, "langEnglish")} (en-US)`,
+                    ready: voiceStatus.hasEnglishVoice,
+                  },
+                  {
+                    label: `${t(uiLang, "langArabic")} (ar-SA)`,
+                    ready: voiceStatus.hasArabicVoice,
+                  },
+                ] as const
+              ).map(({ label, ready }) => (
                 <div
                   key={label}
-                  className="px-4 py-3 flex items-center justify-between gap-2 text-[var(--ks-text-muted)]"
+                  className="px-4 py-3 flex items-center justify-between gap-2"
                 >
                   <span className="text-sm font-medium">{label}</span>
-                  <span className="text-xs font-semibold">
-                    {t(uiLang, "comingSoon")}
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                      ready
+                        ? "text-[var(--ks-success)]"
+                        : "text-[var(--ks-warning)]"
+                    }`}
+                  >
+                    {ready ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>{t(uiLang, "voiceReady")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="w-4 h-4" />
+                        <span>{t(uiLang, "voiceMissing")}</span>
+                      </>
+                    )}
                   </span>
                 </div>
               ))}
+              <div className="px-4 py-3 flex items-center justify-between gap-2 text-[var(--ks-text-muted)]">
+                <span className="text-sm font-medium">
+                  {t(uiLang, "langUrdu")}
+                </span>
+                <span className="text-xs font-semibold">
+                  {t(uiLang, "comingSoon")}
+                </span>
+              </div>
             </div>
 
-            {!voiceStatus.hasEnglishVoice && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={testingVoice}
+                  onClick={handleTestEnglishVoice}
+                  className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--ks-accent)] hover:bg-[var(--ks-accent-hover)] text-[var(--ks-accent-fg)] text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-70"
+                >
+                  <Play className="w-4 h-4 fill-current shrink-0" />
+                  <span>
+                    {testingVoice
+                      ? t(uiLang, "testVoicePlaying")
+                      : t(uiLang, "testVoiceBtn")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void recheckVoices()}
+                  className="min-h-[48px] px-4 rounded-xl border border-[var(--ks-border-strong)] bg-[var(--ks-bg-elevated)] text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${checkingVoices ? "animate-spin" : ""}`}
+                  />
+                  <span>{t(uiLang, "recheckVoices")}</span>
+                </button>
+              </div>
+              {voiceTestMessage && (
+                <p
+                  role="status"
+                  className={`text-xs font-medium px-3 py-2 rounded-xl ${
+                    voiceTestMessage.tone === "ok"
+                      ? "bg-[var(--ks-accent-soft)] text-[var(--ks-accent)]"
+                      : "bg-[var(--ks-warning-soft)] text-[var(--ks-warning)]"
+                  }`}
+                >
+                  {voiceTestMessage.text}
+                </p>
+              )}
+            </div>
+
+            {(!voiceStatus.hasEnglishVoice || !voiceStatus.hasArabicVoice) && (
               <div className="rounded-2xl border border-[var(--ks-warning)]/35 bg-[var(--ks-warning-soft)] p-4 space-y-3">
                 <div className="text-sm font-bold text-[var(--ks-warning)]">
                   {t(uiLang, "voiceInstallGuideTitle")}

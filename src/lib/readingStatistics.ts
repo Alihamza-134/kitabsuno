@@ -57,6 +57,7 @@ export interface DashboardBookRow {
   uniqueVocabCount: number;
   highlightsCount: number;
   notesCount: number;
+  noReadingTimeLogged: boolean;
 }
 
 export interface RecentVocabularyItem {
@@ -78,6 +79,7 @@ export interface ReadingDashboardData {
   todayGoalPct: number;
   streakDays: number;
   completedBooks: number;
+  completedWithoutTime: boolean;
   inProgressBooks: number;
   unreadBooks: number;
   totalBooks: number;
@@ -285,6 +287,7 @@ export function computeReadingStatisticsDashboard(params: {
       uniqueVocabCount: bookWordsSet.size,
       highlightsCount: book.highlights?.length || 0,
       notesCount: book.notes?.length || 0,
+      noReadingTimeLogged: false,
     });
   }
 
@@ -474,10 +477,16 @@ export function computeReadingStatisticsDashboard(params: {
   const completionRatePct =
     totalBooks > 0 ? Math.round((completedBooks / totalBooks) * 100) : 0;
 
+  const totalTrackedSeconds = Math.max(timerStats.totalSeconds, windowSeconds);
+  const completedWithoutTime = completedBooks > 0 && totalTrackedSeconds === 0;
+  for (const row of bookRows) {
+    row.noReadingTimeLogged = row.isFinished && totalTrackedSeconds === 0;
+  }
+
   return {
     timeframe,
     todaySeconds: timerStats.todaySeconds,
-    totalSeconds: Math.max(timerStats.totalSeconds, windowSeconds),
+    totalSeconds: totalTrackedSeconds,
     windowSeconds,
     activeDaysInWindow,
     avgMinutesPerActiveDay,
@@ -485,6 +494,7 @@ export function computeReadingStatisticsDashboard(params: {
     todayGoalPct,
     streakDays: timerStats.streakDays,
     completedBooks,
+    completedWithoutTime,
     inProgressBooks,
     unreadBooks,
     totalBooks,

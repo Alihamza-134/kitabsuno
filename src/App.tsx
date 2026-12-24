@@ -2,8 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useRef } from "react";
-import { AlertTriangle, CheckCircle2, FolderCheck, Trash2 } from "lucide-react";
+import { Suspense, lazy, useEffect, useRef } from "react";
+import { AlertTriangle, CheckCircle2, FolderCheck, Loader2, Trash2 } from "lucide-react";
 import { useAppStore } from "./store/useAppStore";
 import { useThemeSync } from "./hooks/useThemeSync";
 import { AppShell } from "./components/AppShell";
@@ -21,6 +21,8 @@ import { VoicesDictionaryScreen } from "./screens/VoicesDictionaryScreen";
 import { OcrManagerScreen } from "./screens/OcrManagerScreen";
 import { ReadingStatisticsScreen } from "./screens/ReadingStatisticsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
+
+const LazyToolsScreen = lazy(() => import("./screens/ToolsScreen"));
 import { t } from "./i18n";
 import { formatBytes, triggerHaptic } from "./lib/rtl";
 import { Capacitor } from "@capacitor/core";
@@ -449,6 +451,19 @@ export default function App() {
     }
 
     switch (activeTab) {
+      case "tools":
+        return (
+          <Suspense
+            fallback={
+              <div className="min-h-[60dvh] flex items-center justify-center gap-2 text-xs text-[var(--ks-text-muted)]">
+                <Loader2 className="w-5 h-5 animate-spin text-[var(--ks-accent)]" />
+                <span>{t(settings.uiLanguage, "toolsProcessing")}</span>
+              </div>
+            }
+          >
+            <LazyToolsScreen />
+          </Suspense>
+        );
       case "nowPlaying":
         return <NowPlayingScreen />;
       case "settings":

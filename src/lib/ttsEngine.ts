@@ -17,6 +17,8 @@ export interface TtsStateSnapshot {
   activeEngineLabel: string;
   activeVoiceLanguage?: MonolingualCode;
   fallbackNotice?: string;
+  missingVoiceLanguage?: MonolingualCode;
+  errorRequiresVoiceInstall?: boolean;
 }
 
 export interface HybridTtsConfig {
@@ -424,6 +426,8 @@ export class HybridTtsController {
   private activeEngineLabel = "On-Device TTS";
   private activeVoiceLanguage: MonolingualCode | undefined;
   private fallbackNotice: string | undefined;
+  private missingVoiceLanguage: MonolingualCode | undefined;
+  private errorRequiresVoiceInstall = false;
 
   private playSessionId = 0;
   private uttCounter = 0;
@@ -532,6 +536,8 @@ export class HybridTtsController {
     this.isBuffering = false;
     this.activeWordIdx = -1;
     this.fallbackNotice = undefined;
+    this.missingVoiceLanguage = undefined;
+    this.errorRequiresVoiceInstall = false;
     this.emitState();
   }
 
@@ -591,7 +597,44 @@ export class HybridTtsController {
     this.isPlaying = true;
     this.isBuffering = false;
     this.fallbackNotice = undefined;
+    this.missingVoiceLanguage = undefined;
+    this.errorRequiresVoiceInstall = false;
     this.emitState();
+
+    // If the target sentence language has zero installed voices and we're running on a device
+    // with no fallback English voice either, pause immediately at current position instead of skipping.
+    const targetSentence = this.sentences[boundedSentence];
+    if (targetSentence.language === "ur") {
+      this.isPlaying = false;
+      this.isBuffering = false;
+      this.activeWordIdx = startWord > 0 ? startWord : -1;
+      this.missingVoiceLanguage = "ur";
+      this.errorRequiresVoiceInstall = false;
+      this.fallbackNotice =
+        "Urdu audio (voice) is coming soon. Urdu reading, text display, and OCR stay active.";
+      this.emitState();
+      return;
+    }
+
+    const hasAnyActiveVoice =
+      this.voiceStatus.hasEnglishVoice || this.voiceStatus.hasArabicVoice;
+    const isTargetMissingVoice =
+      (targetSentence.language === "ar" && !this.voiceStatus.hasArabicVoice) ||
+      (targetSentence.language === "en" && !this.voiceStatus.hasEnglishVoice);
+
+    if (!hasAnyActiveVoice || (isTargetMissingVoice && hasNativeAndroidTts())) {
+      this.isPlaying = false;
+      this.isBuffering = false;
+      this.activeWordIdx = startWord > 0 ? startWord : -1;
+      this.missingVoiceLanguage = targetSentence.language;
+      this.errorRequiresVoiceInstall = true;
+      this.fallbackNotice =
+        targetSentence.language === "ar"
+          ? "Arabic voice is not installed yet. Tap Install voice to download it in device Text-to-Speech settings."
+          : "No English speech voice is installed on this device. Tap Install voice to check Text-to-Speech settings.";
+      this.emitState();
+      return;
+    }
 
     if (hasNativeAndroidTts()) {
       this.startNativeAndroidQueue(session, boundedSentence, startWord);
@@ -645,16 +688,35 @@ export class HybridTtsController {
         return;
       }
 
-      if (detail.type === "done" || detail.type === "error") {
+      if (detail.type === "error") {
+        // On any native TTS error: stop playback immediately, KEEP exact reading position,
+        // never skip ahead and never mark the book finished.
+        this.nativeUtteranceMap.delete(detail.id);
+        this.queuedSentenceCache.delete(sentenceIdx);
+        this.playSessionId++;
+        this.stopEngineOnly();
+        this.isPlaying = false;
+        this.isBuffering = false;
+        this.activeSentenceIdx = sentenceIdx;
+        this.activeWordIdx = segment.startWordIndex > 0 ? segment.startWordIndex : -1;
+        this.missingVoiceLanguage = segment.language;
+        this.errorRequiresVoiceInstall = segment.language !== "ur";
+        this.fallbackNotice =
+          segment.language === "ur"
+            ? "Urdu audio (voice) is coming soon. Urdu reading, text display, and OCR stay active."
+            : segment.language === "ar"
+              ? "Arabic voice could not play. Check or install an Arabic voice in Text-to-Speech settings."
+              : "Playback paused because the device voice encountered an error. Tap Install voice to check your speech engine.";
+        this.emitState();
+        return;
+      }
+
+      if (detail.type === "done") {
         this.nativeUtteranceMap.delete(detail.id);
         const queued = this.queuedSentenceCache.get(sentenceIdx);
         const lastUttId = queued?.uttIds[queued.uttIds.length - 1];
         if (lastUttId === detail.id) {
           this.queuedSentenceCache.delete(sentenceIdx);
-          if (detail.type === "error") {
-            this.fallbackNotice =
-              "Android TextToSpeech could not speak this sentence. Check installed language voice data.";
-          }
           // Advance if no next sentence was already queued on Android native queue
           const nextIdx = sentenceIdx + 1;
           if (nextIdx >= this.sentences.length) {
@@ -783,16 +845,12 @@ export class HybridTtsController {
       uttIds.push(uttId);
       dispatchedCount++;
 
-      if (seg.language === "ur" && !this.voiceStatus.hasUrduVoice) {
+      if (seg.language === "ur") {
         this.fallbackNotice =
-          "Urdu voice is not installed in Android TextToSpeech. Open Voice Picker to install Google Urdu voice.";
-      } else if (
-        seg.language === "ar" &&
-        !this.voiceStatus.hasArabicVoice &&
-        !this.voiceStatus.hasUrduVoice
-      ) {
+          "Urdu audio (voice) is coming soon. Urdu reading, text display, and OCR stay active.";
+      } else if (seg.language === "ar" && !this.voiceStatus.hasArabicVoice) {
         this.fallbackNotice =
-          "Arabic voice is not installed in Android TextToSpeech. Open Voice Picker to install Google Arabic voice.";
+          "Arabic voice is not installed in Android TextToSpeech. Tap Install voice to download it.";
       }
     }
 
@@ -830,38 +888,36 @@ export class HybridTtsController {
   ): void {
     this.activeEngineLabel = this.voiceStatus.nativeEngineName || "Android TTS";
 
-    let idx = startSentenceIdx;
-    let queuedCurrent = false;
-    while (idx < this.sentences.length) {
-      if (
-        this.enqueueNativeSentence(
-          session,
-          idx,
-          idx === startSentenceIdx ? startWordIdx : 0,
-          true
-        )
-      ) {
-        queuedCurrent = true;
-        this.activeSentenceIdx = idx;
-        this.activeVoiceLanguage = this.sentences[idx].language;
-        this.emitState();
-        // Pre-queue the next 2 sentences immediately so transitions have zero gap
-        this.enqueueNextNativeSentence(session, idx + 1);
-        this.enqueueNextNativeSentence(session, idx + 2);
-        break;
-      }
-      idx++;
+    const currentSentence = this.sentences[startSentenceIdx];
+    const queuedCurrent = currentSentence
+      ? this.enqueueNativeSentence(session, startSentenceIdx, startWordIdx, true)
+      : false;
+
+    if (queuedCurrent) {
+      this.activeSentenceIdx = startSentenceIdx;
+      this.activeVoiceLanguage = currentSentence.language;
+      this.emitState();
+      // Pre-queue the next 2 sentences immediately so transitions have zero gap
+      this.enqueueNextNativeSentence(session, startSentenceIdx + 1);
+      this.enqueueNextNativeSentence(session, startSentenceIdx + 2);
+      return;
     }
 
-    if (!queuedCurrent && session === this.playSessionId) {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        void this.speakWithWebSpeech(session, startSentenceIdx, startWordIdx);
-        return;
-      }
+    if (session === this.playSessionId) {
+      // Never skip sentences or silently fall through to finish the book on native failure.
       this.isPlaying = false;
-      this.activeWordIdx = -1;
+      this.isBuffering = false;
+      this.activeSentenceIdx = startSentenceIdx;
+      this.activeWordIdx = startWordIdx > 0 ? startWordIdx : -1;
+      const lang = currentSentence?.language || "en";
+      this.missingVoiceLanguage = lang;
+      this.errorRequiresVoiceInstall = lang !== "ur";
       this.fallbackNotice =
-        "Android TextToSpeech could not start playback. Check system TTS engine in Voice Picker.";
+        lang === "ur"
+          ? "Urdu audio (voice) is coming soon. Urdu reading, text display, and OCR stay active."
+          : lang === "ar"
+            ? "No Arabic voice is available. Tap Install voice to set it up in device Text-to-Speech settings."
+            : "Android Text-to-Speech could not start playback. Tap Install voice to check your speech engine.";
       this.emitState();
     }
   }
@@ -909,7 +965,27 @@ export class HybridTtsController {
 
       for (const seg of segments) {
         if (session !== this.playSessionId) return;
-        await this.speakSingleWebSegment(synth, session, idx, seg);
+        const outcome = await this.speakSingleWebSegment(synth, session, idx, seg);
+        if (outcome === "error") {
+          if (session !== this.playSessionId) return;
+          this.isPlaying = false;
+          this.isBuffering = false;
+          this.activeSentenceIdx = idx;
+          this.activeWordIdx = seg.startWordIndex > 0 ? seg.startWordIndex : -1;
+          this.missingVoiceLanguage = seg.language;
+          this.errorRequiresVoiceInstall = seg.language !== "ur";
+          this.fallbackNotice =
+            seg.language === "ur"
+              ? "Urdu audio (voice) is coming soon. Urdu reading, text display, and OCR stay active."
+              : seg.language === "ar"
+                ? "Arabic voice is unavailable or failed. Install an Arabic voice in your device speech settings."
+                : "Speech playback paused due to a voice error. Install or check a voice in device speech settings.";
+          this.emitState();
+          return;
+        }
+        if (outcome === "cancelled") {
+          return;
+        }
       }
 
       idx++;
@@ -928,10 +1004,10 @@ export class HybridTtsController {
     session: number,
     sentenceIdx: number,
     seg: DeviceTtsSegment
-  ): Promise<void> {
+  ): Promise<"done" | "error" | "cancelled"> {
     return new Promise((resolve) => {
       if (session !== this.playSessionId) {
-        resolve();
+        resolve("cancelled");
         return;
       }
 
@@ -981,11 +1057,16 @@ export class HybridTtsController {
 
       utt.onend = () => {
         this.currentWebUtterance = null;
-        resolve();
+        resolve(session === this.playSessionId ? "done" : "cancelled");
       };
-      utt.onerror = () => {
+      utt.onerror = (ev) => {
         this.currentWebUtterance = null;
-        resolve();
+        const errCode = (ev as SpeechSynthesisErrorEvent | undefined)?.error;
+        if (session !== this.playSessionId || errCode === "canceled" || errCode === "interrupted") {
+          resolve("cancelled");
+          return;
+        }
+        resolve("error");
       };
 
       this.currentWebUtterance = utt;
@@ -993,7 +1074,7 @@ export class HybridTtsController {
         synth.speak(utt);
       } catch {
         this.currentWebUtterance = null;
-        resolve();
+        resolve("error");
       }
     });
   }
@@ -1029,6 +1110,8 @@ export class HybridTtsController {
       activeEngineLabel: this.activeEngineLabel,
       activeVoiceLanguage: this.activeVoiceLanguage,
       fallbackNotice: this.fallbackNotice,
+      missingVoiceLanguage: this.missingVoiceLanguage,
+      errorRequiresVoiceInstall: this.errorRequiresVoiceInstall,
     });
   }
 }

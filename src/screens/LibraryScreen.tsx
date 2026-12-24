@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Link2,
   List,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -69,6 +70,7 @@ export const LibraryScreen: React.FC = () => {
   const [sortBy, setSortBy] = useState<SortKey>("recent");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [sortSheetOpen, setSortSheetOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [swipedBookId, setSwipedBookId] = useState<string | null>(null);
   const { isTabletOrDesktop } = useResponsiveLayout();
@@ -219,21 +221,7 @@ export const LibraryScreen: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-0.5 shrink-0">
-              {!isTabletOrDesktop && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("selection");
-                    pushSubScreen({ type: "stats" });
-                  }}
-                  aria-label={t(uiLang, "statsTitle")}
-                  className="touch-target flex items-center justify-center rounded-xl hover:bg-[var(--ks-bg-subtle)] transition-colors"
-                >
-                  <BarChart3 className="w-5 h-5" />
-                </button>
-              )}
-
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -250,32 +238,13 @@ export const LibraryScreen: React.FC = () => {
                 type="button"
                 onClick={() => {
                   triggerHaptic("selection");
-                  setViewMode((v) => (v === "grid" ? "list" : "grid"));
+                  setMoreMenuOpen(true);
                 }}
-                aria-label={
-                  viewMode === "grid"
-                    ? t(uiLang, "viewList")
-                    : t(uiLang, "viewGrid")
-                }
-                className="touch-target flex items-center justify-center rounded-xl hover:bg-[var(--ks-bg-subtle)] transition-colors"
+                aria-label={t(uiLang, "moreMenu")}
+                className="min-h-[48px] px-3 rounded-xl hover:bg-[var(--ks-bg-subtle)] transition-colors flex items-center gap-1.5 text-xs font-semibold text-[var(--ks-text)]"
               >
-                {viewMode === "grid" ? (
-                  <List className="w-5 h-5" />
-                ) : (
-                  <LayoutGrid className="w-5 h-5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic("selection");
-                  setSortSheetOpen(true);
-                }}
-                aria-label={t(uiLang, "sortBy")}
-                className="touch-target flex items-center justify-center rounded-xl hover:bg-[var(--ks-bg-subtle)] transition-colors"
-              >
-                <ArrowUpDown className="w-5 h-5" />
+                <MoreHorizontal className="w-5 h-5" />
+                <span>{t(uiLang, "moreMenu")}</span>
               </button>
             </div>
           </div>
@@ -310,38 +279,40 @@ export const LibraryScreen: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* Filter Segment Strip */}
-            <div
-              role="tablist"
-              aria-label="Filter library"
-              className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
-            >
-              {filterChips.map((chip) => {
-                const active = filter === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      triggerHaptic("selection");
-                      setFilter(chip.id);
-                    }}
-                    className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors ${
-                      active
-                        ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-transparent"
-                        : "bg-[var(--ks-bg-elevated)] text-[var(--ks-text-secondary)] border-[var(--ks-border)] hover:bg-[var(--ks-bg-subtle)]"
-                    }`}
-                  >
-                    {chip.label}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Filter Segment Strip (hidden until 2+ books make filtering useful) */}
+            {books.length >= 2 && (
+              <div
+                role="tablist"
+                aria-label="Filter library"
+                className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+              >
+                {filterChips.map((chip) => {
+                  const active = filter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        setFilter(chip.id);
+                      }}
+                      className={`min-h-[48px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors ${
+                        active
+                          ? "bg-[var(--ks-accent)] text-[var(--ks-accent-fg)] border-transparent"
+                          : "bg-[var(--ks-bg-elevated)] text-[var(--ks-text-secondary)] border-[var(--ks-border)] hover:bg-[var(--ks-bg-subtle)]"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Featured Continue Reading Card */}
-            {continueBook && filter === "all" && (
+            {/* Featured Continue Reading Card (only when library has 2+ books to prevent duplicate card) */}
+            {continueBook && filter === "all" && books.length >= 2 && (
               <section aria-labelledby="continue-heading" className="space-y-2.5">
                 <h2
                   id="continue-heading"
@@ -686,6 +657,74 @@ export const LibraryScreen: React.FC = () => {
           </>
         )}
       </div>
+
+      {/* More Menu Bottom Sheet (Stats, View, Sort) */}
+      <BottomSheet
+        isOpen={moreMenuOpen}
+        onClose={() => setMoreMenuOpen(false)}
+        title={t(uiLang, "moreMenu")}
+        closeLabel={t(uiLang, "close")}
+      >
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("selection");
+              setMoreMenuOpen(false);
+              pushSubScreen({ type: "stats" });
+            }}
+            className="w-full min-h-[52px] px-4 rounded-xl flex items-center gap-3 text-sm font-medium hover:bg-[var(--ks-bg-subtle)]"
+          >
+            <BarChart3 className="w-5 h-5 text-[var(--ks-accent)] shrink-0" />
+            <span>{t(uiLang, "statsTitle")}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("selection");
+              setViewMode((v) => (v === "grid" ? "list" : "grid"));
+              setMoreMenuOpen(false);
+            }}
+            className="w-full min-h-[52px] px-4 rounded-xl flex items-center gap-3 text-sm font-medium hover:bg-[var(--ks-bg-subtle)]"
+          >
+            {viewMode === "grid" ? (
+              <List className="w-5 h-5 text-[var(--ks-accent)] shrink-0" />
+            ) : (
+              <LayoutGrid className="w-5 h-5 text-[var(--ks-accent)] shrink-0" />
+            )}
+            <span>
+              {viewMode === "grid"
+                ? t(uiLang, "viewList")
+                : t(uiLang, "viewGrid")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("selection");
+              setMoreMenuOpen(false);
+              setSortSheetOpen(true);
+            }}
+            className="w-full min-h-[52px] px-4 rounded-xl flex items-center justify-between gap-3 text-sm font-medium hover:bg-[var(--ks-bg-subtle)]"
+          >
+            <span className="flex items-center gap-3">
+              <ArrowUpDown className="w-5 h-5 text-[var(--ks-accent)] shrink-0" />
+              <span>{t(uiLang, "sortBy")}</span>
+            </span>
+            <span className="text-xs font-semibold text-[var(--ks-text-muted)]">
+              {sortBy === "recent"
+                ? t(uiLang, "sortRecent")
+                : sortBy === "title"
+                  ? t(uiLang, "sortTitle")
+                  : sortBy === "progress"
+                    ? t(uiLang, "sortProgress")
+                    : t(uiLang, "sortNewest")}
+            </span>
+          </button>
+        </div>
+      </BottomSheet>
 
       {/* Sort Bottom Sheet */}
       <BottomSheet
