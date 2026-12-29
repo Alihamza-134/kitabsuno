@@ -39,8 +39,8 @@ export default defineConfig(() => {
           id: '/',
           lang: 'en',
           dir: 'ltr',
-          name: 'KitabSuno — Offline Book & Document Reader',
-          short_name: 'KitabSuno',
+          name: 'Lafzora — Offline Book & Document Reader',
+          short_name: 'Lafzora',
           description:
             'Read and listen to PDF, EPUB, DOCX, TXT, and scanned English, Urdu, and Arabic books completely offline on your device.',
           categories: ['books', 'education', 'productivity', 'utilities'],
@@ -57,7 +57,7 @@ export default defineConfig(() => {
               sizes: '512x512',
               type: 'image/png',
               form_factor: 'narrow',
-              label: 'KitabSuno Offline Book & Read-Aloud Reader',
+              label: 'Lafzora Offline Book & Read-Aloud Reader',
             },
           ],
           shortcuts: [

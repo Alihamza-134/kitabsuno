@@ -50,7 +50,7 @@ public class KitabSunoPlaybackService extends Service {
     private boolean pausedByTransientLoss = false;
     private boolean foregroundStarted = false;
 
-    private String currentTitle = "KitabSuno";
+    private String currentTitle = "Lafzora";
     private String currentSubtitle = "Offline Audiobook Reader";
     private boolean currentIsPlaying = false;
 

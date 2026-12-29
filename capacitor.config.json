@@ -1,6 +1,6 @@
 {
   "appId": "com.kitabsuno.app",
-  "appName": "KitabSuno",
+  "appName": "Lafzora",
   "webDir": "dist",
   "server": {
     "androidScheme": "https",

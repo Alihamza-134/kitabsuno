@@ -220,7 +220,7 @@ export const OcrManagerScreen: React.FC<OcrManagerScreenProps> = ({
       const cases = [
         {
           name: "Urdu (Auto Route)",
-          text: "کتاب سنو آف لائن مطالعہ کے لیے ہے",
+          text: "Lafzora آف لائن مطالعہ کے لیے ہے",
           rtl: true,
           font: "38px 'Noto Naskh Arabic', serif",
           expectedRtl: true,

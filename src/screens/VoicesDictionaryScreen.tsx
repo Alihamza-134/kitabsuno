@@ -35,9 +35,9 @@ import { triggerHaptic } from "../lib/rtl";
 import { t } from "../i18n";
 
 function previewSampleText(code: MonolingualCode | "other"): string {
-  if (code === "ur") return "Urdu voice audio is coming soon in KitabSuno.";
-  if (code === "ar") return "كتاب سنو يقرأ كتبك بصوت واضح.";
-  return "KitabSuno reads your books aloud offline.";
+  if (code === "ur") return "Urdu voice audio is coming soon in Lafzora.";
+  if (code === "ar") return "Lafzora يقرأ كتبك بصوت واضح.";
+  return "Lafzora reads your books aloud offline.";
 }
 
 function speakSampleDirect(
@@ -178,7 +178,7 @@ export const VoicesDictionaryScreen: React.FC = () => {
   const handleExportDictionary = async () => {
     const json = exportAdaptiveDictionaryJson();
     await saveBlobAsFile(
-      "kitabsuno-dictionary.json",
+      "lafzora-dictionary.json",
       new Blob([json], { type: "application/json;charset=utf-8" })
     );
   };
@@ -186,7 +186,7 @@ export const VoicesDictionaryScreen: React.FC = () => {
   const handleExportTrainingPairs = async () => {
     const json = exportTrainingPairsBundleJson();
     await saveBlobAsFile(
-      "kitabsuno-training-pairs.json",
+      "lafzora-training-pairs.json",
       new Blob([json], { type: "application/json;charset=utf-8" })
     );
   };

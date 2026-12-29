@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    name: Build KitabSuno Offline APK
+    name: Build Lafzora Offline APK
     runs-on: ubuntu-latest
 
     steps:
@@ -112,25 +112,25 @@ jobs:
       - name: Collect Build Artifacts, Checksums & Signing Fingerprint
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-output/Lafzora-${{ steps.ver.outputs.version_name }}-debug.apk"
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "apk-output/Lafzora-${{ steps.ver.outputs.version_name }}-release.apk"
           fi
           if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
-            cp android/app/build/outputs/bundle/release/app-release.aab "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.aab"
+            cp android/app/build/outputs/bundle/release/app-release.aab "apk-output/Lafzora-${{ steps.ver.outputs.version_name }}-release.aab"
           fi
 
           # Generate SHA256SUMS.txt
           (cd apk-output && sha256sum *.apk *.aab 2>/dev/null || sha256sum *.apk) > apk-output/SHA256SUMS.txt
 
           # Extract signing certificate SHA-256 fingerprint
-          TARGET_APK="apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-debug.apk"
-          if [ -f "apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.apk" ]; then
-            TARGET_APK="apk-output/KitabSuno-${{ steps.ver.outputs.version_name }}-release.apk"
+          TARGET_APK="apk-output/Lafzora-${{ steps.ver.outputs.version_name }}-debug.apk"
+          if [ -f "apk-output/Lafzora-${{ steps.ver.outputs.version_name }}-release.apk" ]; then
+            TARGET_APK="apk-output/Lafzora-${{ steps.ver.outputs.version_name }}-release.apk"
           fi
           APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           {
-            echo "KitabSuno APK Signing Certificate Fingerprint"
+            echo "Lafzora APK Signing Certificate Fingerprint"
             echo "Artifact: $(basename "$TARGET_APK")"
             if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
               "$APKSIGNER" verify --print-certs "$TARGET_APK"
@@ -142,7 +142,7 @@ jobs:
           cat apk-output/SHA256SUMS.txt
           cat apk-output/SIGNING_FINGERPRINT.txt
           {
-            echo "### KitabSuno Android Build Checksums"
+            echo "### Lafzora Android Build Checksums"
             echo '```text'
             cat apk-output/SHA256SUMS.txt
             echo '```'
@@ -156,7 +156,7 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KitabSuno-Android-Builds
+          name: Lafzora-Android-Builds
           path: apk-output/*
           retention-days: 30
 

@@ -238,7 +238,7 @@ export function exportTrainingPairsBundleJson(): string {
     {
       schemaVersion: 1,
       exportedAt: Date.now(),
-      note: "Offline OCR correction training pairs exported from KitabSuno for external PC/Colab fine-tuning (weights are never trained on-device).",
+      note: "Offline OCR correction training pairs exported from Lafzora for external PC/Colab fine-tuning (weights are never trained on-device).",
       pairCount: pairs.length,
       ocrCorrections: profile.ocrCorrections,
       pairs,

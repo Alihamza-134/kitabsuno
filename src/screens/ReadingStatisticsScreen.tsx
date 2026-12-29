@@ -106,7 +106,7 @@ export const ReadingStatisticsScreen: React.FC = () => {
     const csv = buildReadingStatisticsCsv(data);
     const stamp = new Date().toISOString().slice(0, 10);
     const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
-    await saveBlobAsFile(`kitabsuno-reading-stats-${stamp}.csv`, blob);
+    await saveBlobAsFile(`lafzora-reading-stats-${stamp}.csv`, blob);
     showToast(t(uiLang, "statsCsvExported"), "success");
   };
 

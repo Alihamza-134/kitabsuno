@@ -41,7 +41,7 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
 
   const handleExportTxt = async () => {
     const lines: string[] = [
-      `KitabSuno Notes & Highlights Export`,
+      `Lafzora Notes & Highlights Export`,
       `Exported: ${new Date().toISOString().slice(0, 10)}`,
       "----------------------------------------",
       "",
@@ -111,7 +111,7 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
 
     const content = hasItems
       ? `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trim()}\n`
-      : "KitabSuno Notes Export (Empty)\n";
+      : "Lafzora Notes Export (Empty)\n";
     const blob = new Blob(["\uFEFF", content], {
       type: "text/plain;charset=utf-8",
     });
@@ -121,9 +121,9 @@ export const AnnotationsScreen: React.FC<AnnotationsScreenProps> = ({
             scopedBooks[0].title
               .replace(/[\\/:*?"<>|]+/g, "")
               .trim()
-              .slice(0, 48) || "kitabsuno"
+              .slice(0, 48) || "lafzora"
           }-notes.txt`
-        : "kitabsuno-notes.txt";
+        : "lafzora-notes.txt";
     await saveBlobAsFile(filename, blob);
     showToast(t(uiLang, "bookTextExported"), "success");
   };

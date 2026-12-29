@@ -1,13 +1,13 @@
-# KitabSuno — 100% Offline Multilingual Book Reader
+# Lafzora — 100% Offline Multilingual Book Reader
 
-**KitabSuno** (`com.kitabsuno.app`) is a **100% offline, zero-cloud, open-source** Android & web book reader built for **Urdu (Nastaliq & Naskh), Arabic, English, and mixed-script books**. It parses PDF, EPUB, DOCX, TXT, and camera/gallery images directly on your phone and reads them aloud using your phone's built-in Android `TextToSpeech` engine.
+**Lafzora** (`com.kitabsuno.app`) is a **100% offline, zero-cloud, open-source** Android & web book reader built for **Urdu (Nastaliq & Naskh), Arabic, English, and mixed-script books**. It parses PDF, EPUB, DOCX, TXT, and camera/gallery images directly on your phone and reads them aloud using your phone's built-in Android `TextToSpeech` engine.
 
 - **Zero Paid Services & Zero Accounts:** No backend server, no API keys, no logins, no tracking, no analytics, no ads.
 - **Strict Offline Android APK:** `android.permission.INTERNET` is completely removed from `AndroidManifest.xml`. Every font (`Noto Nastaliq Urdu`, `Noto Naskh Arabic`, `Outfit`, `Lora`, `JetBrains Mono`), PDF worker/cmaps, Tesseract OCR WASM, and `urd`/`ara`/`eng` fast traineddata files are bundled locally inside the app.
 
 ## Features
 
-- **Local File & Share Support:** PDF (`pdfjs-dist` with password-protected & corrupt file handling), DOCX (`mammoth`), EPUB (`jszip`), TXT, and JPG/PNG/WebP images with interactive crop & 90° rotation (`ImageCropModal`). Supports Android **Open With / Share To KitabSuno** from WhatsApp, Files, and Gallery.
+- **Local File & Share Support:** PDF (`pdfjs-dist` with password-protected & corrupt file handling), DOCX (`mammoth`), EPUB (`jszip`), TXT, and JPG/PNG/WebP images with interactive crop & 90° rotation (`ImageCropModal`). Supports Android **Open With / Share To Lafzora** from WhatsApp, Files, and Gallery.
 - **Intelligent On-Device OCR:** Attempts the PDF text layer first and falls back per-page to offline Tesseract.js OCR (`urd+eng` / `ara+eng` / `eng`) only when needed. Queues background OCR with **Cancel**, **Pause/Resume**, **2–3 page prefetching**, **Auto / Urdu / Arabic / English language override**, and permanent **IndexedDB OCR caching**.
 - **Native Android Text-to-Speech:**
   - Lists installed voices grouped by language with **Urdu (`ur-PK`) prioritized first**.
@@ -37,12 +37,12 @@
 
 ## Architecture & 12-Screen Wireframes (Mobile 360–430px Portrait & RTL-Ready)
 
-KitabSuno uses a mobile-first, single-hand thumb-zone layout with logical CSS (`margin-inline`, `padding-inline`, `start`/`end`) and `.rtl-flip` directional icons. Tablet/Desktop (`>= 900px`) expands automatically to a 2-pane library + workspace split.
+Lafzora uses a mobile-first, single-hand thumb-zone layout with logical CSS (`margin-inline`, `padding-inline`, `start`/`end`) and `.rtl-flip` directional icons. Tablet/Desktop (`>= 900px`) expands automatically to a 2-pane library + workspace split.
 
 ```text
 [1. Splash & 3-Step Onboarding]       [2. Library / Home]
 +-----------------------------+       +-----------------------------+
-| [Skip]         [EN / اردو]  |       | KitabSuno   [Search] [View] |
+| [Skip]         [EN / اردو]  |       | Lafzora     [Search] [View] |
 |                             |       | +-------------------------+ |
 |       ( BrandMark )         |       | | [Cover] Continue Card   | |
 |   Listen offline & free     |       | | Urdu · PDF · 45%  [Play]| |
@@ -150,7 +150,7 @@ Add these 4 repository secrets in **GitHub → Settings → Secrets and variable
 
 ## Android Permissions & Privacy Guarantee
 
-KitabSuno declares **zero tracking, zero analytics, zero ads, and zero network permissions**:
+Lafzora declares **zero tracking, zero analytics, zero ads, and zero network permissions**:
 
 | Permission | Purpose |
 | --- | --- |
@@ -167,14 +167,14 @@ Every GitHub Actions build publishes `SHA256SUMS.txt` and `SIGNING_FINGERPRINT.t
 
 ```bash
 sha256sum -c SHA256SUMS.txt
-keytool -printcert -jarfile KitabSuno-*-release.apk
+keytool -printcert -jarfile Lafzora-*-release.apk
 # or with Android SDK build-tools:
-apksigner verify --print-certs KitabSuno-*-release.apk
+apksigner verify --print-certs Lafzora-*-release.apk
 ```
 
 ## WhatsApp-Style Persistent Storage & In-Place Reading (No Picker Required)
 
-KitabSuno **never** asks the user to choose a folder at install or first launch. Instead, on Android it automatically initializes two clean tiers:
+Lafzora **never** asks the user to choose a folder at install or first launch. Instead, on Android it automatically initializes two clean tiers:
 
 1. **Persistent Library Root** (`/storage/emulated/0/Android/media/com.kitabsuno.app/KitabSuno/` via `Context.getExternalMediaDirs()`):
    - Preserved by Android across app uninstall & reinstall without requiring permissions.
@@ -191,16 +191,16 @@ KitabSuno/
    - Stores temporary rendered page bitmaps & imported/shared copies within the configurable `cacheMaxMb` limit (LRU eviction + one-tap **Clear cache** in **Settings → Storage**).
 3. **In-Place Reading & Folder Linking (SAF)**:
    - Books opened via **Choose file** or **Add folder** remain in place via persisted Storage Access Framework (`content://`) URIs and byte-range PDF streaming (`openPdfFromExternalUri`), avoiding duplicate large PDF copies.
-   - External files opened via **"Open with / Share to KitabSuno"** read in place by default (`keepSharedIntentCopy` is OFF by default).
-   - If a user moves or renames an external file, KitabSuno detects it by fingerprint and displays **"Linked file missing — tap to relink"**.
-   - **Non-Destructive Delete Default:** Removing a book deletes only KitabSuno's library metadata/cache by default (`appOnly`). Original device files are never deleted unless the source supports SAF deletion AND the user explicitly checks **"Also delete the original file from device storage"**.
+   - External files opened via **"Open with / Share to Lafzora"** read in place by default (`keepSharedIntentCopy` is OFF by default).
+   - If a user moves or renames an external file, Lafzora detects it by fingerprint and displays **"Linked file missing — tap to relink"**.
+   - **Non-Destructive Delete Default:** Removing a book deletes only Lafzora's library metadata/cache by default (`appOnly`). Original device files are never deleted unless the source supports SAF deletion AND the user explicitly checks **"Also delete the original file from device storage"**.
 
 ## Installing Urdu Offline Voice on Android
 
-1. Open **Settings → Accessibility → Text-to-speech output** (or tap **Install Urdu Voice** inside KitabSuno).
+1. Open **Settings → Accessibility → Text-to-speech output** (or tap **Install Urdu Voice** inside Lafzora).
 2. Ensure **Speech Recognition and Synthesis from Google** is selected as the preferred engine.
 3. Open engine Settings (gear icon) → **Install voice data** → **Urdu (Pakistan)** and download the offline voice pack.
-4. Return to KitabSuno — the Urdu voice will be detected automatically.
+4. Return to Lafzora — the Urdu voice will be detected automatically.
 
 ## Urdu + Arabic OCR Quality, Diagnostics & Offline PC Training
 
@@ -214,7 +214,7 @@ KitabSuno/
 
 - [ ] **Zero-Picker Launch & Reinstall Restore (Android 10 / 11 / 12 / 13 / 14+)**: Install APK, verify no folder picker appears, import books + notes + edits, uninstall, reinstall, and verify `"Restoring your library..."` restores books, `ocr.jsonl`, and `state.json` automatically.
 - [ ] **In-Place File, Folder Linking & Relinking**: Use **Add folder** and **Choose file**, verify zero duplicate copies in cache, rename/move a linked file on device, confirm **"Linked file missing — tap to relink"** and **Relink all** restore access seamlessly.
-- [ ] **Non-Destructive Delete**: Delete a linked book and verify the default action removes only KitabSuno's entry/cache while keeping the original file intact on storage.
+- [ ] **Non-Destructive Delete**: Delete a linked book and verify the default action removes only Lafzora's entry/cache while keeping the original file intact on storage.
 - [ ] **Watermark Masking, Script Routing & Quality Gate**: Run OCR on watermarked Urdu Nastaliq, Arabic Naskh, and clean English scans; verify watermark headers are masked, Urdu is not misrouted to `ara`, garbled results raise the `"low_quality"` warning banner, and TTS refuses garbled auto-read.
 - [ ] **Release R8 / ProGuard Build & Signature Check**: Run GitHub Actions `Build Android APK & AAB`, verify `minifyEnabled true` + `shrinkResources true` release APK installs, JS bridges (`KitabSunoNativeTts`, `KitabSunoMedia`, `KitabSunoFileSaver`, `LibraryFolder`) all respond, and `SHA256SUMS.txt` / `SIGNING_FINGERPRINT.txt` match.
 - [ ] **RTL & LTR Parity (`ur` / `en`) + 5 Themes + 200% Font Scale**: Verify `html[dir]`, `.rtl-flip`, `Light`/`Dark`/`Sepia`/`AMOLED`/`System` themes, and Nastaliq `line-height >= 2.0` at 200% scaling.

@@ -947,7 +947,7 @@ export function createMemoryFolderDriver(
 
   return {
     backend: "opfs",
-    displayName: options?.displayName || "KitabSuno App Storage",
+    displayName: options?.displayName || "Lafzora App Storage",
 
     dumpFiles() {
       const out: Record<string, Uint8Array> = {};
@@ -1188,7 +1188,7 @@ export async function getActiveFolderDriver(): Promise<FolderDriver | null> {
         const kitDir = await root.getDirectoryHandle("KitabSuno", { create: true });
         cachedDriver = createOpfsDriver(
           kitDir,
-          cfg.displayName || "KitabSuno App Storage"
+          cfg.displayName || "Lafzora App Storage"
         );
         return cachedDriver;
       }
@@ -1198,7 +1198,7 @@ export async function getActiveFolderDriver(): Promise<FolderDriver | null> {
     if (!sharedVirtualFallbackDriver) {
       sharedVirtualFallbackDriver = createMemoryFolderDriver(
         {},
-        { displayName: cfg.displayName || "KitabSuno App Storage", persistToIdb: true }
+        { displayName: cfg.displayName || "Lafzora App Storage", persistToIdb: true }
       );
     }
     cachedDriver = sharedVirtualFallbackDriver;
@@ -1252,7 +1252,7 @@ export async function ensurePersistentLibraryInitialized(): Promise<{
 
   const cfg: LibraryFolderConfig = {
     backend: "opfs",
-    displayName: "KitabSuno App Storage",
+    displayName: "Lafzora App Storage",
     configuredAt: existing?.configuredAt || Date.now(),
   };
   saveFolderConfig(cfg);

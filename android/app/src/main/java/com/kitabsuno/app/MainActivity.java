@@ -728,7 +728,7 @@ public class MainActivity extends BridgeActivity {
             try {
                 Intent serviceIntent = new Intent(MainActivity.this, KitabSunoPlaybackService.class);
                 serviceIntent.setAction(KitabSunoPlaybackService.ACTION_UPDATE);
-                serviceIntent.putExtra(KitabSunoPlaybackService.EXTRA_TITLE, title != null ? title : "KitabSuno");
+                serviceIntent.putExtra(KitabSunoPlaybackService.EXTRA_TITLE, title != null ? title : "Lafzora");
                 serviceIntent.putExtra(KitabSunoPlaybackService.EXTRA_SUBTITLE, subtitle != null ? subtitle : "");
                 serviceIntent.putExtra(KitabSunoPlaybackService.EXTRA_IS_PLAYING, isPlaying);
                 if (isPlaying) {
@@ -839,7 +839,7 @@ public class MainActivity extends BridgeActivity {
                 return false;
             }
             final String safeJobName = (jobName == null || jobName.trim().isEmpty())
-                ? "KitabSuno-Document"
+                ? "Lafzora-Document"
                 : jobName.replaceAll("[\\\\/:*?\"<>|]+", "_").trim();
             try {
                 runOnUiThread(() -> {

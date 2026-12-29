@@ -79,7 +79,7 @@ class AppErrorBoundary extends React.Component<
               onClick={() => window.location.reload()}
               className="min-h-[44px] px-5 rounded-xl bg-teal-700 text-white dark:bg-teal-400 dark:text-zinc-950 text-sm font-semibold"
             >
-              Reload KitabSuno
+              Reload Lafzora
             </button>
           </div>
         </div>

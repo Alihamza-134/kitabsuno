@@ -1083,7 +1083,7 @@ function sanitizeExportFilename(rawTitle: string): string {
       .replace(/[\\/:*?"<>|]+/g, "")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 64) || "kitabsuno-document"
+      .slice(0, 64) || "lafzora-document"
   );
 }
 
@@ -1178,7 +1178,7 @@ export function exportBookDocument(
       `- Language: ${book.primaryLanguage.toUpperCase()}`,
       `- Source: ${book.sourceType.toUpperCase()}`,
       `- Pages: ${book.pages.length}`,
-      `- Exported from KitabSuno (Offline)`,
+      `- Exported from Lafzora (Offline)`,
       "",
       "---",
       "",
@@ -1225,7 +1225,7 @@ export async function buildLibraryBackupZipBlob(
   const payload = {
     schema: "kitabsuno.backup.v2",
     exportedAt: new Date().toISOString(),
-    application: "KitabSuno",
+    application: "Lafzora",
     settings: loadSettings(),
     adaptiveLearning: (() => {
       try {
@@ -1301,7 +1301,7 @@ export async function exportLibraryBackupZip(
 ): Promise<void> {
   const blob = await buildLibraryBackupZipBlob(includePdfFiles);
   const stamp = new Date().toISOString().slice(0, 10);
-  await saveBlobAsFile(`kitabsuno-backup-${stamp}.zip`, blob);
+  await saveBlobAsFile(`lafzora-backup-${stamp}.zip`, blob);
 }
 
 export async function importLibraryBackupZip(
@@ -1311,7 +1311,7 @@ export async function importLibraryBackupZip(
   const libraryEntry = zip.file("library.json");
   if (!libraryEntry) {
     throw new Error(
-      "Invalid KitabSuno backup file: missing library.json inside the .zip archive."
+      "Invalid Lafzora backup file: missing library.json inside the .zip archive."
     );
   }
   const rawJson = await libraryEntry.async("string");
@@ -1424,7 +1424,7 @@ export async function exportAllUserDataJson(): Promise<void> {
   const payload = {
     schema: "kitabsuno.gdpr.export.v1",
     exportedAt: new Date().toISOString(),
-    application: "KitabSuno",
+    application: "Lafzora",
     author: "Ali Hamza",
     settings: loadSettings(),
     adaptiveLearning: (() => {
@@ -1456,7 +1456,7 @@ export async function exportAllUserDataJson(): Promise<void> {
   };
 
   triggerFileDownload(
-    `kitabsuno-data-export-${new Date().toISOString().slice(0, 10)}.json`,
+    `lafzora-data-export-${new Date().toISOString().slice(0, 10)}.json`,
     JSON.stringify(payload, null, 2),
     "application/json;charset=utf-8",
     false
